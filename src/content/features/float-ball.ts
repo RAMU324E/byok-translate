@@ -45,6 +45,7 @@ interface FloatBallPosition {
 type DockWindow = Window & {
   __byokEdgeDock?: EdgeDockBridge;
   __byokMangaExportCount?: number;
+  __byokFloatBallHiddenOnPage?: boolean;
 };
 
 const hiddenDockPages = new Set<string>();
@@ -70,6 +71,7 @@ function isDockHiddenForCurrentPage(): boolean {
 function markDockHiddenForCurrentPage(): void {
   const key = getHiddenDockKey();
   hiddenDockPages.add(key);
+  (window as DockWindow).__byokFloatBallHiddenOnPage = true;
   try {
     window.sessionStorage?.setItem(key, "1");
   } catch {
@@ -80,6 +82,7 @@ function markDockHiddenForCurrentPage(): void {
 /** Reset SPA hidden-dock state for the current page (used by tests). */
 export function resetHiddenDockPages(): void {
   hiddenDockPages.clear();
+  delete (window as DockWindow).__byokFloatBallHiddenOnPage;
   try {
     window.sessionStorage?.removeItem(getHiddenDockKey());
   } catch {
@@ -144,8 +147,16 @@ export type FloatBallDisposer = (() => void) & { refresh?: () => void };
 export function init(ctx: FeatureContext): FloatBallDisposer {
   setUiLocaleOverride(ctx.config.uiLanguage);
   if (window !== window.top) return () => undefined;
-  if (!ctx.config.floatBall.enabled) return () => undefined;
-  if (isDockHiddenForCurrentPage()) return () => undefined;
+  const dockWindow = window as DockWindow;
+  if (!ctx.config.floatBall.enabled) {
+    dockWindow.__byokFloatBallHiddenOnPage = false;
+    return () => undefined;
+  }
+  if (isDockHiddenForCurrentPage()) {
+    dockWindow.__byokFloatBallHiddenOnPage = true;
+    return () => undefined;
+  }
+  dockWindow.__byokFloatBallHiddenOnPage = false;
 
   // Remove any stale orphaned dock left by a previous extension reload before mounting.
   document.querySelectorAll('[data-imt="float-ball"]').forEach((el) => el.remove());
@@ -394,6 +405,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         top: 50%;
         transform: translateY(-50%);
         min-width: 136px;
+        max-width: calc(100vw - 16px);
         max-height: calc(100vh - 24px);
         overflow-y: auto;
         box-sizing: border-box;
@@ -563,6 +575,122 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     Math.floor((window as DockWindow).__byokMangaExportCount ?? 0),
   );
   let mangaClickHandler: (() => void) | null = null;
+  let anchorPosition: FloatBallPosition | undefined;
+
+  const getDockRect = (): DOMRect => {
+    const hostRect = host.getBoundingClientRect();
+    if (hostRect.width > 0 || hostRect.height > 0) return hostRect;
+    return button.getBoundingClientRect();
+  };
+
+  const clampHostPosition = (position: FloatBallPosition): FloatBallPosition => {
+    const rect = getDockRect();
+    return clampPosition(position, rect.width || 36, rect.height || 36);
+  };
+
+  const applyPosition = (
+    position: FloatBallPosition,
+    updateAnchor = true,
+  ): FloatBallPosition => {
+    const clamped = clampHostPosition(position);
+    if (updateAnchor) {
+      anchorPosition = { x: position.x, y: position.y };
+    }
+    host.style.left = `${clamped.x}px`;
+    host.style.top = `${clamped.y}px`;
+    host.style.right = "auto";
+    host.style.transform = "none";
+    host.dataset.positioned = "true";
+    const rect = getDockRect();
+    const centerX = clamped.x + (rect.width || 36) / 2;
+    host.dataset.side = centerX < window.innerWidth / 2 ? "left" : "right";
+    return clamped;
+  };
+
+  const positionMenu = (): void => {
+    menu.style.top = "50%";
+    menu.style.left = "";
+    menu.style.right = "";
+    menu.style.transform = "translateY(-50%)";
+    const viewportHeight = window.innerHeight;
+    const viewportWidth =
+      document.documentElement.clientWidth || window.innerWidth;
+    const wrapRect = wrap.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+
+    if (viewportHeight > 0 && menuRect.height > 0) {
+      const margin = 12;
+      const desiredTop =
+        wrapRect.top + wrapRect.height / 2 - menuRect.height / 2;
+      const maxTop = Math.max(margin, viewportHeight - margin - menuRect.height);
+      const clampedTop = Math.max(margin, Math.min(maxTop, desiredTop));
+      menu.style.top = `${Math.round(clampedTop - wrapRect.top)}px`;
+      menu.style.transform = "none";
+    }
+
+    if (viewportWidth > 0 && menuRect.width > 0) {
+      const horizontalMargin = 8;
+      const gap = 6;
+      const menuWidth = menuRect.width;
+      const maxLeft = Math.max(
+        horizontalMargin,
+        viewportWidth - menuWidth - horizontalMargin,
+      );
+      const leftOfDock = wrapRect.left - gap - menuWidth;
+      const rightOfDock = wrapRect.right + gap;
+      const preferRight = host.dataset.side === "left";
+
+      let desiredLeft: number;
+      if (preferRight) {
+        if (rightOfDock + menuWidth <= viewportWidth - horizontalMargin) {
+          desiredLeft = rightOfDock;
+        } else if (leftOfDock >= horizontalMargin) {
+          desiredLeft = leftOfDock;
+        } else {
+          desiredLeft = rightOfDock;
+        }
+      } else {
+        if (leftOfDock >= horizontalMargin) {
+          desiredLeft = leftOfDock;
+        } else if (rightOfDock + menuWidth <= viewportWidth - horizontalMargin) {
+          desiredLeft = rightOfDock;
+        } else {
+          desiredLeft = leftOfDock;
+        }
+      }
+
+      const clampedLeft = Math.max(
+        horizontalMargin,
+        Math.min(maxLeft, desiredLeft),
+      );
+      menu.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
+      menu.style.right = "auto";
+    }
+  };
+
+  const clampDockIntoViewport = (): void => {
+    if (anchorPosition) {
+      applyPosition(anchorPosition, false);
+    } else if (host.dataset.positioned === "true") {
+      const rect = getDockRect();
+      applyPosition({ x: rect.left, y: rect.top }, false);
+    } else {
+      const viewportHeight = window.innerHeight;
+      const rect = getDockRect();
+      if (
+        viewportHeight > 0 &&
+        rect.height > 0 &&
+        (rect.top < 0 || rect.bottom > viewportHeight)
+      ) {
+        const clamped = clampHostPosition({ x: rect.left, y: rect.top });
+        host.style.top = `${clamped.y}px`;
+        host.style.transform = "none";
+      }
+    }
+    if (!menu.hidden) {
+      positionMenu();
+    }
+  };
 
   const syncDockActive = (): void => {
     const active =
@@ -663,6 +791,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     mangaBadge.textContent = "";
     mangaBadge.hidden = true;
     syncDockActive();
+    if (!disposed) {
+      clampDockIntoViewport();
+    }
   };
 
   const mountMangaSlot = (
@@ -679,6 +810,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     } else {
       applyMangaState({ active: false, busy: false });
     }
+    clampDockIntoViewport();
 
     const handle: EdgeDockMangaSlotHandle = {
       button: mangaButton,
@@ -706,7 +838,6 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   syncBallState(false);
   document.documentElement.append(host);
 
-  const dockWindow = window as DockWindow;
   dockWindow.__byokEdgeDock = dockBridge;
   window.dispatchEvent(
     new CustomEvent<EdgeDockBridge>(FLOAT_DOCK_READY_EVENT, {
@@ -734,23 +865,6 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       clearTimeout(closeTimer);
       closeTimer = undefined;
     }
-  };
-
-  const positionMenu = (): void => {
-    menu.style.top = "50%";
-    menu.style.transform = "translateY(-50%)";
-    const viewportHeight = window.innerHeight;
-    if (!viewportHeight) return;
-    const wrapRect = wrap.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
-    if (menuRect.height <= 0) return;
-    const margin = 12;
-    const desiredTop =
-      wrapRect.top + wrapRect.height / 2 - menuRect.height / 2;
-    const maxTop = Math.max(margin, viewportHeight - margin - menuRect.height);
-    const clampedTop = Math.max(margin, Math.min(maxTop, desiredTop));
-    menu.style.top = `${Math.round(clampedTop - wrapRect.top)}px`;
-    menu.style.transform = "none";
   };
 
   const openMenu = (): void => {
@@ -789,7 +903,6 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   };
 
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
-  let anchorPosition: FloatBallPosition | undefined;
   let lastTouchAt = 0;
 
   const cancelLongPress = (): void => {
@@ -799,44 +912,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     }
   };
 
-  const getDockRect = (): DOMRect => {
-    const hostRect = host.getBoundingClientRect();
-    if (hostRect.width > 0 || hostRect.height > 0) return hostRect;
-    return button.getBoundingClientRect();
-  };
-
-  const clampHostPosition = (position: FloatBallPosition): FloatBallPosition => {
-    const rect = getDockRect();
-    return clampPosition(position, rect.width || 36, rect.height || 36);
-  };
-
-  const applyPosition = (
-    position: FloatBallPosition,
-    updateAnchor = true,
-  ): FloatBallPosition => {
-    const clamped = clampHostPosition(position);
-    if (updateAnchor) {
-      anchorPosition = { x: position.x, y: position.y };
-    }
-    host.style.left = `${clamped.x}px`;
-    host.style.top = `${clamped.y}px`;
-    host.style.right = "auto";
-    host.style.transform = "none";
-    host.dataset.positioned = "true";
-    const rect = getDockRect();
-    const centerX = clamped.x + (rect.width || 36) / 2;
-    host.dataset.side = centerX < window.innerWidth / 2 ? "left" : "right";
-    return clamped;
-  };
-
   const onViewportResize = (): void => {
     if (disposed) return;
-    if (anchorPosition) {
-      applyPosition(anchorPosition, false);
-    }
-    if (!menu.hidden) {
-      positionMenu();
-    }
+    clampDockIntoViewport();
   };
 
   void browser.storage.local
@@ -1149,6 +1227,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
 
     if (action === "hide-page") {
       markDockHiddenForCurrentPage();
+      if (dockWindow.__byokEdgeDock === dockBridge) {
+        delete dockWindow.__byokEdgeDock;
+      }
       host.hidden = true;
       host.style.display = "none";
     }

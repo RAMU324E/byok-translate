@@ -467,8 +467,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ],
     "imageSelectors": [
       ".toon_view_lst img",
-      ".wt_viewer img",
-      ".swiper-slide img"
+      ".wt_viewer img"
     ],
     "inValidSrcRegex": [
       "bg_transparency.png"
@@ -496,7 +495,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "#toon_content_imgs img",
       "#toon_img img",
       ".webtoon-read-section img",
-      "img.i-amphtml-fill-content",
       "#chapter-reader img",
       ".toon_content img",
       "#image img",
@@ -544,8 +542,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "klz9.com"
     ],
     "imageSelectors": [
-      ".chapter-img",
-      "main img"
+      ".chapter-img"
     ]
   },
   {
@@ -583,15 +580,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ],
     "imageSelectors": [
       ".img-box img"
-    ]
-  },
-  {
-    "id": "fhentai",
-    "matches": [
-      "fhentai.net"
-    ],
-    "imageSelectors": [
-      "img[loading='lazy']"
     ]
   },
   {
@@ -657,8 +645,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ],
     "imageSelectors": [
       "#imgarea img",
-      "#img_list img",
-      "#content img"
+      "#img_list img"
     ]
   },
   {
@@ -762,17 +749,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ]
   },
   {
-    "id": "pixhentai.com",
-    "matches": [
-      "pixhentai.com",
-      "kaynscan.org"
-    ],
-    "imageSelectors": [
-      ".thumbnail img",
-      "figure img"
-    ]
-  },
-  {
     "id": "manhwaclub",
     "matches": [
       "manhwaclub.net"
@@ -859,7 +835,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       ".slick-track canvas[data]",
       ".PCM-viewer2_canvas_wrap canvas[data]",
       ".scramble-page canvas[data]",
-      ".center img",
       ".rpage-main__inner img",
       ".rpage-page__img[data]",
       ".c-viewer__comic canvas[data]",
@@ -885,15 +860,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ],
     "imageSelectors": [
       ".mh_comicpic img"
-    ]
-  },
-  {
-    "id": "ganganonline",
-    "matches": [
-      "*.ganganonline.com"
-    ],
-    "imageSelectors": [
-      "img[decoding='async']"
     ]
   },
   {
@@ -1023,42 +989,12 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ]
   },
   {
-    "id": "zerobywzz",
-    "matches": [
-      "www.zerobywzz.com"
-    ],
-    "imageSelectors": [
-      ".uk-text-center img"
-    ]
-  },
-  {
     "id": "dokusho-ojikan.jp",
     "matches": [
       "dokusho-ojikan.jp"
     ],
     "imageSelectors": [
       ".content.zoomable canvas[data]"
-    ]
-  },
-  {
-    "id": "newtoki468",
-    "matches": [
-      "newtoki*.com"
-    ],
-    "imageSelectors": [
-      "p>img"
-    ],
-    "inValidSrcRegex": [
-      "loading-image.gif"
-    ]
-  },
-  {
-    "id": "smokingbehindthesupermarket.com",
-    "matches": [
-      "smokingbehindthesupermarket.com"
-    ],
-    "imageSelectors": [
-      "#content img"
     ]
   },
   {
@@ -1077,7 +1013,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "www.bomtoon.com"
     ],
     "imageSelectors": [
-      "img[src*=bomtoon]",
       ".printView canvas[data]"
     ],
     "inValidSrcRegex": [
@@ -1090,7 +1025,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "www.yamibo.com"
     ],
     "imageSelectors": [
-      ".img-responsive",
       ".needsclick img"
     ]
   },
@@ -1100,8 +1034,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "www.copymanga.site"
     ],
     "imageSelectors": [
-      ".comicContent-list img",
-      ".van-image img"
+      ".comicContent-list img"
     ],
     "inValidSrcRegex": [
       "loading.jpg"
@@ -1311,7 +1244,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "[dir='vert'] > div > div:first-child img",
       "[dir='vert'] > div > div:nth-child(2) img",
       ".img-wrapper img[class='page']",
-      ".work-thumb",
       "[role=\"presentation\"] img",
       ".manga-page img[src*=\"webp\"]",
       ".manga-page .c-relative img[src*=\"jpg\"]",
@@ -1432,7 +1364,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "poipiku.com"
     ],
     "imageSelectors": [
-      ".IllustItemThumb img",
       "img#HowToImage.HowToImage"
     ]
   },
@@ -1443,8 +1374,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "zbato.org"
     ],
     "imageSelectors": [
-      "div[name='image-item'] img",
-      "div[class*='item'] img"
+      "div[name='image-item'] img"
     ]
   },
   {
@@ -1466,23 +1396,13 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ]
   },
   {
-    "id": "lmanga",
-    "matches": [
-      "www.lmanga.com"
-    ],
-    "imageSelectors": [
-      ".ng-scope img"
-    ]
-  },
-  {
     "id": "ganma",
     "matches": [
       "share.ganma.jp",
       "ganma.jp"
     ],
     "imageSelectors": [
-      "div[data-testid*=\"ReaderFrameForHorizontal\"] div.flex.flex-row-reverse div img",
-      "div > img"
+      "div[data-testid*=\"ReaderFrameForHorizontal\"] div.flex.flex-row-reverse div img"
     ]
   },
   {
@@ -1588,15 +1508,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ]
   },
   {
-    "id": "pixiv.app",
-    "matches": [
-      "pixiv.app"
-    ],
-    "imageSelectors": [
-      ".relative > img[data-nimg]"
-    ]
-  },
-  {
     "id": "speed-manga",
     "matches": [
       "speed-manga.com",
@@ -1617,9 +1528,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "www.cmoa.jp"
     ],
     "imageSelectors": [
-      ".pt-img img",
-      ".slick-slide img",
-      "img[id*='r-bannerImg-after_viewer']"
+      ".pt-img img"
     ]
   },
   {
@@ -1668,9 +1577,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "viewer.bookhodai.jp"
     ],
     "imageSelectors": [
-      ".pt-img img",
-      ".slick-slide img",
-      "img[id*='r-bannerImg-after_viewer']"
+      ".pt-img img"
     ]
   },
   {
@@ -1759,19 +1666,7 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     "imageSelectors": [
       "[class*=\"_page_container\"] img",
       "[class*=\"imageViewerRender\"] canvas[data]",
-      ".area-main img",
-      "#main li>img",
-      "ul.contents-img li > img",
-      ".work_parts_multitype_item img"
-    ]
-  },
-  {
-    "id": "a-i-manga.com",
-    "matches": [
-      "a-i-manga.com"
-    ],
-    "imageSelectors": [
-      "img.transition-opacity"
+      "ul.contents-img li > img"
     ]
   },
   {
@@ -1888,15 +1783,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     ]
   },
   {
-    "id": "dvamh-vzwp7",
-    "matches": [
-      "dvamh-vzwp7.top"
-    ],
-    "imageSelectors": [
-      "#default-tab-thumbnail img"
-    ]
-  },
-  {
     "id": "palcy",
     "matches": [
       "palcy.jp"
@@ -2004,7 +1890,6 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
     "imageSelectors": [
       "div[role='region'] img[data-index]",
       "#viewer img[data-index]",
-      ".event_detail_top img",
       "img.wv-sio22q"
     ],
     "inValidSrcRegex": [
@@ -2342,12 +2227,9 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       ".item__list-lists figure img",
       ".comic-contain div amp-img img",
       ".xo_ct img",
-      ".row div div p img",
-      ".post-fotos li a img",
       ".page-break.no-gaps img",
       ".page-break img",
       ".swiper-slide img[class*='comic-img']",
-      ".single-content img",
       "#cp_img img",
       "#jameson_manhua img",
       "#jamesonreadtouch img",
@@ -2358,26 +2240,21 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "#current-page-image",
       "#chapter-images-container .comic-image[src^=http]",
       ".comic-content img",
-      ".img-wrap img",
       "#image-container img",
       ".reading-content img",
       ".page-break > img",
       "#readerarea img",
       "[class*='flex-1 flex flex-col pb-4 cursor-pointer gap-4'] img",
-      "section img[data-nimg]",
       ".cc-imagewrapper img",
       "img.reader-image",
       ".page-chapter img",
       ".manga-image",
       ".chapter-image img",
-      "div > img[alt='preview']",
       "img.site-reader__image[src]",
       "img.ts-main-image",
       "section[data-image-data] img",
       ".manga-content__image img",
-      "img.v-img",
       "img.comicImage",
-      ".gallery-item img",
       ".readImg img",
       "p.chapter>img.lazy",
       "#post-hentai img",
@@ -2385,36 +2262,28 @@ export const MANGA_SITE_SELECTORS: readonly MangaSiteSelectorRule[] = [
       "#comicContain img",
       "#fit-to-screen > .flexi img",
       "#chapter_boxImages img.image-chapter",
-      "div.relative img.object-contain",
       "div.page-break img.wp-manga-chapter-img",
-      "div.entry-content p img",
       "div#img_list img",
       "[data-chapter-type='manga'] section[oncontextmenu] img",
       ".reader-viewer-scan img[src]",
       ".r-page-img[src*='jpg']",
-      ".image-container img",
       ".m18-reading img[src*=jpg]",
       "#readerarea img.ts-main-image",
       "img#fimg",
       "img.reader-page__img",
-      ".MainContainer .ng-scope img",
-      ".images-list img",
       "img#image",
       "img.content__img",
       ".blob-image-page img",
       ".swiper-horizontal-reader .swiper-slide img",
       ".r-page img",
-      "data-reader-page img",
+      "[data-reader-page] img",
       ".viewer-canvas img",
       ".reader__item-wrap img",
-      "amp-img img",
       "img.imgholder",
-      "img.lazy_img",
       "#v-container img",
       "img.wp-manga-chapter-img",
       ".left .image img",
       "#chapter_imgs img",
-      "img.aligncenter",
       ".reader-page-wrap > img",
       ".vimg-area img",
       "#chapter-images img",
@@ -2452,23 +2321,142 @@ function escapeRegex(str: string): string {
   return str.replace(/[.+?^$()|[\]\\{}]/g, "\\$&");
 }
 
-function normalizePattern(raw: string): string {
-  let s = raw.trim().toLowerCase();
-  if (!s) return "";
-  s = s.replace(/^https?:\/\//, "").split(/[/?#]/)[0] ?? "";
-  return s.replace(/:\d+$/, "").trim();
+interface ParsedSitePattern {
+  host: string;
+  port: string | null;
+  pathPattern: string | null;
 }
 
-export function hostMatchesPattern(hostname: string, rawPattern: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/:\d+$/, "");
-  const pattern = normalizePattern(rawPattern);
-  if (!host || !pattern) return false;
+/**
+ * Split an authority string (`host`, `host:port`, `[::1]`, `[::1]:port`, `::1`)
+ * without corrupting bare IPv6 literals.
+ */
+function splitHostAndPort(rawAuthority: string): { host: string; port: string | null } {
+  const s = rawAuthority.trim().toLowerCase();
+  if (!s) return { host: "", port: null };
 
-  if (pattern.includes("*")) {
-    const regexStr = "^" + pattern.split("*").map(escapeRegex).join(".*") + "$";
+  if (s.startsWith("[")) {
+    const closeIdx = s.indexOf("]");
+    if (closeIdx > 1) {
+      const bare = s.slice(1, closeIdx);
+      const rest = s.slice(closeIdx + 1);
+      if (rest === "") return { host: bare, port: null };
+      const portMatch = rest.match(/^:(\d+)$/);
+      if (portMatch) return { host: bare, port: portMatch[1]! };
+      return { host: s, port: null };
+    }
+    return { host: s, port: null };
+  }
+
+  const firstColon = s.indexOf(":");
+  if (firstColon === -1) return { host: s, port: null };
+  if (firstColon !== s.lastIndexOf(":")) {
+    // Multiple colons -> bare IPv6 address (e.g. `::1`, `2001:db8::1`), never strip
+    return { host: s, port: null };
+  }
+  const maybePort = s.slice(firstColon + 1);
+  if (/^\d+$/.test(maybePort)) {
+    return { host: s.slice(0, firstColon), port: maybePort };
+  }
+  return { host: s, port: null };
+}
+
+function parsePattern(raw: string): ParsedSitePattern {
+  let s = raw.trim();
+  if (!s) return { host: "", port: null, pathPattern: null };
+  s = s.replace(/^https?:\/\//i, "");
+  const qhIdx = s.search(/[?#]/);
+  if (qhIdx !== -1) s = s.slice(0, qhIdx);
+
+  const slashIdx = s.indexOf("/");
+  let authority: string;
+  let pathPattern: string | null = null;
+  if (slashIdx !== -1) {
+    authority = s.slice(0, slashIdx);
+    const rawPath = s.slice(slashIdx);
+    if (!/^\/+$/.test(rawPath)) {
+      pathPattern = rawPath;
+    }
+  } else {
+    authority = s;
+  }
+
+  // String-based split preserves explicit default ports like `http://example.com:80` / `https://example.com:443`
+  const { host, port } = splitHostAndPort(authority);
+  return { host, port, pathPattern };
+}
+
+function defaultPortForProtocol(protocol?: string): string | null {
+  const p = (protocol || "").trim().toLowerCase();
+  if (p === "http:" || p === "http") return "80";
+  if (p === "https:" || p === "https") return "443";
+  return null;
+}
+
+function matchHostnameOnly(host: string, patternHost: string): boolean {
+  if (!host || !patternHost) return false;
+  if (patternHost.includes("*")) {
+    const regexStr = "^" + patternHost.split("*").map(escapeRegex).join(".*") + "$";
     return new RegExp(regexStr, "i").test(host);
   }
-  return host === pattern || host.endsWith("." + pattern);
+  return host === patternHost || host.endsWith("." + patternHost);
+}
+
+function pathMatchesPattern(pathname: string, pathPattern: string): boolean {
+  const rawPath = (pathname || "/").trim() || "/";
+  const normPath = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
+  const lowerPath = normPath.toLowerCase();
+  const lowerPat = pathPattern.toLowerCase();
+
+  if (lowerPat.includes("*")) {
+    const regexStr = "^" + lowerPat.split("*").map(escapeRegex).join(".*") + "$";
+    return new RegExp(regexStr, "i").test(lowerPath);
+  }
+
+  const trimmedPat =
+    lowerPat.endsWith("/") && lowerPat.length > 1 ? lowerPat.slice(0, -1) : lowerPat;
+  return lowerPath === trimmedPat || lowerPath.startsWith(trimmedPat + "/");
+}
+
+export interface MangaHostMatchOptions {
+  host?: string;
+  pathname?: string;
+  protocol?: string;
+}
+
+export function hostMatchesPattern(
+  hostname: string,
+  rawPattern: string,
+  opts?: MangaHostMatchOptions,
+): boolean {
+  const parsedPattern = parsePattern(rawPattern);
+  if (!parsedPattern.host) return false;
+
+  const targetAuthority = opts?.host?.trim() ? opts.host : hostname;
+  const parsedTarget = splitHostAndPort(targetAuthority);
+  const targetHost = parsedTarget.host || splitHostAndPort(hostname).host;
+  if (!targetHost) return false;
+
+  if (!matchHostnameOnly(targetHost, parsedPattern.host)) {
+    return false;
+  }
+
+  if (parsedPattern.port !== null) {
+    const effectiveTargetPort =
+      parsedTarget.port ?? defaultPortForProtocol(opts?.protocol);
+    if (effectiveTargetPort !== parsedPattern.port) {
+      return false;
+    }
+  }
+
+  if (parsedPattern.pathPattern !== null) {
+    const pathname = opts?.pathname || "/";
+    if (!pathMatchesPattern(pathname, parsedPattern.pathPattern)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export interface MangaSiteMatchResult {
@@ -2480,6 +2468,7 @@ export interface MangaSiteMatchResult {
 export function matchMangaHost(
   hostname: string,
   customSitesRaw = "",
+  opts?: MangaHostMatchOptions,
 ): MangaSiteMatchResult {
   const host = hostname.trim().toLowerCase();
   if (!host) return { matched: false, excluded: false, source: "none" };
@@ -2499,13 +2488,13 @@ export function matchMangaHost(
   }
 
   for (const pat of customExcludes) {
-    if (hostMatchesPattern(host, pat)) {
+    if (hostMatchesPattern(host, pat, opts)) {
       return { matched: false, excluded: true, source: "none" };
     }
   }
 
   for (const pat of customIncludes) {
-    if (hostMatchesPattern(host, pat)) {
+    if (hostMatchesPattern(host, pat, opts)) {
       return { matched: true, excluded: false, source: "custom" };
     }
   }
@@ -2519,15 +2508,17 @@ export function matchMangaHost(
   return { matched: false, excluded: false, source: "none" };
 }
 
-/** Return all site-specific manga selector rules matching the given hostname (specific rules first). */
+/** Return all site-specific manga selector rules matching the given hostname (dedicated rules only when matched; falls back to `v-comic` catch-all only if no dedicated rule matched). */
 export function getMangaSiteSelectorRules(
   hostname: string,
 ): MangaSiteSelectorRule[] {
   const host = hostname.trim().toLowerCase();
   if (!host) return [];
-  return MANGA_SITE_SELECTORS.filter((rule) =>
+  const matched = MANGA_SITE_SELECTORS.filter((rule) =>
     rule.matches.some((pat) => hostMatchesPattern(host, pat)),
   );
+  const dedicated = matched.filter((rule) => rule.id !== "v-comic");
+  return dedicated.length > 0 ? dedicated : matched;
 }
 
 /** Check whether an image URL matches any invalid/placeholder regex for the matched site rules. */

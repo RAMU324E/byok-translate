@@ -504,4 +504,259 @@ describe("upgraded floating ball", () => {
     expect(pdfBtn.hidden).toBe(true);
     dispose();
   });
+
+  it("clamps menu horizontally within [8px, innerWidth - menuWidth - 8px] on a 360px viewport", () => {
+    const origWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const origHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", {
+      value: 360,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 640,
+      configurable: true,
+    });
+
+    try {
+      const { ctx } = createContext();
+      const dispose = init(ctx);
+
+      const host = document.querySelector<HTMLElement>(
+        '[data-imt="float-ball"]',
+      )!;
+      const styleText = host.shadowRoot!.querySelector("style")!.textContent!;
+      expect(styleText).toContain("max-width: calc(100vw - 16px);");
+      expect(styleText).toContain("box-sizing: border-box;");
+
+      const wrap = host.shadowRoot!.querySelector<HTMLElement>(".wrap")!;
+      const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+
+      let wrapLeft = 170;
+      const wrapWidth = 40;
+      const menuWidth = 176;
+      const menuHeight = 220;
+
+      vi.spyOn(wrap, "getBoundingClientRect").mockImplementation(
+        () =>
+          ({
+            left: wrapLeft,
+            right: wrapLeft + wrapWidth,
+            top: 280,
+            bottom: 320,
+            width: wrapWidth,
+            height: 40,
+            x: wrapLeft,
+            y: 280,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+      vi.spyOn(menu, "getBoundingClientRect").mockImplementation(
+        () =>
+          ({
+            left: 0,
+            right: menuWidth,
+            top: 0,
+            bottom: menuHeight,
+            width: menuWidth,
+            height: menuHeight,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+
+      // Dock near middle-right: left of dock (-12px) clips left edge -> clamped to 8px
+      host.dataset.side = "right";
+      wrap.dispatchEvent(new MouseEvent("mouseenter"));
+      expect(menu.hidden).toBe(false);
+      expect(menu.style.right).toBe("auto");
+      const rightSideViewportLeft = wrapLeft + parseInt(menu.style.left, 10);
+      expect(rightSideViewportLeft).toBe(8);
+      expect(rightSideViewportLeft + menuWidth).toBeLessThanOrEqual(360 - 8);
+
+      // Dock near middle-left: right of dock (186px + 176px = 362px) clips right edge -> clamped to 176px
+      wrapLeft = 140;
+      host.dataset.side = "left";
+      window.dispatchEvent(new Event("resize"));
+      const leftSideViewportLeft = wrapLeft + parseInt(menu.style.left, 10);
+      expect(leftSideViewportLeft).toBe(360 - menuWidth - 8);
+      expect(leftSideViewportLeft).toBeGreaterThanOrEqual(8);
+      expect(leftSideViewportLeft + menuWidth).toBeLessThanOrEqual(360 - 8);
+
+      // Dock near left edge while side is "right": flips to right side of dock (46px)
+      wrapLeft = 0;
+      host.dataset.side = "right";
+      window.dispatchEvent(new Event("resize"));
+      const flippedViewportLeft = wrapLeft + parseInt(menu.style.left, 10);
+      expect(flippedViewportLeft).toBe(46);
+      expect(flippedViewportLeft + menuWidth).toBeLessThanOrEqual(360 - 8);
+
+      // Dock near right edge while side is "left": flips symmetrically to left side of dock (138px)
+      wrapLeft = 320;
+      host.dataset.side = "left";
+      window.dispatchEvent(new Event("resize"));
+      const flippedLeftViewportLeft = wrapLeft + parseInt(menu.style.left, 10);
+      expect(flippedLeftViewportLeft).toBe(138);
+      expect(flippedLeftViewportLeft).toBeGreaterThanOrEqual(8);
+      expect(flippedLeftViewportLeft + menuWidth).toBeLessThanOrEqual(360 - 8);
+
+      dispose();
+    } finally {
+      if (origWidth) {
+        Object.defineProperty(window, "innerWidth", origWidth);
+      }
+      if (origHeight) {
+        Object.defineProperty(window, "innerHeight", origHeight);
+      }
+    }
+  });
+
+  it("re-clamps dock vertically when mountMangaSlot expands dock height near the bottom edge", async () => {
+    const origWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const origHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", {
+      value: 360,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 640,
+      configurable: true,
+    });
+    browserMock.storage.local.get.mockResolvedValueOnce({
+      [FLOAT_BALL_POSITION_KEY]: { x: 320, y: 604 },
+    });
+
+    try {
+      const { ctx } = createContext();
+      const dispose = init(ctx);
+
+      const host = document.querySelector<HTMLElement>(
+        '[data-imt="float-ball"]',
+      )!;
+      const mangaSlot = host.shadowRoot!.querySelector<HTMLElement>(
+        ".manga-slot",
+      )!;
+
+      vi.spyOn(host, "getBoundingClientRect").mockImplementation(() => {
+        const height = mangaSlot.hidden ? 36 : 74;
+        const left = parseFloat(host.style.left) || 320;
+        const top = parseFloat(host.style.top) || 604;
+        return {
+          left,
+          right: left + 40,
+          top,
+          bottom: top + height,
+          width: 40,
+          height,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+      // Wait for stored position restoration
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(host.style.top).toBe("604px");
+
+      const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+        .__byokEdgeDock!;
+      const handle = dock.mountMangaSlot({
+        onClick: vi.fn(),
+        initialState: { active: false, busy: false },
+      });
+
+      // Height expanded to 74px -> top must be clamped to 640 - 74 = 566px
+      expect(host.style.top).toBe("566px");
+
+      handle.unmount();
+      expect(host.style.top).toBe("604px");
+
+      dispose();
+    } finally {
+      if (origWidth) {
+        Object.defineProperty(window, "innerWidth", origWidth);
+      }
+      if (origHeight) {
+        Object.defineProperty(window, "innerHeight", origHeight);
+      }
+    }
+  });
+
+  it("allows a synchronous FLOAT_DOCK_READY_EVENT listener to call mountMangaSlot during init", () => {
+    const onMangaClick = vi.fn();
+    let mountedButton: HTMLButtonElement | undefined;
+    const onReady = (event: Event) => {
+      const bridge = (event as CustomEvent<EdgeDockBridge>).detail;
+      const handle = bridge.mountMangaSlot({
+        onClick: onMangaClick,
+        initialState: { active: true, busy: false, badge: "1/5" },
+      });
+      mountedButton = handle.button;
+    };
+    window.addEventListener(FLOAT_DOCK_READY_EVENT, onReady);
+    try {
+      const { ctx } = createContext();
+      const dispose = init(ctx);
+
+      const host = document.querySelector<HTMLElement>(
+        '[data-imt="float-ball"]',
+      )!;
+      const mangaSlot = host.shadowRoot!.querySelector<HTMLElement>(
+        ".manga-slot",
+      )!;
+      expect(mangaSlot.hidden).toBe(false);
+      expect(mountedButton).toBeDefined();
+      mountedButton!.click();
+      expect(onMangaClick).toHaveBeenCalledTimes(1);
+      dispose();
+    } finally {
+      window.removeEventListener(FLOAT_DOCK_READY_EVENT, onReady);
+    }
+  });
+
+  it("sets window.__byokFloatBallHiddenOnPage when hidden and clears it when mounted normally or disabled", () => {
+    const win = window as Window & {
+      __byokFloatBallHiddenOnPage?: boolean;
+      __byokEdgeDock?: EdgeDockBridge;
+    };
+    const { ctx } = createContext();
+    const dispose = init(ctx);
+    expect(win.__byokFloatBallHiddenOnPage).toBe(false);
+    expect(win.__byokEdgeDock).toBeDefined();
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    host.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-action="hide-page"]')!
+      .click();
+    expect(win.__byokFloatBallHiddenOnPage).toBe(true);
+    expect(win.__byokEdgeDock).toBeUndefined();
+    dispose();
+
+    // Simulate reload where in-memory hiddenDockPages Set is empty and only sessionStorage persists
+    resetHiddenDockPages();
+    const hiddenKey = `byok:hidden-dock:${window.location.origin}${window.location.pathname}`;
+    window.sessionStorage.setItem(hiddenKey, "1");
+    const disposeHidden = init(ctx);
+    expect(document.querySelector('[data-imt="float-ball"]')).toBeNull();
+    expect(win.__byokFloatBallHiddenOnPage).toBe(true);
+    disposeHidden();
+
+    // Disabling floatBall in settings clears __byokFloatBallHiddenOnPage to false
+    const { ctx: disabledCtx } = createContext({
+      floatBall: { enabled: false, position: "right" },
+    });
+    const disposeDisabled = init(disabledCtx);
+    expect(document.querySelector('[data-imt="float-ball"]')).toBeNull();
+    expect(win.__byokFloatBallHiddenOnPage).toBe(false);
+    disposeDisabled();
+
+    // After resetting hidden-page state, mounting clears the flag back to false
+    win.__byokFloatBallHiddenOnPage = true;
+    resetHiddenDockPages();
+    const disposeMounted = init(ctx);
+    expect(document.querySelector('[data-imt="float-ball"]')).not.toBeNull();
+    expect(win.__byokFloatBallHiddenOnPage).toBe(false);
+    disposeMounted();
+  });
 });

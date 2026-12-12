@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("webextension-polyfill", () => ({ default: {} }));
 
+import pkg from "../../package.json";
 import manifest from "../../src/manifest";
 import { transformFirefoxManifest } from "../../vite.firefox.config";
 import { DEFAULT_CONFIG } from "../../src/shared/config";
@@ -53,7 +54,7 @@ describe("optional nativeMessaging manifest configuration", () => {
       permissions?: string[];
       optional_permissions?: string[];
     };
-    expect(raw.version).toBe("0.3.1");
+    expect(raw.version).toBe(pkg.version);
     expect(raw.permissions).not.toContain("nativeMessaging");
     expect(raw.optional_permissions).toEqual(["nativeMessaging"]);
   });

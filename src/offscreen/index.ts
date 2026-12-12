@@ -7,6 +7,11 @@
 import "../manga/manga-vision.js";
 import "../manga/manga-renderer.js";
 import { calcIoU, detectTextBoxes } from "../manga/detector";
+import {
+  isIdenticalNormalizedText,
+  isPageAlreadyTargetLanguage,
+  type SameLangTextBox,
+} from "../manga/same-lang";
 
 interface VisionCfg {
   providerKind: "openai-compatible" | "openai-responses" | "claude" | "gemini";
@@ -32,6 +37,7 @@ interface TranslateMangaRequest {
   renderOpts: RenderOptions;
   bypassCache?: boolean;
   includeEditableData?: boolean;
+  skipSameLanguage?: boolean;
   meta?: {
     pageUrl?: string;
     pageOrder?: number;
@@ -326,6 +332,27 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       };
     }
 
+    if (
+      req.skipSameLanguage &&
+      !req.includeEditableData &&
+      boxesWithText.length > 0 &&
+      isPageAlreadyTargetLanguage(
+        boxesWithText as ReadonlyArray<SameLangTextBox>,
+        req.visionCfg.targetLang,
+      )
+    ) {
+      return {
+        ok: true,
+        dataUrl: "",
+        sameLanguage: true,
+        boxCount: boxes.length,
+        translatedCount: 0,
+        elapsedMs: Math.round(performance.now() - t0),
+        ...(ocrRes.usage ? { usage: ocrRes.usage } : {}),
+        ...(ocrRes.fromCache ? { fromCache: true } : {}),
+      };
+    }
+
     // Snapshot editable box metadata & pristine colors BEFORE renderPageBoxes mutates canvas pixels
     let editableBoxes: Array<Record<string, unknown>> | undefined;
     if (req.includeEditableData) {
@@ -366,10 +393,22 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       });
     }
 
-    if (boxesWithText.length > 0) {
+    const boxesToRender = req.includeEditableData
+      ? boxesWithText
+      : boxesWithText.filter((rawBox) => {
+          const b = rawBox as {
+            originalText?: unknown;
+            translatedText?: unknown;
+            untranslatedFallback?: boolean;
+          };
+          if (b.untranslatedFallback) return true;
+          return !isIdenticalNormalizedText(b.originalText, b.translatedText);
+        });
+
+    if (boxesToRender.length > 0) {
       renderer.renderPageBoxes(
         ctx,
-        boxesWithText,
+        boxesToRender,
         (b) => analyzeBoxColors(ctx, b),
         {
           dir: req.renderOpts.dir || "vertical",
@@ -397,7 +436,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       ok: true,
       dataUrl: renderedDataUrl,
       boxCount: boxes.length,
-      translatedCount: boxesWithText.length,
+      translatedCount: boxesToRender.length,
       elapsedMs: Math.round(performance.now() - t0),
       ...(editableBoxes ? { editableBoxes } : {}),
       ...(ocrRes.usage ? { usage: ocrRes.usage } : {}),

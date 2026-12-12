@@ -44,11 +44,45 @@
   }
 
   const BAD_CONTAINER_RE =
-    /(?:^|[-_\s])(ad|ads|advert|banner|sponsor|promo|popup|modal|recommend|related|comment|avatar|logo|sidebar|footer|header|nav|navbar|menu|thumb|thumbnail|widget)(?:$|[-_\s\d])/i;
+    /(?:^|[-_\s])(ad|ads|adverts?|banners?|sponsors?|sponsored|promos?|popups?|modals?|recommend(?:ed|ations?|s)?|related|comments?|replies|disqus|giscus|avatars?|logos?|sidebars?|footers?|headers?|navs?|navbars?|menus?|thumbs?|thumbnails?|widgets?|popular|trending|similar|rankings?|synopsis|(?:hero|featured|spotlight)[-_](?:slider|banner|carousel|section)|(?:also|you[-_]may|may|more)[-_]like|(?:chapters?|episodes?)[-_]list|(?:manga|comic|book|series|title)[-_]info)(?:$|[-_\s\d])/i;
+  const BAD_CONTAINER_CAMEL_RE =
+    /(?:^|[-_\s])(adverts?|banners?|sponsors?|sponsored|promos?|popups?|modals?|recommend(?:ed|ations?|s)?|related|comments?|replies|disqus|giscus|avatars?|logos?|sidebars?|footers?|headers?|navs?|navbars?|menus?|thumbs?|thumbnails?|widgets?|popular|trending|similar|rankings?|synopsis|(?:hero|featured|spotlight)[-_](?:slider|banner|carousel|section)|(?:also|you[-_]may|may|more)[-_]like|(?:chapters?|episodes?)[-_]list|(?:manga|comic|book|series|title)[-_]info)(?:$|[-_\s\d])/i;
   const LAYOUT_WRAPPER_TOKEN_RE =
     /^(?:(?:has|with|no|page|main|site|app|layout)[-_](?:sidebar|header|footer|nav|menu)|(?:sidebar|header|footer|nav|menu)[-_](?:container|layout|wrapper|grid|page|shell|frame))$/i;
+  const SAFE_WRAPPER_TOKEN_RE =
+    /^(?:has[-_]post[-_]thumbnail|comments?[-_](?:open|closed)|no[-_]ads?|header[-_]hidden|menu[-_]open|sidebar[-_]collapsed|with[-_]fixed[-_]header|pt[-_]header|(?:reader|viewer)[-_]modal|popular[-_]reader)$/i;
+  const CSS_IN_JS_HASH_TOKEN_RE =
+    /^(?:(?:sc|css|mui|emotion)-[A-Za-z0-9_-]+|[A-Za-z0-9]*\d[A-Za-z][A-Za-z0-9]*)$/i;
   const BAD_IMG_URL_RE =
-    /(\.gif(?:$|\?)|\.svg(?:$|\?)|data:image\/svg|sprite\.(?:png|jpg)|loading\.(?:gif|png|svg)|\/100x100\/|user-profile|avatar|favicon|\/ads?\/|banner)/i;
+    /(\.gif(?:$|\?)|\.svg(?:$|\?)|data:image\/svg|sprite\.(?:png|jpg)|loading\.(?:gif|png|svg)|\/100x100\/|user-profile|favicon|\/ads?\/|(?:^|\/|[-_])(?:avatars?|banners?)(?:\/|\.(?:jpe?g|png|webp|avif|gif|svg)(?:$|\?)|$)|\/thumbnails?(?:\/|$|\?)|(?:^|\/)(?:thumb|thumbnail)\.(?:jpe?g|png|webp|avif)(?:$|\?))/i;
+  const THUMBNAIL_URL_RE =
+    /(?:\/thumbnails?(?:\/|$|\?)|(?:^|\/)(?:thumb|thumbnail)\.(?:jpe?g|png|webp|avif)(?:$|\?))/i;
+  const EXACT_BAD_MANGA_ALT_RE =
+    /^(?:(?:manga|comic|series|book|title|novel|anime|webtoon)\s+)?(?:thumbnail|cover(?:\s+(?:image|art))?|poster|avatar|logo|banner|封面|缩略图|サムネイル)$/i;
+  const AD_ALT_RE = /(?:광고|广告)/i;
+  const STRICT_NON_READER_PATH_RE =
+    /^(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/(?:home|library|updates|history|browse|downloads|settings(?:\/[^/?#]+)*|sources(?:\/\d+\/(?:popular|latest|search))?|extensions|search|catalog|directory|page\/\d+|(?:genres?|tags?)(?:\/(?:page\/\d+|[^/?#]+(?:\/page\/\d+)?))?|bookmarks?|favorites?|popular|latest|ranking|recent|hot|trending|completed|ongoing|manga-list|comic-list|az-list|authors?(?:\/[^/?#]+)*|artists?(?:\/[^/?#]+)*|categories?(?:\/[^/?#]+)*|profile|account|login|register|(?:manga|comics?|series|titles?)(?:\/(?:page\/\d+|popular|latest|search|trending|recent|ranking|hot|completed|ongoing))?)(?:\/page\/\d+)?\/?$/i;
+  const INDEX_PATH_RE = /^\/index(?:\.[a-z0-9]+)?\/?$/i;
+  const ROOT_HOME_PATH_RE = /^(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/?$/i;
+  const ANCHOR_WIDGET_EXCLUDE_RE =
+    /(?:^|[-_\s])(sidebars?|related|recommend(?:ed|ations?|s)?|comments?|replies|disqus|giscus|popups?|modals?|menus?|drawers?|dropdowns?)(?:$|[-_\s\d])/i;
+  const TABBED_CHAPTER_PANEL_SELECTOR =
+    '[role="tabpanel"], [id*="chapter"], [class*="chapter-list"], [class*="chapters-list"], [class*="episode-list"]';
+  const CHAPTER_HREF_RE =
+    /(?:\/(?:chapter|chapters|ch|ep|episode|read)[/_-]|(?:^|[/_-])(?:chapter|ch|ep|episode)[._-]?\d+(?:[/_.-]|$)|\/c\d+(?:\/|$))/i;
+  const CHAPTER_TEXT_RE =
+    /(?:第\s*\d+(?:\.\d+)?\s*[话話章回卷]|(?:chapter|ch\.?|ep\.?)\s*\d+)/i;
+  const PREV_NEXT_NAV_RE = /(?:^|\b)(?:prev|previous|next)(?:\b|$)|上一[话話章页頁]|下一[话話章页頁]|前へ|次へ/i;
+  const IMAGE_EXT_PATH_RE = /\.(?:jpe?g|png|webp|avif|gif|bmp|svg)$/i;
+  const EXTENSIONLESS_IMG_URL_RE =
+    /[?&](?:format|url)=|\/_next\/image\b|=s0$|\/img\.php\b/i;
+  const PIXIV_ARTWORK_PATH_RE = /(?:^|\/)artworks\/\d+(?:\/|$)/i;
+  const NUMERIC_CHAPTER_PATH_RE =
+    /(?:^|\/)(?:(?:manga|comic|series|title|book|doujin|webtoon|manhwa|manhua|works?|gallery|album)\/[^/?#]+\/(?:\d+(?:[.-]\d+)?[a-z]?(?:\/\d+)?|p(?:age)?[-_]?\d+)|g\/\d+\/\d+)\/?$/i;
+  const CATALOG_PATH_RE =
+    /(?:^|\/)(?:(?:manga|comic|series|title|book|doujin|webtoon|manhwa|manhua|works?|details?|gallery|album)\/[^/?#]+(?:\/[^/?#]+)?|g\/\d+|manga-[a-z0-9_-]+)\/?$/i;
+  const READER_QUERY_RE =
+    /[?&](?:p|page|ch|chapter|ep|episode|episode_no|no|cid|view|id)=|[?&]s=view\b/i;
   const PLACEHOLDER_SRC_RE =
     /^(?:data:image\/(?:gif|svg\+xml)|about:blank)|(?:^|[/_-])(sprite|loading|placeholder|blank|spacer)\.(?:gif|png|jpg|jpeg|webp|svg)(?:$|\?)/i;
 
@@ -183,20 +217,283 @@
     return !!(el && smartTargets.has(el));
   }
 
-  function isBadMangaAncestor(el) {
+  function isHiddenMangaImage(img, hiddenCache = null) {
+    try {
+      if (!img || typeof global.getComputedStyle !== "function") return false;
+      let cur = img;
+      let depth = 0;
+      const visited = hiddenCache ? [] : null;
+      while (cur && cur !== document.documentElement && depth < 32) {
+        if (hiddenCache && hiddenCache.has(cur)) {
+          const cached = hiddenCache.get(cur);
+          for (const node of visited) hiddenCache.set(node, cached);
+          return cached;
+        }
+        if (visited) visited.push(cur);
+        const cs = global.getComputedStyle(cur);
+        if (cs) {
+          if (
+            cs.display === "none" ||
+            cs.visibility === "hidden" ||
+            cs.visibility === "collapse"
+          ) {
+            if (hiddenCache) {
+              for (const node of visited) hiddenCache.set(node, true);
+            }
+            return true;
+          }
+        }
+        cur = cur.parentElement;
+        depth++;
+      }
+      if (hiddenCache) {
+        for (const node of visited) hiddenCache.set(node, false);
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function hasPositiveBlurFilter(filterStr) {
+    if (!filterStr || filterStr === "none") return false;
+    const match = filterStr.match(/\bblur\(\s*([0-9]*\.?[0-9]+)/i);
+    return Boolean(match && parseFloat(match[1]) > 0);
+  }
+
+  function hasLowBrightnessFilter(filterStr) {
+    if (!filterStr || filterStr === "none") return false;
+    const match = filterStr.match(/\bbrightness\(\s*([0-9]*\.?[0-9]+)(%?)\s*\)/i);
+    if (!match) return false;
+    const raw = parseFloat(match[1]);
+    if (!Number.isFinite(raw)) return false;
+    const val = match[2] === "%" ? raw / 100 : raw;
+    return val <= 0.6;
+  }
+
+  function isBadMangaImgUrl(url) {
+    const s = String(url || "").trim();
+    return Boolean(s && BAD_IMG_URL_RE.test(s));
+  }
+
+  function isAdMangaAlt(alt) {
+    const s = String(alt || "").trim();
+    return Boolean(s && AD_ALT_RE.test(s));
+  }
+
+  function isStrictNonReaderPath() {
+    try {
+      const hash = (global.location?.hash || "").trim();
+      if (hash.startsWith("#/")) return false;
+      const search = (global.location?.search || "").trim();
+      if (search && READER_QUERY_RE.test(search)) return false;
+      const path = global.location?.pathname || "";
+      return STRICT_NON_READER_PATH_RE.test(path);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function extractHrefPathname(rawHref) {
+    const s = String(rawHref || "").trim();
+    if (!s || s.startsWith("#") || s.startsWith("javascript:")) return "";
+    try {
+      const base = global.location?.href || "https://example.invalid/";
+      return new URL(s, base).pathname || "";
+    } catch (_) {
+      return s.split(/[?#]/)[0] || "";
+    }
+  }
+
+  function normalizeLinkTarget(rawHref) {
+    const s = String(rawHref || "").trim();
+    if (!s || s.startsWith("#") || /^(?:javascript|data|blob|mailto|tel):/i.test(s)) return "";
+    try {
+      const base = global.location?.href || "https://example.invalid/";
+      const u = new URL(s, base);
+      return `${u.origin}${u.pathname}${u.search}`;
+    } catch (_) {
+      return s.split("#")[0] || "";
+    }
+  }
+
+  function isCatalogUrlPath(rawHref) {
+    const pathname = extractHrefPathname(rawHref);
+    if (!pathname) return false;
+    if (IMAGE_EXT_PATH_RE.test(pathname)) return false;
+    if (CHAPTER_HREF_RE.test(pathname)) return false;
+    if (NUMERIC_CHAPTER_PATH_RE.test(pathname)) return false;
+    return CATALOG_PATH_RE.test(pathname);
+  }
+
+  function isWrappedInCatalogLink(img) {
+    const anchor = img?.closest?.("a[href]");
+    const href = (anchor?.getAttribute?.("href") || "").trim();
+    return Boolean(href && isCatalogUrlPath(href));
+  }
+
+  function isCatalogLinkedCardGroup(items) {
+    if (!Array.isArray(items) || items.length < 3) return false;
+    try {
+      const vw =
+        typeof global.innerWidth === "number" && global.innerWidth > 0
+          ? global.innerWidth
+          : 1280;
+      const maxCardW = Math.min(480, Math.max(260, vw * 0.48));
+      const minLinkedCount = Math.ceil(items.length * 0.6);
+      const catalogTargets = new Set();
+      let catalogLinkedCount = 0;
+      const genericTargets = new Set();
+      let genericLinkedCount = 0;
+      let measuredWidthCount = 0;
+      let hasOversizedItem = false;
+
+      for (const item of items) {
+        const img = item?.img || item;
+        if (!img || typeof img.closest !== "function") continue;
+        let w = 0;
+        if (typeof item?.width === "number" && item.width > 0) {
+          w = item.width;
+        } else if (typeof item?.w === "number" && item.w > 0) {
+          w = item.w;
+        } else if (typeof img.getBoundingClientRect === "function") {
+          const r = img.getBoundingClientRect();
+          w = r.width || img.naturalWidth || 0;
+        } else {
+          w = img.naturalWidth || 0;
+        }
+        if (w > 0) {
+          measuredWidthCount++;
+          if (w > maxCardW) hasOversizedItem = true;
+        }
+
+        const anchor = img.closest("a[href]");
+        const rawHref = (anchor?.getAttribute?.("href") || "").trim();
+        if (!rawHref) continue;
+        const normalized = normalizeLinkTarget(rawHref);
+        if (!normalized) continue;
+        const pathname = extractHrefPathname(rawHref);
+        if (isCatalogUrlPath(rawHref)) {
+          catalogLinkedCount++;
+          catalogTargets.add(pathname || normalized);
+        }
+        const isNonCardLink =
+          IMAGE_EXT_PATH_RE.test(pathname) ||
+          EXTENSIONLESS_IMG_URL_RE.test(normalized) ||
+          CHAPTER_HREF_RE.test(pathname) ||
+          NUMERIC_CHAPTER_PATH_RE.test(pathname) ||
+          READER_QUERY_RE.test(normalized);
+        if (!isNonCardLink) {
+          genericLinkedCount++;
+          genericTargets.add(normalized);
+        }
+      }
+
+      if (catalogTargets.size >= 3 && catalogLinkedCount >= minLinkedCount) {
+        return true;
+      }
+      if (
+        measuredWidthCount > 0 &&
+        !hasOversizedItem &&
+        genericTargets.size >= 3 &&
+        genericLinkedCount >= minLinkedCount
+      ) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isDecorativeBackdropOrCoverImg(img, rect = null, lazyInfo = null) {
+    try {
+      if (!img) return false;
+      const alt = (img.getAttribute?.("alt") || "").trim();
+      if (alt && EXACT_BAD_MANGA_ALT_RE.test(alt)) return true;
+      const lazy = lazyInfo || getLazyImageSrc(img);
+      const src = lazy?.src || img.currentSrc || img.src || "";
+      if (src && THUMBNAIL_URL_RE.test(src)) {
+        return true;
+      }
+      if (typeof global.getComputedStyle === "function") {
+        const cs = global.getComputedStyle(img);
+        if (cs) {
+          if (!lazy?.fromLazyAttr) {
+            let blurCur = img;
+            for (
+              let depth = 0;
+              depth < 3 &&
+              blurCur &&
+              blurCur !== document.body &&
+              blurCur !== document.documentElement;
+              depth++
+            ) {
+              const bcs = depth === 0 ? cs : global.getComputedStyle(blurCur);
+              if (bcs && hasPositiveBlurFilter(bcs.filter)) return true;
+              blurCur = blurCur.parentElement;
+            }
+          }
+          const pos = cs.position;
+          const r =
+            rect ||
+            (typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null);
+          const nw = img.naturalWidth || 0;
+          if (
+            !lazy?.fromLazyAttr &&
+            (pos === "fixed" || pos === "absolute") &&
+            r &&
+            nw >= 32 &&
+            nw < 350 &&
+            r.width > nw * 2.0
+          ) {
+            return true;
+          }
+          const vw =
+            typeof global.innerWidth === "number" && global.innerWidth > 0
+              ? global.innerWidth
+              : 1280;
+          const vh =
+            typeof global.innerHeight === "number" && global.innerHeight > 0
+              ? global.innerHeight
+              : 720;
+          if (
+            !lazy?.fromLazyAttr &&
+            pos === "fixed" &&
+            cs.objectFit === "cover" &&
+            r &&
+            r.width >= vw * 0.9 &&
+            r.height >= vh * 0.75
+          ) {
+            return true;
+          }
+          const op = parseFloat(cs.opacity);
+          if (
+            !lazy?.fromLazyAttr &&
+            (pos === "fixed" || pos === "absolute") &&
+            r &&
+            r.width >= vw * 0.9 &&
+            ((Number.isFinite(op) && op > 0 && op <= 0.45) ||
+              hasLowBrightnessFilter(cs.filter))
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function isNonMainAnchorWidget(el) {
     let cur = el?.parentElement;
     let depth = 0;
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < 5) {
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 10) {
       const tag = cur.tagName;
       if (tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "ASIDE") return true;
       if (tag === "MAIN" || cur.getAttribute?.("role") === "main") break;
       const rawIdCls = `${cur.id || ""} ${typeof cur.className === "string" ? cur.className : ""}`.trim();
-      if (rawIdCls) {
-        const filteredIdCls = rawIdCls
-          .split(/\s+/)
-          .filter((tok) => !LAYOUT_WRAPPER_TOKEN_RE.test(tok))
-          .join(" ");
-        if (filteredIdCls && BAD_CONTAINER_RE.test(filteredIdCls)) return true;
+      if (rawIdCls && ANCHOR_WIDGET_EXCLUDE_RE.test(rawIdCls)) {
+        const tokens = rawIdCls.split(/\s+/);
+        for (const tok of tokens) {
+          if (!tok || _isSafeWrapperToken(tok)) continue;
+          if (ANCHOR_WIDGET_EXCLUDE_RE.test(tok)) return true;
+        }
       }
       cur = cur.parentElement;
       depth++;
@@ -204,8 +501,113 @@
     return false;
   }
 
-  // 拦截书架/图库多列封面网格：同一水平行（top 差 <= 60px）在单屏宽度内并排 >= 3 张封面尺寸缩略图时为封面墙；
-  // 排除横向滑页/轮播漫画阅读器（每页宽度接近半屏/全屏且相邻页跨出视口，如 Guya/Cubari、Swiper 横向翻页）
+  function isMangaCatalogOrDetailPage(candidates = 0) {
+    try {
+      const candidateList = Array.isArray(candidates) ? candidates : null;
+      const candidateCount = candidateList ? candidateList.length : Number(candidates) || 0;
+      const path = global.location?.pathname || "";
+      const search = (global.location?.search || "").trim();
+      const hash = (global.location?.hash || "").trim();
+      if (isStrictNonReaderPath()) {
+        return true;
+      }
+      if (candidateCount < 4 && !search && !hash.startsWith("#/") && INDEX_PATH_RE.test(path)) {
+        return true;
+      }
+      if (candidateList && candidateList.length >= 3 && isCatalogLinkedCardGroup(candidateList)) {
+        return true;
+      }
+      const isRootHomePath = !search && !hash.startsWith("#/") && ROOT_HOME_PATH_RE.test(path);
+      if (typeof document === "undefined" || (candidateCount > 3 && !isRootHomePath)) {
+        return false;
+      }
+      const isReaderUrl =
+        CHAPTER_HREF_RE.test(path) ||
+        NUMERIC_CHAPTER_PATH_RE.test(path) ||
+        READER_QUERY_RE.test(search) ||
+        PIXIV_ARTWORK_PATH_RE.test(path);
+      if (isReaderUrl) {
+        return false;
+      }
+      const isTitlePath = isCatalogUrlPath(path) && !READER_QUERY_RE.test(search);
+      const anchors = Array.from(document.querySelectorAll("a[href]"));
+      if (!isTitlePath && anchors.length < 5) return false;
+      const chapterHrefs = new Set();
+      const catalogHrefs = new Set();
+      const hiddenCache = new Map();
+      for (const a of anchors) {
+        const href = (a.getAttribute("href") || "").trim();
+        if (!href || href.startsWith("#") || href.startsWith("javascript:")) continue;
+        if (a.closest?.("header, nav, footer, aside")) continue;
+        const text = (a.textContent || "").trim();
+        const isChapterLink =
+          CHAPTER_HREF_RE.test(href) || (text.length <= 80 && CHAPTER_TEXT_RE.test(text));
+        const isCatalogLink = !isChapterLink && isCatalogUrlPath(href);
+        if (!isChapterLink && !isCatalogLink) continue;
+        if (!(isRootHomePath && isCatalogLink) && isNonMainAnchorWidget(a)) continue;
+        const allowHiddenTabbedChapters =
+          isTitlePath && isChapterLink && Boolean(a.closest?.(TABBED_CHAPTER_PANEL_SELECTOR));
+        if (!allowHiddenTabbedChapters && isHiddenMangaImage(a, hiddenCache)) continue;
+        if (isChapterLink && candidateCount <= 3) {
+          const rel = a.getAttribute("rel") || "";
+          const cls = typeof a.className === "string" ? a.className : "";
+          const isPrevNext =
+            PREV_NEXT_NAV_RE.test(text) ||
+            /\b(?:prev|next)\b/i.test(rel) ||
+            /\b(?:prev|next)(?:[-_]|$)/i.test(cls);
+          if (isPrevNext) continue;
+          chapterHrefs.add(href);
+          if ((isTitlePath && chapterHrefs.size >= 2) || chapterHrefs.size >= 5) return true;
+        } else if (isCatalogLink) {
+          catalogHrefs.add(extractHrefPathname(href) || href);
+          if (catalogHrefs.size >= 8) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function _isSafeWrapperToken(tok) {
+    return LAYOUT_WRAPPER_TOKEN_RE.test(tok) || SAFE_WRAPPER_TOKEN_RE.test(tok);
+  }
+
+  function isBadMangaAncestor(el) {
+    let cur = el?.parentElement;
+    let depth = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 10) {
+      const tag = cur.tagName;
+      if (tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "ASIDE") return true;
+      if (tag === "MAIN" || cur.getAttribute?.("role") === "main") break;
+      const rawIdCls = `${cur.id || ""} ${typeof cur.className === "string" ? cur.className : ""}`.trim();
+      if (rawIdCls) {
+        for (const rawTok of rawIdCls.split(/\s+/)) {
+          if (!rawTok) continue;
+          const cleanTok = rawTok.replace(
+            /__(?=[A-Za-z0-9_-]*(?:\d|[A-Z][a-z]|[a-z][A-Z]))[A-Za-z0-9_-]{4,}$/,
+            "",
+          );
+          if (!cleanTok) continue;
+          if (_isSafeWrapperToken(rawTok) || _isSafeWrapperToken(cleanTok)) continue;
+          if (CSS_IN_JS_HASH_TOKEN_RE.test(cleanTok)) continue;
+          if (BAD_CONTAINER_RE.test(cleanTok)) return true;
+          const splitTok = cleanTok
+            .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+            .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2");
+          if (splitTok !== cleanTok) {
+            if (_isSafeWrapperToken(splitTok)) continue;
+            if (BAD_CONTAINER_CAMEL_RE.test(splitTok)) return true;
+          }
+        }
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
+  // 拦截书架/图库多列封面网格：同一水平行（top 差 <= 60px）在单屏宽度内并排 >= 3 张封面尺寸缩略图，
+  // 或多行（>= 2 行）每行 >= 2 列封面卡片（总计 >= 4 张）时为封面墙；
+  // 排除横向滑页/轮播漫画阅读器与单行双页跨页（1 行 2 页）
   function _hasThreeColRow(points) {
     if (!points || points.length < 3) return false;
     const vw = (typeof global.innerWidth === "number" && global.innerWidth > 0) ? global.innerWidth : 1280;
@@ -243,6 +645,50 @@
     });
   }
 
+  function _hasMultiRowTwoColGrid(points) {
+    if (!points || points.length < 4) return false;
+    const vw = (typeof global.innerWidth === "number" && global.innerWidth > 0) ? global.innerWidth : 1280;
+    const maxTwoColWidth = vw < 640 ? Math.min(360, Math.max(150, vw * 0.50)) : 260;
+    const maxRowSpan = vw * 1.05;
+    const rows = [];
+    for (const item of points) {
+      if (typeof item.width === "number" && item.width > maxTwoColWidth) continue;
+      let placed = false;
+      for (const row of rows) {
+        if (Math.abs(item.top - row.refTop) <= 60) {
+          row.items.push(item);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) rows.push({ refTop: item.top, items: [item] });
+    }
+    let multiColRows = 0;
+    let totalItems = 0;
+    for (const row of rows) {
+      if (row.items.length < 2) continue;
+      const distinctCols = [];
+      for (const it of row.items) {
+        if (!distinctCols.some((x) => Math.abs(x - it.left) <= 40)) {
+          distinctCols.push(it.left);
+        }
+      }
+      if (distinctCols.length < 2) continue;
+      distinctCols.sort((a, b) => a - b);
+      let hasPairInSpan = false;
+      for (let i = 0; i + 1 < distinctCols.length; i++) {
+        if (distinctCols[i + 1] - distinctCols[i] <= maxRowSpan) {
+          hasPairInSpan = true;
+          break;
+        }
+      }
+      if (!hasPairInSpan) continue;
+      multiColRows++;
+      totalItems += row.items.length;
+    }
+    return multiColRows >= 2 && totalItems >= 4;
+  }
+
   function isMultiColCoverGrid(input) {
     if (!input) return false;
     try {
@@ -268,14 +714,17 @@
             });
           }
         }
-        return _hasThreeColRow(points);
+        return _hasThreeColRow(points) || _hasMultiRowTwoColGrid(points);
       }
 
       if (typeof input.getBoundingClientRect === "function") {
         const r = input.getBoundingClientRect();
         if (r.width < 20 || r.height < 20) return false;
         const vw = (typeof global.innerWidth === "number" && global.innerWidth > 0) ? global.innerWidth : 1280;
-        const maxCoverColWidth = Math.min(520, Math.max(150, vw * 0.45));
+        const maxCoverColWidth =
+          vw < 640
+            ? Math.min(360, vw * 0.50)
+            : Math.min(520, Math.max(150, vw * 0.45));
         if (r.width > maxCoverColWidth) return false;
         const allImgs = Array.from(document.querySelectorAll("img:not(.imt-img)"));
         const sameRowPts = [{ top: r.top, left: r.left, width: r.width }];
@@ -288,10 +737,19 @@
           }
         }
         if (_hasThreeColRow(sameRowPts)) return true;
-        // Check incomplete trailing row inside a multi-col cover grid container
+        // Check incomplete trailing row or multi-row 2-col grid inside the direct list/grid container
         let container = input.parentElement;
-        if (container && container.tagName === "A") container = container.parentElement;
-        if (container && container.parentElement) container = container.parentElement;
+        for (
+          let step = 0;
+          step < 2 &&
+          container &&
+          (container.tagName === "A" ||
+            container.tagName === "PICTURE" ||
+            container.tagName === "FIGURE");
+          step++
+        ) {
+          container = container.parentElement;
+        }
         if (
           container &&
           container !== document.body &&
@@ -300,13 +758,16 @@
         ) {
           const siblingImgs = Array.from(container.querySelectorAll("img:not(.imt-img)"));
           if (siblingImgs.length >= 3 && siblingImgs.length <= 200) {
+            const widthTol = Math.max(80, r.width * 0.45);
             const pts = [];
             for (const im of siblingImgs) {
+              if (im !== input && (isBadMangaAncestor(im) || isHiddenMangaImage(im))) continue;
               const ir = im.getBoundingClientRect();
               if (ir.width < 60 || ir.height < 60) continue;
+              if (Math.abs(ir.width - r.width) > widthTol) continue;
               pts.push({ top: ir.top, left: ir.left, width: ir.width });
             }
-            if (_hasThreeColRow(pts)) return true;
+            if (_hasThreeColRow(pts) || _hasMultiRowTwoColGrid(pts)) return true;
           }
         }
       }
@@ -327,6 +788,7 @@
       const cands = [];
       for (const img of imgs) {
         if (isBadMangaAncestor(img)) continue;
+        if (isHiddenMangaImage(img)) continue;
         const invalidFn =
           typeof invalidRegexFn === "function"
             ? imgRule?.inValidSrcRegex
@@ -337,29 +799,33 @@
         const lazySrc = lazyInfo.fromLazyAttr ? lazyInfo.src : "";
         const src = img.currentSrc || img.src || "";
         const checkUrl = lazyInfo.src || src;
-        if (!checkUrl || BAD_IMG_URL_RE.test(checkUrl)) continue;
+        if (!checkUrl || isBadMangaImgUrl(checkUrl)) continue;
         if (invalidFn && invalidFn(checkUrl)) {
           continue;
         }
-        const alt = img.getAttribute("alt") || "";
-        if (/(?:광고|广告|banner|sponsor|logo)/i.test(alt)) continue;
+        const alt = (img.getAttribute("alt") || "").trim();
+        if (isAdMangaAlt(alt)) continue;
         const r = img.getBoundingClientRect();
+        if (isDecorativeBackdropOrCoverImg(img, r, lazyInfo)) continue;
         const nw = img.naturalWidth || 0;
         const nh = img.naturalHeight || 0;
+        const hasLayout = r.width > 0 && r.height > 0;
         let w = r.width || nw;
         let h = r.height || nh;
+        let rescuedUnloaded = false;
         if (w < minW || h < minH) {
-          if (
-            !(nw >= 420 && nh >= 320) &&
-            !(lazySrc && r.width >= minW) &&
-            !(!img.complete && /^(?:https?|blob):/i.test(src) && r.width >= minW)
-          ) {
+          const canUseNaturalFallback = !hasLayout && nw >= 420 && nh >= 320;
+          const canUseLazyFallback = Boolean(lazySrc && r.width >= minW);
+          const canUseIncompleteFallback =
+            !img.complete && /^(?:https?|blob):/i.test(src) && r.width >= minW;
+          if (!canUseNaturalFallback && !canUseLazyFallback && !canUseIncompleteFallback) {
             continue;
           }
+          rescuedUnloaded = canUseLazyFallback || canUseIncompleteFallback;
           w = Math.max(w, nw);
           h = Math.max(h, nh);
         }
-        if (h > 0 && w / h > 2.8 && h < 260) continue;
+        if (!rescuedUnloaded && h > 0 && w / h > 2.8 && h < 260) continue;
         let container = img.parentElement;
         for (let depth = 0; depth < 3 && container && container.parentElement; depth++) {
           const tag = container.tagName;
@@ -372,7 +838,16 @@
           if (!isSingleWrapper) break;
           container = container.parentElement;
         }
-        cands.push({ img, w, h, width: r.width || w, top: r.top, left: r.left, container: container || document.body });
+        cands.push({
+          img,
+          w,
+          h,
+          width: r.width || w,
+          top: r.top,
+          left: r.left,
+          hasLayout,
+          container: container || document.body,
+        });
       }
       if (!cands.length) return [];
 
@@ -385,12 +860,16 @@
         }
         arr.push(c);
       }
-      let bestGroup = null;
+      const validGroups = [];
       for (const arr of groups.values()) {
-        if (!bestGroup || arr.length > bestGroup.length) bestGroup = arr;
+        if (isMultiColCoverGrid(arr) || isCatalogLinkedCardGroup(arr)) continue;
+        validGroups.push(arr);
       }
-      if (isMultiColCoverGrid(cands) || (bestGroup && isMultiColCoverGrid(bestGroup))) {
-        return [];
+      if (!validGroups.length) return [];
+
+      let bestGroup = null;
+      for (const arr of validGroups) {
+        if (!bestGroup || arr.length > bestGroup.length) bestGroup = arr;
       }
       if (opts.strictChapter) {
         if (!bestGroup || bestGroup.length < 4) return [];
@@ -414,10 +893,113 @@
         out.forEach((img) => smartTargets.add(img));
         return out;
       }
-      const out =
-        bestGroup && bestGroup.length >= 3
-          ? bestGroup.map((c) => c.img)
-          : cands.map((c) => c.img);
+      if (bestGroup && bestGroup.length >= 3) {
+        const medianOf = (nums) => {
+          if (!nums.length) return 0;
+          const s = [...nums].sort((a, b) => a - b);
+          return s[Math.floor(s.length / 2)];
+        };
+        const collectAncestors = (el, maxDepth = 3) => {
+          const set = new Set();
+          let cur = el?.parentElement;
+          for (
+            let d = 0;
+            d < maxDepth &&
+            cur &&
+            cur !== document.body &&
+            cur !== document.documentElement &&
+            cur.tagName !== "MAIN" &&
+            cur.getAttribute?.("role") !== "main";
+            d++
+          ) {
+            set.add(cur);
+            cur = cur.parentElement;
+          }
+          return set;
+        };
+        const isNonImageLinked = (img) => {
+          const anchor = img?.closest?.("a[href]");
+          if (!anchor) return false;
+          const href = (anchor.getAttribute("href") || "").trim();
+          if (!href || href.startsWith("#") || href.startsWith("javascript:")) return false;
+          const pathname = extractHrefPathname(href);
+          return !IMAGE_EXT_PATH_RE.test(pathname);
+        };
+        const bestMedW = medianOf(bestGroup.map((c) => c.w));
+        const bestHasLayout = bestGroup.some((c) => c.hasLayout);
+        const bestMidX = medianOf(bestGroup.map((c) => c.left + (c.width || c.w) / 2));
+        const bestAncestors = collectAncestors(bestGroup[0].container, 3);
+        const bestParent = bestGroup[0].container?.parentElement || null;
+        const mergedSet = new Set(bestGroup);
+        // Merge peer chapter containers in seamless infinite-scroll waterfalls (e.g. Suwayomi continuous vertical)
+        for (const arr of validGroups) {
+          if (arr === bestGroup || !arr.length) continue;
+          if (arr.some((c) => isWrappedInCatalogLink(c.img) || isNonImageLinked(c.img))) continue;
+          const medW = medianOf(arr.map((c) => c.w));
+          const isDirectSibling =
+            Boolean(bestParent) &&
+            bestParent !== document.body &&
+            bestParent !== document.documentElement &&
+            arr[0].container?.parentElement === bestParent;
+          if (arr.length === 1) {
+            if (!isDirectSibling) continue;
+            if (bestMedW > 0 && (medW < bestMedW * 0.8 || medW > bestMedW * 1.25)) continue;
+          } else if (bestMedW > 0 && (medW < bestMedW * 0.65 || medW > bestMedW * 1.55)) {
+            continue;
+          }
+          let sharesCloseAncestor = isDirectSibling;
+          if (!sharesCloseAncestor) {
+            let cur = arr[0].container?.parentElement;
+            for (
+              let d = 0;
+              d < 3 &&
+              cur &&
+              cur !== document.body &&
+              cur !== document.documentElement &&
+              cur.tagName !== "MAIN" &&
+              cur.getAttribute?.("role") !== "main";
+              d++
+            ) {
+              if (bestAncestors.has(cur)) {
+                sharesCloseAncestor = true;
+                break;
+              }
+              cur = cur.parentElement;
+            }
+          }
+          const arrHasLayout = arr.some((c) => c.hasLayout);
+          const medMidX = medianOf(arr.map((c) => c.left + (c.width || c.w) / 2));
+          const alignedColumn =
+            !bestHasLayout ||
+            !arrHasLayout ||
+            Math.abs(medMidX - bestMidX) <= Math.max(140, bestMedW * 0.5);
+          const allowCrossBranch =
+            arr.length >= 3 &&
+            bestHasLayout &&
+            arrHasLayout &&
+            alignedColumn &&
+            (bestMedW <= 0 || (medW >= bestMedW * 0.75 && medW <= bestMedW * 1.35));
+          if ((sharesCloseAncestor && alignedColumn) || allowCrossBranch) {
+            for (const c of arr) mergedSet.add(c);
+          }
+        }
+        const out = cands.filter((c) => mergedSet.has(c)).map((c) => c.img);
+        out.forEach((img) => smartTargets.add(img));
+        return out;
+      }
+      const keptSet = new Set();
+      for (const arr of validGroups) {
+        for (const c of arr) keptSet.add(c);
+      }
+      let remaining = cands.filter((c) => keptSet.has(c));
+      const nonCatalog = remaining.filter((c) => !isWrappedInCatalogLink(c.img));
+      if (nonCatalog.length > 0 && nonCatalog.length < remaining.length) {
+        remaining = nonCatalog;
+      }
+      if (!remaining.length || isMultiColCoverGrid(remaining) || isCatalogLinkedCardGroup(remaining)) {
+        return [];
+      }
+      const out = remaining.map((c) => c.img);
       out.forEach((img) => smartTargets.add(img));
       return out;
     } catch (_) {
@@ -432,7 +1014,8 @@
     if (autoMangaCache.url === href && now - autoMangaCache.ts < 2000) {
       return autoMangaCache.val;
     }
-    const val = discoverMangaImagesSmart(imgRule, { strictChapter: true }, invalidRegexFn).length >= 4;
+    const found = discoverMangaImagesSmart(imgRule, { strictChapter: true }, invalidRegexFn);
+    const val = found.length >= 4 && !isMangaCatalogOrDetailPage(found);
     autoMangaCache = { url: href, ts: now, val };
     return val;
   }
@@ -1038,6 +1621,13 @@
     isComicLoomsBigViewerOpen,
     getComicLoomsBigImages,
     isSmartTarget,
+    isHiddenMangaImage,
+    isBadMangaImgUrl,
+    isAdMangaAlt,
+    isStrictNonReaderPath,
+    isCatalogLinkedCardGroup,
+    isDecorativeBackdropOrCoverImg,
+    isMangaCatalogOrDetailPage,
     isBadMangaAncestor,
     isMultiColCoverGrid,
     discoverMangaImagesSmart,

@@ -4,7 +4,11 @@ vi.mock("webextension-polyfill", () => ({ default: {} }));
 
 import type { FeatureContext } from "../context";
 import { getMangaSiteSelectorRules } from "../../../shared/manga-sites";
-import { initManga, tryCaptureDataUrlLocally } from "./index";
+import {
+  extractMangaSeriesKey,
+  initManga,
+  tryCaptureDataUrlLocally,
+} from "./index";
 
 function createMangaContext(): FeatureContext {
   return {
@@ -2025,6 +2029,1398 @@ describe("manga pipeline P0/P1 fixes", () => {
       URL.createObjectURL = origCreateUrl;
       URL.revokeObjectURL = origRevokeUrl;
       clickSpy.mockRestore();
+    }
+  });
+
+  it("skips manga detail/homepage covers, blurred or stretched backdrops, and hidden clones even with auto-follow active", async () => {
+    const sendMessage = vi.fn(async () => ({
+      ok: true,
+      dataUrl: "data:image/webp;base64,SHOULD_NOT_TRANSLATE",
+      translatedCount: 1,
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const origHref = window.location.href;
+    window.history.replaceState({}, "", "/manga/2008");
+    window.sessionStorage.setItem(
+      "byok:manga-auto-follow",
+      JSON.stringify({
+        active: true,
+        host: window.location.hostname,
+        ts: Date.now(),
+        seq: 12,
+      }),
+    );
+
+    const main = document.createElement("main");
+    // 1. Suwayomi-style thumbnail backdrop + cover
+    const backdrop = document.createElement("img");
+    backdrop.src = "http://192.168.31.120:4567/api/v1/manga/2008/thumbnail";
+    backdrop.alt = "Manga Thumbnail";
+    backdrop.style.position = "absolute";
+    backdrop.style.filter = "blur(12px)";
+    Object.defineProperty(backdrop, "complete", { value: true });
+    Object.defineProperty(backdrop, "naturalWidth", { value: 300 });
+    Object.defineProperty(backdrop, "naturalHeight", { value: 420 });
+    mockRect(backdrop, { left: 0, top: 0, width: 1200, height: 600 });
+
+    const cover = document.createElement("img");
+    cover.src = "https://cdn.example.com/posters/book-2008.jpg";
+    cover.alt = "Series Poster";
+    Object.defineProperty(cover, "complete", { value: true });
+    Object.defineProperty(cover, "naturalWidth", { value: 768 });
+    Object.defineProperty(cover, "naturalHeight", { value: 1092 });
+    mockRect(cover, { left: 40, top: 80, width: 220, height: 320 });
+
+    // 2. Rawkuma-style stretched fixed backdrop without "thumbnail" in alt/src
+    const stretchedBg = document.createElement("img");
+    stretchedBg.src = "https://cdn.example.com/uploads/2008.jpg";
+    stretchedBg.style.position = "fixed";
+    Object.defineProperty(stretchedBg, "complete", { value: true });
+    Object.defineProperty(stretchedBg, "naturalWidth", { value: 281 });
+    Object.defineProperty(stretchedBg, "naturalHeight", { value: 400 });
+    mockRect(stretchedBg, { left: 0, top: 0, width: 1212, height: 1307 });
+
+    // 3. Large cover inside hidden ancestor (e.g. mobile drawer clone)
+    const hiddenWrap = document.createElement("div");
+    hiddenWrap.style.display = "none";
+    const hiddenCover = document.createElement("img");
+    hiddenCover.src = "https://cdn.example.com/uploads/hidden-big.jpg";
+    Object.defineProperty(hiddenCover, "complete", { value: true });
+    Object.defineProperty(hiddenCover, "naturalWidth", { value: 800 });
+    Object.defineProperty(hiddenCover, "naturalHeight", { value: 1120 });
+    mockRect(hiddenCover, { left: 0, top: 0, width: 0, height: 0 });
+    hiddenWrap.append(hiddenCover);
+
+    // 4. Even a large visible cover on a manga detail page with chapter links must be skipped
+    const largeCover = document.createElement("img");
+    largeCover.src = "https://cdn.example.com/uploads/large-detail-cover.jpg";
+    largeCover.alt = "Title Artwork";
+    Object.defineProperty(largeCover, "complete", { value: true });
+    Object.defineProperty(largeCover, "naturalWidth", { value: 768 });
+    Object.defineProperty(largeCover, "naturalHeight", { value: 1092 });
+    mockRect(largeCover, { left: 40, top: 80, width: 380, height: 540 });
+
+    const chapters = document.createElement("div");
+    for (let i = 1; i <= 3; i++) {
+      const a = document.createElement("a");
+      a.href = `/manga/2008/chapter/${i}`;
+      a.textContent = `第${i}話`;
+      chapters.append(a);
+    }
+
+    main.append(backdrop, cover, stretchedBg, hiddenWrap, largeCover, chapters);
+    document.body.append(main);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      await new Promise((r) => setTimeout(r, 40));
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      // Clicking M on a detail page shows the skipped-covers toast and does not translate
+      const host = document.querySelector<HTMLElement>('[data-byok="manga-button"]')!;
+      const btn = host.shadowRoot!.querySelector<HTMLButtonElement>(".m-btn")!;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sendMessage).not.toHaveBeenCalled();
+      const toast = document.querySelector<HTMLElement>('[data-byok="manga-toast"]');
+      expect(toast?.textContent).toContain("已自动跳过封面列表");
+
+      // SPA navigation from detail page (/manga/2008) -> real chapter (/manga/2008/chapter/1)
+      // with auto-follow preserved must immediately auto-translate the chapter page
+      main.remove();
+      window.history.replaceState({}, "", "/manga/2008/chapter/1");
+      const chapterPage = document.createElement("img");
+      chapterPage.src = "https://cdn.example.com/chapters/2008/ch1/001.webp";
+      Object.defineProperty(chapterPage, "complete", { value: true });
+      Object.defineProperty(chapterPage, "naturalWidth", { value: 900 });
+      Object.defineProperty(chapterPage, "naturalHeight", { value: 1300 });
+      mockRect(chapterPage, { left: 100, top: 40, width: 900, height: 1300 });
+      document.body.append(chapterPage);
+      window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+      await vi.waitFor(() => {
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      dispose();
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("skips 2-column catalog/library pages with linked cover cards while preserving real single-page and multi-page readers", async () => {
+    const calledUrls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      if (msg.imageUrl) calledUrls.push(msg.imageUrl);
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,READER_${calledUrls.length}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const origHref = window.location.href;
+    let disposeCatalog: (() => void) | null = null;
+    let disposeReader: (() => void) | null = null;
+    try {
+      // Case 1: 2-column homepage/catalog where 4 large cover cards link to /manga/<slug>
+      window.history.replaceState({}, "", "/");
+      const list = document.createElement("div");
+      for (let i = 1; i <= 4; i++) {
+        const a = document.createElement("a");
+        a.href = `/manga/title-${i}`;
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/books/b${i}.jpg`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 600 });
+        Object.defineProperty(img, "naturalHeight", { value: 850 });
+        mockRect(img, {
+          left: i % 2 === 1 ? 20 : 380,
+          top: Math.floor((i - 1) / 2) * 520,
+          width: 340,
+          height: 480,
+        });
+        a.append(img);
+        list.append(a);
+      }
+      document.body.append(list);
+
+      disposeCatalog = initManga(createMangaContext());
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(calledUrls).toHaveLength(0);
+      disposeCatalog();
+      disposeCatalog = null;
+      list.remove();
+
+      // Case 2: Real single-page reader (/manga/2008/chapter/6) with Prev/Next nav links still translates
+      window.history.replaceState({}, "", "/manga/2008/chapter/6");
+      const nav = document.createElement("nav");
+      for (let i = 1; i <= 8; i++) {
+        const a = document.createElement("a");
+        a.href = `/manga/2008/chapter/${i}`;
+        a.textContent = `Chapter ${i}`;
+        nav.append(a);
+      }
+      const readerImg = document.createElement("img");
+      readerImg.src = "https://cdn.example.com/chapters/2008/ch6/p01.webp";
+      Object.defineProperty(readerImg, "complete", { value: true });
+      Object.defineProperty(readerImg, "naturalWidth", { value: 900 });
+      Object.defineProperty(readerImg, "naturalHeight", { value: 1300 });
+      mockRect(readerImg, { left: 120, top: 60, width: 900, height: 1300 });
+      document.body.append(nav, readerImg);
+
+      disposeReader = initManga(createMangaContext());
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(calledUrls).toEqual([
+          "https://cdn.example.com/chapters/2008/ch6/p01.webp",
+        ]);
+      });
+    } finally {
+      disposeCatalog?.();
+      disposeReader?.();
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("preserves Gelbooru query-routed index.php, Danbooru tag-list alt, lightbox chapters, slug-chapter single-page readers, and lazy/opacity-0/blur-0 images", async () => {
+    const calledUrls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      if (msg.imageUrl) calledUrls.push(msg.imageUrl);
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,OK_${calledUrls.length}`,
+        translatedCount: 1,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const helper = (
+      globalThis as unknown as {
+        BYOKMangaPageHelper?: {
+          isAutoDetectedMangaPage?: () => boolean;
+          isMangaCatalogOrDetailPage?: (
+            candidates?: number | readonly HTMLImageElement[],
+          ) => boolean;
+          discoverMangaImagesSmart?: (
+            imgRule?: null,
+            opts?: { strictChapter?: boolean },
+          ) => HTMLImageElement[];
+        };
+      }
+    ).BYOKMangaPageHelper!;
+
+    const origHref = window.location.href;
+    try {
+      // 1. Gelbooru / Safebooru query-routed single image (/index.php?page=post&s=view&id=123)
+      //    with Danbooru/Booru tag-list alt containing "cover", "poster", "avatar"
+      window.history.replaceState({}, "", "/index.php?page=post&s=view&id=12345");
+      const booruImg = document.createElement("img");
+      booruImg.id = "image";
+      booruImg.src = "https://img3.gelbooru.com/images/aa/bb/post12345.jpg";
+      booruImg.alt = "1girl solo magazine cover wanted poster avatar fake thumbnail";
+      Object.defineProperty(booruImg, "complete", { value: true });
+      Object.defineProperty(booruImg, "naturalWidth", { value: 1200 });
+      Object.defineProperty(booruImg, "naturalHeight", { value: 1700 });
+      mockRect(booruImg, { left: 80, top: 40, width: 900, height: 1275 });
+      document.body.append(booruImg);
+
+      expect(helper.isMangaCatalogOrDetailPage?.([booruImg])).toBe(false);
+      expect(helper.discoverMangaImagesSmart?.(null, {})).toContain(booruImg);
+      booruImg.remove();
+
+      // 2. Lightbox chapter (<a href="/uploads/manga/001.jpg"><img></a> x4) must NOT be treated as a catalog
+      window.history.replaceState({}, "", "/gallery/12345");
+      const lbWrap = document.createElement("div");
+      const lbImgs: HTMLImageElement[] = [];
+      for (let i = 1; i <= 4; i++) {
+        const a = document.createElement("a");
+        a.href = `/uploads/manga/00${i}.jpg`;
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/uploads/manga/00${i}.jpg`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 800 });
+        Object.defineProperty(img, "naturalHeight", { value: 1200 });
+        mockRect(img, { left: 100, top: (i - 1) * 1220, width: 800, height: 1200 });
+        a.append(img);
+        lbWrap.append(a);
+        lbImgs.push(img);
+      }
+      document.body.append(lbWrap);
+      expect(helper.isMangaCatalogOrDetailPage?.(lbImgs)).toBe(false);
+      lbWrap.remove();
+
+      // 3. Single-page reader on /manga/one-piece-chapter-1120/ with Prev/Next links
+      window.history.replaceState({}, "", "/manga/one-piece-chapter-1120/");
+      const prevA = document.createElement("a");
+      prevA.href = "/manga/one-piece-chapter-1119/";
+      prevA.textContent = "Prev Chapter 1119";
+      const nextA = document.createElement("a");
+      nextA.href = "/manga/one-piece-chapter-1121/";
+      nextA.textContent = "Next Chapter 1121";
+      const singleImg = document.createElement("img");
+      singleImg.src = "https://cdn.example.com/op/1120/01.webp";
+      singleImg.alt = "One Piece - Chapter 1120 Cover";
+      singleImg.style.filter = "blur(0px)";
+      singleImg.style.opacity = "0"; // e.g. fade-in lazy loader or X.com paired-bg
+      Object.defineProperty(singleImg, "complete", { value: true });
+      Object.defineProperty(singleImg, "naturalWidth", { value: 900 });
+      Object.defineProperty(singleImg, "naturalHeight", { value: 1300 });
+      mockRect(singleImg, { left: 100, top: 60, width: 900, height: 1300 });
+      document.body.append(prevA, nextA, singleImg);
+
+      expect(helper.isMangaCatalogOrDetailPage?.([singleImg])).toBe(false);
+      expect(helper.discoverMangaImagesSmart?.(null, {})).toContain(singleImg);
+      prevA.remove();
+      nextA.remove();
+      singleImg.remove();
+
+      // 4. Lazy 1px-tall placeholder with data-src and wide layout width (r.width >= minW, r.height = 1)
+      const lazyImg = document.createElement("img");
+      lazyImg.setAttribute("src", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+      lazyImg.setAttribute("data-src", "https://cdn.example.com/ch1/page-02.webp");
+      lazyImg.style.position = "absolute";
+      Object.defineProperty(lazyImg, "complete", { value: true });
+      Object.defineProperty(lazyImg, "naturalWidth", { value: 1 });
+      Object.defineProperty(lazyImg, "naturalHeight", { value: 1 });
+      mockRect(lazyImg, { left: 100, top: 800, width: 800, height: 1 });
+      document.body.append(lazyImg);
+
+      expect(helper.discoverMangaImagesSmart?.(null, {})).toContain(lazyImg);
+      lazyImg.remove();
+
+      // 5. isAutoDetectedMangaPage returns false on both /library and / (2-column linked catalog cards)
+      window.history.replaceState({}, "", "/library");
+      const lib = document.createElement("div");
+      for (let i = 1; i <= 4; i++) {
+        const a = document.createElement("a");
+        a.href = `/manga/lib-book-${i}`;
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/lib/b${i}.jpg`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 600 });
+        Object.defineProperty(img, "naturalHeight", { value: 850 });
+        mockRect(img, {
+          left: i % 2 === 1 ? 20 : 420,
+          top: Math.floor((i - 1) / 2) * 520,
+          width: 380,
+          height: 520,
+        });
+        a.append(img);
+        lib.append(a);
+      }
+      document.body.append(lib);
+      expect(helper.isAutoDetectedMangaPage?.()).toBe(false);
+      window.history.replaceState({}, "", "/");
+      expect(helper.isAutoDetectedMangaPage?.()).toBe(false);
+      lib.remove();
+
+      // 6. Numeric 2-segment chapter reader (/manga/one-piece/1120) must NOT be treated as a title page
+      window.history.replaceState({}, "", "/manga/one-piece/1120");
+      const chA = document.createElement("a");
+      chA.href = "/manga/one-piece/1119";
+      chA.textContent = "第1119話";
+      const chB = document.createElement("a");
+      chB.href = "/manga/one-piece/1121";
+      chB.textContent = "第1121話";
+      const numPageImg = document.createElement("img");
+      numPageImg.src = "https://cdn.example.com/op/1120/02.webp";
+      Object.defineProperty(numPageImg, "complete", { value: true });
+      Object.defineProperty(numPageImg, "naturalWidth", { value: 900 });
+      Object.defineProperty(numPageImg, "naturalHeight", { value: 1300 });
+      mockRect(numPageImg, { left: 100, top: 60, width: 900, height: 1300 });
+      document.body.append(chA, chB, numPageImg);
+      expect(helper.isMangaCatalogOrDetailPage?.([numPageImg])).toBe(false);
+      chA.remove();
+      chB.remove();
+      numPageImg.remove();
+    } finally {
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("stops lingering chapter state on SPA navigation back to detail page, survives bottom recommendation grids, and respects hidden float-ball flag", async () => {
+    const calledUrls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      if (msg.imageUrl) calledUrls.push(msg.imageUrl);
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,CH_${calledUrls.length}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const origHref = window.location.href;
+    const win = window as Window & {
+      __byokFloatBallHiddenOnPage?: boolean;
+      __byokMangaExportCount?: number;
+    };
+    try {
+      // 1. Respect __byokFloatBallHiddenOnPage so standalone M button does not respawn
+      win.__byokFloatBallHiddenOnPage = true;
+      const disposeHidden = initManga(createMangaContext());
+      expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+      disposeHidden();
+      delete win.__byokFloatBallHiddenOnPage;
+
+      // 2. Real 4-page chapter with a bottom 3-col related-manga grid still translates the 4 chapter pages
+      window.history.replaceState({}, "", "/manga/2008/chapter/1");
+      const chapterWrap = document.createElement("div");
+      chapterWrap.className = "chapter-pages";
+      for (let i = 1; i <= 4; i++) {
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/2008/ch1/p${i}.webp`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 800 });
+        Object.defineProperty(img, "naturalHeight", { value: 1200 });
+        mockRect(img, { left: 200, top: (i - 1) * 1220, width: 800, height: 1200 });
+        chapterWrap.append(img);
+      }
+      const bottomRecs = document.createElement("div");
+      bottomRecs.className = "more-grid"; // generic class name, caught by per-group 3-col grid filter
+      for (let i = 1; i <= 3; i++) {
+        const a = document.createElement("a");
+        a.href = `/manga/rec-${i}`;
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/rec/c${i}.jpg`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 400 });
+        Object.defineProperty(img, "naturalHeight", { value: 560 });
+        mockRect(img, { left: 40 + (i - 1) * 340, top: 5200, width: 310, height: 420 });
+        a.append(img);
+        bottomRecs.append(a);
+      }
+      document.body.append(chapterWrap, bottomRecs);
+
+      const dispose = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => {
+          expect(calledUrls).toHaveLength(4);
+        });
+        expect(calledUrls.every((u) => u.includes("/2008/ch1/"))).toBe(true);
+        expect(win.__byokMangaExportCount).toBe(4);
+
+        // 3. SPA navigation back to detail page /manga/2008 must tear down chapterActive & export count
+        //    while keeping auto-follow active for the next chapter
+        chapterWrap.remove();
+        bottomRecs.remove();
+        window.history.replaceState({}, "", "/manga/2008");
+        const detailLinks = document.createElement("div");
+        for (let i = 1; i <= 6; i++) {
+          const a = document.createElement("a");
+          a.href = `/manga/2008/chapter/${i}`;
+          a.textContent = `第${i}話`;
+          detailLinks.append(a);
+        }
+        document.body.append(detailLinks);
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+
+        await vi.waitFor(
+          () => {
+            const host = document.querySelector<HTMLElement>('[data-byok="manga-button"]');
+            const btn = host?.shadowRoot?.querySelector<HTMLButtonElement>(".m-btn");
+            expect(btn?.getAttribute("aria-pressed")).toBe("false");
+            expect(win.__byokMangaExportCount ?? 0).toBe(0);
+          },
+          { timeout: 1500 },
+        );
+        expect(window.sessionStorage.getItem("byok:manga-auto-follow")).toBeTruthy();
+
+        // 4. Entering /manga/2008/chapter/2 via SPA auto-follows and translates cleanly
+        detailLinks.remove();
+        window.history.replaceState({}, "", "/manga/2008/chapter/2");
+        const ch2Img = document.createElement("img");
+        ch2Img.src = "https://cdn.example.com/2008/ch2/p1.webp";
+        Object.defineProperty(ch2Img, "complete", { value: true });
+        Object.defineProperty(ch2Img, "naturalWidth", { value: 850 });
+        Object.defineProperty(ch2Img, "naturalHeight", { value: 1250 });
+        mockRect(ch2Img, { left: 160, top: 40, width: 850, height: 1250 });
+        document.body.append(ch2Img);
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+        await vi.waitFor(() => {
+          expect(calledUrls).toContain("https://cdn.example.com/2008/ch2/p1.webp");
+        });
+      } finally {
+        dispose();
+      }
+
+      // 5. Starting on strict non-reader /library (non-whitelisted host, auto-follow active) then SPA-navigating
+      //    to /manga/2008/chapter/3 where the chapter image mounts asynchronously after the route change
+      document.body.replaceChildren();
+      window.history.replaceState({}, "", "/library");
+      window.sessionStorage.setItem(
+        "byok:manga-auto-follow",
+        JSON.stringify({
+          active: true,
+          host: window.location.hostname,
+          ts: Date.now(),
+          seq: 20,
+        }),
+      );
+      const nonWhitelistedCtx = createMangaContext();
+      nonWhitelistedCtx.config.manga.customSites = "";
+      const disposeLib = initManga(nonWhitelistedCtx);
+      try {
+        expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+        window.history.replaceState({}, "", "/manga/2008/chapter/3");
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+        expect(document.querySelector('[data-byok="manga-button"]')).not.toBeNull();
+        // Image mounts asynchronously 60ms after SPA route change
+        await new Promise((r) => setTimeout(r, 60));
+        const asyncImg = document.createElement("img");
+        asyncImg.src = "https://cdn.example.com/2008/ch3/p1.webp";
+        Object.defineProperty(asyncImg, "complete", { value: true });
+        Object.defineProperty(asyncImg, "naturalWidth", { value: 860 });
+        Object.defineProperty(asyncImg, "naturalHeight", { value: 1260 });
+        mockRect(asyncImg, { left: 160, top: 40, width: 860, height: 1260 });
+        document.body.append(asyncImg);
+        await vi.waitFor(
+          () => {
+            expect(calledUrls).toContain("https://cdn.example.com/2008/ch3/p1.webp");
+          },
+          { timeout: 1500 },
+        );
+      } finally {
+        disposeLib();
+      }
+
+      // 6. Root homepage (/) with a 6-slide hero carousel + >= 8 /manga/... catalog links must be skipped
+      document.body.replaceChildren();
+      window.history.replaceState({}, "", "/");
+      const hero = document.createElement("section");
+      hero.className = "hero-slider";
+      for (let i = 1; i <= 6; i++) {
+        const slide = document.createElement("div");
+        slide.className = "swiper-slide";
+        const img = document.createElement("img");
+        img.src = `https://cdn.example.com/hero/slide-${i}.webp`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 497 });
+        Object.defineProperty(img, "naturalHeight", { value: 624 });
+        mockRect(img, { left: (i - 3) * 1200, top: -10, width: 497, height: 624 });
+        slide.append(img);
+        hero.append(slide);
+      }
+      const catalogSection = document.createElement("section");
+      catalogSection.className = "popular-list";
+      for (let i = 1; i <= 10; i++) {
+        const a = document.createElement("a");
+        a.href = `/manga/series-${i}/`;
+        a.textContent = `Series ${i}`;
+        catalogSection.append(a);
+      }
+      document.body.append(hero, catalogSection);
+      const beforeCount = calledUrls.length;
+      const disposeHome = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await new Promise((r) => setTimeout(r, 30));
+        expect(calledUrls).toHaveLength(beforeCount);
+      } finally {
+        disposeHome();
+      }
+
+      // 7. Mobile tabbed detail page (/manga/<slug>/) with full-width cover + fixed object-cover backdrop
+      //    and chapters inside hidden [role="tabpanel"] > #chapter-list must be skipped cleanly
+      document.body.replaceChildren();
+      const origInnerW = window.innerWidth;
+      const origInnerH = window.innerHeight;
+      Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+      window.history.replaceState({}, "", "/manga/rawkuma-mobile-series/");
+      const mobBackdrop = document.createElement("img");
+      mobBackdrop.src = "https://cdn.example.com/uploads/bg-281.jpg";
+      mobBackdrop.style.position = "fixed";
+      mobBackdrop.style.objectFit = "cover";
+      Object.defineProperty(mobBackdrop, "complete", { value: true });
+      Object.defineProperty(mobBackdrop, "naturalWidth", { value: 281 });
+      Object.defineProperty(mobBackdrop, "naturalHeight", { value: 400 });
+      mockRect(mobBackdrop, { left: 0, top: 0, width: 390, height: 844 });
+
+      const mobCover = document.createElement("img");
+      mobCover.src = "https://cdn.example.com/uploads/full-width-cover.webp";
+      mobCover.alt = "Rawkuma Mobile Series";
+      Object.defineProperty(mobCover, "complete", { value: true });
+      Object.defineProperty(mobCover, "naturalWidth", { value: 768 });
+      Object.defineProperty(mobCover, "naturalHeight", { value: 1092 });
+      mockRect(mobCover, { left: 8, top: 100, width: 374, height: 530 });
+
+      const tabPanel = document.createElement("div");
+      tabPanel.id = "tabpanel-chapters";
+      tabPanel.setAttribute("role", "tabpanel");
+      tabPanel.style.display = "none";
+      const chList = document.createElement("div");
+      chList.id = "chapter-list";
+      for (let i = 1; i <= 5; i++) {
+        const a = document.createElement("a");
+        a.href = ` https://rawkuma.net/manga/rawkuma-mobile-series/chapter-${i}.100${i}/`;
+        a.textContent = `Chapter ${i}`;
+        chList.append(a);
+      }
+      tabPanel.append(chList);
+      document.body.append(mobBackdrop, mobCover, tabPanel);
+
+      const disposeMobDetail = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await new Promise((r) => setTimeout(r, 30));
+        expect(calledUrls).toHaveLength(beforeCount);
+      } finally {
+        disposeMobDetail();
+        Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+        Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+      }
+
+      // 8. Toggling M off mid-flight immediately unmounts in-flight chapter spinner overlays
+      document.body.replaceChildren();
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/manga/2008/chapter/36");
+      let resolveInFlight:
+        | ((val: { ok: boolean; dataUrl: string; translatedCount: number }) => void)
+        | null = null;
+      sendMessage.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInFlight = resolve;
+          }),
+      );
+      const pendingImg = document.createElement("img");
+      pendingImg.src = "https://cdn.example.com/2008/ch36/p1.webp";
+      Object.defineProperty(pendingImg, "complete", { value: true });
+      Object.defineProperty(pendingImg, "naturalWidth", { value: 900 });
+      Object.defineProperty(pendingImg, "naturalHeight", { value: 1300 });
+      mockRect(pendingImg, { left: 100, top: 60, width: 900, height: 1300 });
+      document.body.append(pendingImg);
+
+      const disposeMid = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => {
+          expect(document.querySelector('[data-byok-spinner="1"]')).not.toBeNull();
+          expect(typeof resolveInFlight).toBe("function");
+        });
+        // Toggle M off while VLM request is still pending
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        expect(document.querySelector('[data-byok-spinner="1"]')).toBeNull();
+        // Resolving late must not leak or re-mount a spinner
+        resolveInFlight!({
+          ok: true,
+          dataUrl: "data:image/webp;base64,LATE_RESULT",
+          translatedCount: 1,
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        expect(document.querySelector('[data-byok-spinner="1"]')).toBeNull();
+      } finally {
+        disposeMid();
+      }
+    } finally {
+      delete win.__byokFloatBallHiddenOnPage;
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("extractMangaSeriesKey parses series keys across common manga readers and falls back to empty string for generic/UUID paths", () => {
+    expect(extractMangaSeriesKey("/manga/2008/chapter/17")).toBe("/manga/2008");
+    expect(extractMangaSeriesKey("/manga/3050/chapter/1")).toBe("/manga/3050");
+    expect(extractMangaSeriesKey("/manga/foo/chapter-1.201/")).toBe("/manga/foo");
+    expect(extractMangaSeriesKey("/manga/One-Piece-Chapter-1120/")).toBe(
+      "/manga/one-piece",
+    );
+    expect(extractMangaSeriesKey("/manga/foo-chapter-10-raw/")).toBe(
+      "/manga/foo",
+    );
+    expect(extractMangaSeriesKey("/manga/foo-vol-2-ch-10.html")).toBe(
+      "/manga/foo",
+    );
+    expect(extractMangaSeriesKey("/comic/chapter/my-book/0_1.html")).toBe(
+      "/comic/my-book",
+    );
+    expect(extractMangaSeriesKey("/manga/read/one-piece/ch-1")).toBe(
+      "/manga/one-piece",
+    );
+    expect(extractMangaSeriesKey("/en/series/Solo-Leveling/ep-5")).toBe(
+      "/series/solo-leveling",
+    );
+    expect(extractMangaSeriesKey("/one-piece-chapter-1120/")).toBe(
+      "/flat/one-piece",
+    );
+    expect(extractMangaSeriesKey("/solo-leveling-ch-12.5/page/2")).toBe(
+      "/flat/solo-leveling",
+    );
+    expect(extractMangaSeriesKey("/s/abc123/12345-1")).toBe("/g/12345");
+    expect(extractMangaSeriesKey("/s/abc/12345-2")).toBe("/g/12345");
+    expect(extractMangaSeriesKey("/g/12345/abcdef1234/")).toBe("/g/12345");
+    expect(extractMangaSeriesKey("/g/999/1/")).toBe("/g/999");
+    expect(extractMangaSeriesKey("/g/999")).toBe("/g/999");
+    expect(extractMangaSeriesKey("/en/artworks/98765432/")).toBe(
+      "/artworks/98765432",
+    );
+
+    // Non-series listing/chapter-only/UUID paths must return ""
+    expect(extractMangaSeriesKey("/manga/popular")).toBe("");
+    expect(extractMangaSeriesKey("/manga/page/2")).toBe("");
+    expect(extractMangaSeriesKey("/manga/latest")).toBe("");
+    expect(extractMangaSeriesKey("/manga/search")).toBe("");
+    expect(extractMangaSeriesKey("/manga/ranking")).toBe("");
+    expect(extractMangaSeriesKey("/manga/trending")).toBe("");
+    expect(extractMangaSeriesKey("/manga/chapter-12")).toBe("");
+    expect(extractMangaSeriesKey("/manga/chapter-1-raw")).toBe("");
+    expect(extractMangaSeriesKey("/manga/ch-10.html")).toBe("");
+    expect(extractMangaSeriesKey("/manga/vol-2-ch-10")).toBe("");
+    expect(extractMangaSeriesKey("/manga/chapter/12345")).toBe("");
+    expect(extractMangaSeriesKey("/chapter/550e8400-e29b-41d4-a716-446655440000")).toBe("");
+    expect(extractMangaSeriesKey("/roll-1")).toBe("");
+    expect(extractMangaSeriesKey("/library")).toBe("");
+    expect(extractMangaSeriesKey("/")).toBe("");
+  });
+
+  it("scopes auto-follow to the active manga series while preserving host fallback for UUID chapter routes", async () => {
+    const origHref = window.location.href;
+    const calls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      calls.push(msg.imageUrl ?? "");
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,SERIES_${calls.length}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const mountPage = (url: string) => {
+      document.body.replaceChildren();
+      const img = document.createElement("img");
+      img.src = url;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 900 });
+      Object.defineProperty(img, "naturalHeight", { value: 1300 });
+      mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+      document.body.append(img);
+      return img;
+    };
+
+    try {
+      // 1. Start chapter on book 2008 (/manga/2008/chapter/14)
+      window.history.replaceState({}, "", "/manga/2008/chapter/14");
+      mountPage("https://suwayomi.test/2008/ch14/p1.webp");
+      const dispose1 = initManga(createMangaContext());
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() =>
+        expect(calls).toEqual(["https://suwayomi.test/2008/ch14/p1.webp"]),
+      );
+      const saved = JSON.parse(
+        window.sessionStorage.getItem("byok:manga-auto-follow") || "{}",
+      ) as { seriesKey?: string };
+      expect(saved.seriesKey).toBe("/manga/2008");
+      dispose1();
+
+      // 2. Same series next chapter (/manga/2008/chapter/15) -> auto-follows cleanly
+      window.history.replaceState({}, "", "/manga/2008/chapter/15");
+      const img15 = mountPage("https://suwayomi.test/2008/ch15/p1.webp");
+      const dispose2 = initManga(createMangaContext());
+      await vi.waitFor(() => {
+        expect(calls).toContain("https://suwayomi.test/2008/ch15/p1.webp");
+        expect(img15.dataset.byokTranslated).toBe("1");
+      });
+      dispose2();
+
+      // 3. Different series on the SAME host (/manga/3050/chapter/1) -> must NOT auto-follow
+      window.history.replaceState({}, "", "/manga/3050/chapter/1");
+      const img3050 = mountPage("https://suwayomi.test/3050/ch1/p1.webp");
+      const dispose3 = initManga(createMangaContext());
+      await new Promise((r) => setTimeout(r, 400));
+      expect(calls).not.toContain("https://suwayomi.test/3050/ch1/p1.webp");
+      expect(img3050.dataset.byokTranslated).toBeUndefined();
+      // Stored session for book 2008 stays intact until user clears or starts another book
+      expect(
+        JSON.parse(window.sessionStorage.getItem("byok:manga-auto-follow") || "{}")
+          .seriesKey,
+      ).toBe("/manga/2008");
+      dispose3();
+
+      // 4. MangaDex-style UUID routes (/chapter/aaa -> /chapter/bbb) have empty seriesKey -> still auto-follow by host
+      window.sessionStorage.clear();
+      calls.length = 0;
+      window.history.replaceState({}, "", "/chapter/aaa-uuid");
+      mountPage("https://mangadex.test/ch-aaa/p1.webp");
+      const disposeMd1 = initManga(createMangaContext());
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() =>
+        expect(calls).toEqual(["https://mangadex.test/ch-aaa/p1.webp"]),
+      );
+      disposeMd1();
+
+      window.history.replaceState({}, "", "/chapter/bbb-uuid");
+      const imgMd2 = mountPage("https://mangadex.test/ch-bbb/p1.webp");
+      const disposeMd2 = initManga(createMangaContext());
+      await vi.waitFor(() => {
+        expect(calls).toContain("https://mangadex.test/ch-bbb/p1.webp");
+        expect(imgMd2.dataset.byokTranslated).toBe("1");
+      });
+      disposeMd2();
+    } finally {
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("trips the 2-page same-language circuit breaker on already-translated chapters, spares mixed chapters, and bypasses skipSameLanguage on manual right-click", async () => {
+    const origHref = window.location.href;
+    let runtimeListener: ((msg: unknown) => void) | undefined;
+
+    const mountChapterPages = (urls: string[]): HTMLImageElement[] => {
+      document.body.replaceChildren();
+      const wrap = document.createElement("div");
+      const imgs: HTMLImageElement[] = [];
+      urls.forEach((url, idx) => {
+        const img = document.createElement("img");
+        img.src = url;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 850 });
+        Object.defineProperty(img, "naturalHeight", { value: 1250 });
+        mockRect(img, {
+          left: 100,
+          top: idx * 1260,
+          width: 850,
+          height: 1250,
+        });
+        wrap.append(img);
+        imgs.push(img);
+      });
+      document.body.append(wrap);
+      return imgs;
+    };
+
+    try {
+      // Case 1: 5-page chapter where pages 1 & 2 return sameLanguage: true -> trips breaker cleanly
+      window.history.replaceState({}, "", "/manga/5001/chapter/1");
+      const sentMsgs1: Array<Record<string, unknown>> = [];
+      const pendingResolvers: Array<() => void> = [];
+      const sendMessage1 = vi.fn((msg: Record<string, unknown>) => {
+        sentMsgs1.push(msg);
+        const url = String(msg.imageUrl ?? "");
+        if (url.endsWith("p1.webp") || url.endsWith("p2.webp")) {
+          return Promise.resolve({
+            ok: true,
+            dataUrl: "",
+            sameLanguage: true,
+            translatedCount: 0,
+          });
+        }
+        return new Promise((resolve) => {
+          pendingResolvers.push(() =>
+            resolve({
+              ok: true,
+              dataUrl: "data:image/webp;base64,SHOULD_NOT_APPLY",
+              translatedCount: 2,
+            }),
+          );
+        });
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage1,
+          onMessage: {
+            addListener: (fn: (msg: unknown) => void) => {
+              runtimeListener = fn;
+            },
+            removeListener: () => {
+              runtimeListener = undefined;
+            },
+          },
+        },
+      };
+
+      const urls5 = [1, 2, 3, 4, 5].map(
+        (n) => `https://same-lang.test/ch1/p${n}.webp`,
+      );
+      const imgs5 = mountChapterPages(urls5);
+      const ctx1 = createMangaContext();
+      ctx1.config.manga.concurrency = 2;
+      const dispose1 = initManga(ctx1);
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => {
+          const toast = document.querySelector<HTMLElement>(
+            '[data-byok="manga-toast"]',
+          );
+          expect(toast?.textContent).toBe(
+            "检测到本章已是目标语言，已自动停止翻译",
+          );
+        });
+        const host = document.querySelector<HTMLElement>(
+          '[data-byok="manga-button"]',
+        )!;
+        const mBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(".m-btn")!;
+        expect(mBtn.getAttribute("aria-pressed")).toBe("false");
+        expect(document.querySelector('[data-byok-spinner="1"]')).toBeNull();
+        expect(
+          window.sessionStorage.getItem("byok:manga-auto-follow"),
+        ).toBeNull();
+        // Flush any in-flight promises -> must not touch original img.src
+        for (const r of pendingResolvers) r();
+        await new Promise((r) => setTimeout(r, 30));
+        imgs5.forEach((img, idx) => {
+          expect(img.src).toBe(urls5[idx]);
+          expect(img.dataset.byokTranslated).toBeUndefined();
+        });
+        expect(sentMsgs1.length).toBeGreaterThanOrEqual(2);
+        for (const msg of sentMsgs1) {
+          expect(msg.skipSameLanguage).toBe(true);
+        }
+      } finally {
+        dispose1();
+      }
+
+      // Case 2: 3-page chapter with 1 same-language scanlation notice page + 2 foreign pages -> does NOT trip
+      document.documentElement
+        .querySelectorAll('[data-byok="manga-toast"]')
+        .forEach((el) => el.remove());
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/manga/5002/chapter/1");
+      const sendMessage2 = vi.fn(async (msg: { imageUrl?: string }) => {
+        const url = msg.imageUrl ?? "";
+        if (url.endsWith("notice.webp")) {
+          return {
+            ok: true,
+            dataUrl: "",
+            sameLanguage: true,
+            translatedCount: 0,
+          };
+        }
+        return {
+          ok: true,
+          dataUrl: `data:image/webp;base64,TRANSLATED_${url.slice(-6)}`,
+          translatedCount: 2,
+        };
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage2,
+          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        },
+      };
+
+      const urls3 = [
+        "https://mixed.test/ch1/notice.webp",
+        "https://mixed.test/ch1/p2.webp",
+        "https://mixed.test/ch1/p3.webp",
+      ];
+      const imgs3 = mountChapterPages(urls3);
+      const dispose2 = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => {
+          expect(imgs3[1]!.dataset.byokTranslated).toBe("1");
+          expect(imgs3[2]!.dataset.byokTranslated).toBe("1");
+        });
+        expect(imgs3[0]!.src).toBe(urls3[0]);
+        expect(imgs3[0]!.dataset.byokTranslated).toBeUndefined();
+        const host = document.querySelector<HTMLElement>(
+          '[data-byok="manga-button"]',
+        )!;
+        const mBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(".m-btn")!;
+        expect(mBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(
+          document.querySelector('[data-byok="manga-toast"]'),
+        ).toBeNull();
+        expect(
+          window.sessionStorage.getItem("byok:manga-auto-follow"),
+        ).not.toBeNull();
+      } finally {
+        dispose2();
+      }
+
+      // Case 3: Manual right-click translation (isPriority: true) sends skipSameLanguage: false
+      window.sessionStorage.clear();
+      const manualSent: Array<Record<string, unknown>> = [];
+      const sendMessage3 = vi.fn(async (msg: Record<string, unknown>) => {
+        manualSent.push(msg);
+        return {
+          ok: true,
+          dataUrl: "data:image/webp;base64,MANUAL_PRIORITY_OK",
+          translatedCount: 1,
+        };
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage3,
+          onMessage: {
+            addListener: (fn: (msg: unknown) => void) => {
+              runtimeListener = fn;
+            },
+            removeListener: () => {
+              runtimeListener = undefined;
+            },
+          },
+        },
+      };
+      const [manualImg] = mountChapterPages([
+        "https://manual.test/page-1.webp",
+      ]);
+      const dispose3 = initManga(createMangaContext());
+      try {
+        manualImg!.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            clientX: 200,
+            clientY: 200,
+          }),
+        );
+        runtimeListener!({
+          type: "byok_context_translate_image",
+          srcUrl: "https://manual.test/page-1.webp",
+        });
+        await vi.waitFor(() => {
+          expect(manualImg!.dataset.byokTranslated).toBe("1");
+        });
+        expect(manualSent).toHaveLength(1);
+        expect(manualSent[0]!.skipSameLanguage).toBe(false);
+      } finally {
+        dispose3();
+      }
+    } finally {
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("does not false-trip on 1-page same-language credit in lazy/single-page readers, stops on cross-series popstate, and aborts lookahead on sameLanguage cache hit", async () => {
+    const origHref = window.location.href;
+
+    const createPageImg = (url: string, top = 20): HTMLImageElement => {
+      const img = document.createElement("img");
+      img.id = "img";
+      img.src = url;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 900 });
+      Object.defineProperty(img, "naturalHeight", { value: 1300 });
+      mockRect(img, { left: 100, top, width: 900, height: 1300 });
+      return img;
+    };
+
+    try {
+      // 1. Lazy/single-page chapter (totalCount === 1 initially) where Page 1 is a same-language notice
+      //    followed by dynamically mounted foreign Page 2 -> MUST NOT trip on Page 1 and MUST translate Page 2
+      window.history.replaceState({}, "", "/manga/6001/chapter/1");
+      const calls1: string[] = [];
+      const sendMessage1 = vi.fn(async (msg: { imageUrl?: string }) => {
+        const url = msg.imageUrl ?? "";
+        calls1.push(url);
+        if (url.endsWith("credit.webp")) {
+          return {
+            ok: true,
+            dataUrl: "",
+            sameLanguage: true,
+            translatedCount: 0,
+          };
+        }
+        return {
+          ok: true,
+          dataUrl: "data:image/webp;base64,LAZY_PAGE_2_OK",
+          translatedCount: 3,
+        };
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage1,
+          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        },
+      };
+
+      const lazyContainer = document.createElement("div");
+      const p1 = createPageImg("https://lazy-credit.test/ch1/credit.webp", 20);
+      lazyContainer.append(p1);
+      document.body.append(lazyContainer);
+
+      const dispose1 = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() =>
+          expect(calls1).toEqual(["https://lazy-credit.test/ch1/credit.webp"]),
+        );
+        // Must NOT trip breaker on 1 same-language page even when totalCount === 1
+        expect(
+          document.querySelector('[data-byok="manga-toast"]'),
+        ).toBeNull();
+        const host1 = document.querySelector<HTMLElement>(
+          '[data-byok="manga-button"]',
+        )!;
+        expect(
+          host1.shadowRoot!.querySelector<HTMLButtonElement>(".m-btn")!.getAttribute(
+            "aria-pressed",
+          ),
+        ).toBe("true");
+
+        // Lazy Page 2 mounts (foreign) -> translated cleanly!
+        const p2 = createPageImg("https://lazy-credit.test/ch1/p2.webp", 1340);
+        lazyContainer.append(p2);
+        await vi.waitFor(
+          () => {
+            expect(p2.dataset.byokTranslated).toBe("1");
+            expect(p2.src).toBe("data:image/webp;base64,LAZY_PAGE_2_OK");
+          },
+          { timeout: 2000 },
+        );
+        expect(p1.dataset.byokTranslated).toBeUndefined();
+      } finally {
+        dispose1();
+      }
+
+      // 2. Direct SPA cross-series navigation via popstate while chapterActive === true
+      //    (/manga/2008/chapter/1 -> /manga/3050/chapter/1) immediately stops without translating Book 3050
+      document.body.replaceChildren();
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/manga/2008/chapter/1");
+      const calls2: string[] = [];
+      const sendMessage2 = vi.fn(async (msg: { imageUrl?: string }) => {
+        calls2.push(msg.imageUrl ?? "");
+        return {
+          ok: true,
+          dataUrl: `data:image/webp;base64,POP_${calls2.length}`,
+          translatedCount: 2,
+        };
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage2,
+          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        },
+      };
+
+      const book2008Img = createPageImg("https://popstate.test/2008/ch1/p1.webp");
+      document.body.append(book2008Img);
+      const dispose2 = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() =>
+          expect(calls2).toEqual(["https://popstate.test/2008/ch1/p1.webp"]),
+        );
+
+        // User jumps directly to a different book via popstate and new book image mounts
+        window.history.replaceState({}, "", "/manga/3050/chapter/1");
+        document.body.replaceChildren();
+        const book3050Img = createPageImg("https://popstate.test/3050/ch1/p1.webp");
+        document.body.append(book3050Img);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+
+        await new Promise((r) => setTimeout(r, 450));
+        expect(calls2).toEqual(["https://popstate.test/2008/ch1/p1.webp"]);
+        expect(book3050Img.dataset.byokTranslated).toBeUndefined();
+        const host2 = document.querySelector<HTMLElement>(
+          '[data-byok="manga-button"]',
+        )!;
+        expect(
+          host2.shadowRoot!.querySelector<HTMLButtonElement>(".m-btn")!.getAttribute(
+            "aria-pressed",
+          ),
+        ).toBe("false");
+        expect(
+          JSON.parse(window.sessionStorage.getItem("byok:manga-auto-follow") || "{}")
+            .seriesKey,
+        ).toBe("/manga/2008");
+      } finally {
+        dispose2();
+      }
+
+      // 3. Single-page lookahead caches sameLanguage: true in sameLanguageUrls, aborts remaining lookahead pages,
+      //    and avoids sending a duplicate request when the user turns to Page 2 (tripping breaker on Page 2)
+      document.body.replaceChildren();
+      document.documentElement
+        .querySelectorAll('[data-byok="manga-toast"]')
+        .forEach((el) => el.remove());
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/g/77777/1");
+
+      const lookaheadSentUrls: string[] = [];
+      const fetchedHtmlUrls: string[] = [];
+      const sendMessage3 = vi.fn(async (msg: { imageUrl?: string }) => {
+        const url = msg.imageUrl ?? "";
+        lookaheadSentUrls.push(url);
+        return {
+          ok: true,
+          dataUrl: "",
+          sameLanguage: true,
+          translatedCount: 0,
+        };
+      });
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage: sendMessage3,
+          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        },
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (input) => {
+          const url = String(input);
+          fetchedHtmlUrls.push(url);
+          const m = url.match(/\/g\/77777\/(\d+)/);
+          const n = m ? Number(m[1]) : 0;
+          const nextAnchor =
+            n > 0 && n < 5 ? `<a id="next" href="/g/77777/${n + 1}">Next</a>` : "";
+          return {
+            ok: true,
+            headers: new Headers({ "content-type": "text/html" }),
+            text: async () =>
+              `<html><body>${nextAnchor}<img id="img" src="https://same-lookahead.test/77777/p${n}.jpg" /></body></html>`,
+          } as unknown as Response;
+        });
+
+      const nextLink = document.createElement("a");
+      nextLink.id = "next";
+      nextLink.href = "/g/77777/2";
+      const box = document.createElement("div");
+      const slImg1 = createPageImg("https://same-lookahead.test/77777/p1.jpg");
+      box.append(slImg1);
+      document.body.append(nextLink, box);
+
+      const dispose3 = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        // Page 1 runs, then lookahead prefetches Page 2 -> receives sameLanguage: true -> aborts before Page 3!
+        await vi.waitFor(
+          () => {
+            expect(lookaheadSentUrls).toContain(
+              "https://same-lookahead.test/77777/p1.jpg",
+            );
+            expect(lookaheadSentUrls).toContain(
+              "https://same-lookahead.test/77777/p2.jpg",
+            );
+          },
+          { timeout: 2500 },
+        );
+        await new Promise((r) => setTimeout(r, 600));
+        expect(lookaheadSentUrls).toEqual([
+          "https://same-lookahead.test/77777/p1.jpg",
+          "https://same-lookahead.test/77777/p2.jpg",
+        ]);
+        expect(fetchedHtmlUrls.filter((u) => u.includes("/g/77777/3"))).toHaveLength(
+          0,
+        );
+
+        // User turns to Page 2 -> hits sameLanguageUrls cache (0 duplicate sendMessage) and trips 2-page breaker!
+        window.history.replaceState({}, "", "/g/77777/2");
+        nextLink.href = "/g/77777/3";
+        slImg1.src = "https://same-lookahead.test/77777/p2.jpg";
+
+        await vi.waitFor(
+          () => {
+            const toast = document.querySelector<HTMLElement>(
+              '[data-byok="manga-toast"]',
+            );
+            expect(toast?.textContent).toBe(
+              "检测到本章已是目标语言，已自动停止翻译",
+            );
+          },
+          { timeout: 2000 },
+        );
+        // Zero duplicate sendMessage for Page 2!
+        expect(
+          lookaheadSentUrls.filter(
+            (u) => u === "https://same-lookahead.test/77777/p2.jpg",
+          ),
+        ).toHaveLength(1);
+        expect(
+          window.sessionStorage.getItem("byok:manga-auto-follow"),
+        ).toBeNull();
+      } finally {
+        dispose3();
+        fetchSpy.mockRestore();
+      }
+    } finally {
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("merges peer chapter containers in seamless infinite-scroll waterfalls (e.g. Suwayomi ch17 -> ch18) and trips majority same-language breaker with original restore", async () => {
+    const origHref = window.location.href;
+    const translatedUrls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      const url = msg.imageUrl || "";
+      translatedUrls.push(url);
+      if (url.includes("/zh-noisy/")) {
+        // Page 1 returns a noisy single-box translation; pages 2..5 return sameLanguage: true
+        if (url.endsWith("/p1.webp")) {
+          return {
+            ok: true,
+            dataUrl: "data:image/webp;base64,NOISY_COVER_TRANSLATED",
+            translatedCount: 1,
+          };
+        }
+        return { ok: true, dataUrl: "", sameLanguage: true, translatedCount: 0 };
+      }
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,TR_${translatedUrls.length}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    try {
+      // 1. Suwayomi seamless continuous waterfall: ch17 container (5 pages) + sibling ch18 container (3 pages)
+      window.history.replaceState({}, "", "/manga/2008/chapter/17");
+      const outerStack = document.createElement("div");
+      outerStack.className = "MuiStack-root";
+      const ch17Box = document.createElement("div");
+      ch17Box.className = "MuiBox-root";
+      for (let i = 1; i <= 5; i++) {
+        const img = document.createElement("img");
+        img.src = `https://suwayomi.test/api/v1/manga/2008/chapter/17/page/${i}`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 836 });
+        Object.defineProperty(img, "naturalHeight", { value: 1200 });
+        mockRect(img, { left: 300, top: (i - 1) * 870, width: 604, height: 867 });
+        ch17Box.append(img);
+      }
+      outerStack.append(ch17Box);
+      document.body.append(outerStack);
+
+      const disposeWf = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => {
+          expect(translatedUrls).toHaveLength(5);
+        });
+
+        // User scrolls seamlessly into Chapter 18: Suwayomi appends a second sibling container (3 pages < 5!)
+        window.history.replaceState({}, "", "/manga/2008/chapter/18");
+        const ch18Box = document.createElement("div");
+        ch18Box.className = "MuiBox-root";
+        for (let i = 1; i <= 3; i++) {
+          const img = document.createElement("img");
+          img.src = `https://suwayomi.test/api/v1/manga/2008/chapter/18/page/${i}`;
+          Object.defineProperty(img, "complete", { value: true });
+          Object.defineProperty(img, "naturalWidth", { value: 836 });
+          Object.defineProperty(img, "naturalHeight", { value: 1200 });
+          mockRect(img, { left: 300, top: 5000 + (i - 1) * 870, width: 604, height: 867 });
+          ch18Box.append(img);
+        }
+        outerStack.append(ch18Box);
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+
+        await vi.waitFor(
+          () => {
+            expect(
+              translatedUrls.filter((u) => u.includes("/chapter/18/")),
+            ).toHaveLength(3);
+          },
+          { timeout: 2000 },
+        );
+      } finally {
+        disposeWf();
+      }
+
+      // 2. Majority same-language circuit breaker: 1 noisy page + 3 Chinese pages trips & restores Page 1!
+      document.body.replaceChildren();
+      window.sessionStorage.clear();
+      window.history.replaceState({}, "", "/manga/2138/chapter/2");
+      const zhWrap = document.createElement("div");
+      const zhImgs: HTMLImageElement[] = [];
+      for (let i = 1; i <= 5; i++) {
+        const img = document.createElement("img");
+        img.src = `https://suwayomi.test/zh-noisy/p${i}.webp`;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 800 });
+        Object.defineProperty(img, "naturalHeight", { value: 1200 });
+        mockRect(img, { left: 200, top: (i - 1) * 1220, width: 800, height: 1200 });
+        zhWrap.append(img);
+        zhImgs.push(img);
+      }
+      document.body.append(zhWrap);
+
+      const disposeZh = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(
+          () => {
+            const toast = document.querySelector<HTMLElement>('[data-byok="manga-toast"]');
+            expect(toast?.textContent).toBe("检测到本章已是目标语言，已自动停止翻译");
+          },
+          { timeout: 2000 },
+        );
+        // Noisy Page 1 must be restored back to original URL (not left overwritten!)
+        expect(zhImgs[0]!.src).toBe("https://suwayomi.test/zh-noisy/p1.webp");
+        expect(zhImgs[0]!.dataset.byokTranslated).toBeUndefined();
+        expect(window.sessionStorage.getItem("byok:manga-auto-follow")).toBeNull();
+      } finally {
+        disposeZh();
+      }
+    } finally {
+      window.history.replaceState({}, "", origHref);
     }
   });
 });

@@ -42,6 +42,7 @@ const dynamicDnrIdToHost = new Map<number, string>();
 interface BgMangaTranslateResult {
   ok?: boolean;
   dataUrl?: string;
+  sameLanguage?: boolean;
   error?: string;
   translatedCount?: number;
   editableBoxes?: Array<Record<string, unknown>>;
@@ -113,7 +114,12 @@ function setBgMangaCachedResult(
   gen: number,
 ): void {
   if (!key || gen !== bgMangaCacheGen) return;
-  if (!result.ok || !result.dataUrl || !(result.translatedCount && result.translatedCount > 0)) {
+  if (
+    !result.ok ||
+    result.sameLanguage ||
+    !result.dataUrl ||
+    !(result.translatedCount && result.translatedCount > 0)
+  ) {
     return;
   }
   const size = result.dataUrl.length;
@@ -830,12 +836,17 @@ export function registerMangaBackgroundHandlers(): void {
 
           const bypassCache = Boolean(raw.bypassCache);
           const includeEditableData = Boolean(raw.includeEditableData);
+          const skipSameLanguage =
+            Boolean(raw.skipSameLanguage) && !includeEditableData;
           const isIncognito = Boolean(
             (sender.tab as { incognito?: boolean } | undefined)?.incognito,
           );
           const cacheKey = isIncognito
             ? ""
             : buildBgMangaCacheKey(imageUrl, visionCfg, renderOpts);
+          const inFlightKey = cacheKey
+            ? `${cacheKey}:ssl=${skipSameLanguage ? 1 : 0}`
+            : "";
           if (cacheKey && !bypassCache) {
             const cached = getBgMangaCachedResult(cacheKey);
             if (cached && (!includeEditableData || Array.isArray(cached.editableBoxes))) {
@@ -848,8 +859,8 @@ export function registerMangaBackgroundHandlers(): void {
               }
               return cached;
             }
-            if (!includeEditableData) {
-              const existingInFlight = bgMangaInFlight.get(cacheKey);
+            if (!includeEditableData && inFlightKey) {
+              const existingInFlight = bgMangaInFlight.get(inFlightKey);
               if (existingInFlight) {
                 try {
                   const joined = await existingInFlight;
@@ -882,6 +893,7 @@ export function registerMangaBackgroundHandlers(): void {
               renderOpts,
               ...(bypassCache ? { bypassCache: true } : {}),
               ...(includeEditableData ? { includeEditableData: true } : {}),
+              ...(skipSameLanguage ? { skipSameLanguage: true } : {}),
               meta: {
                 pageUrl: pageReferer,
                 pageOrder:
@@ -916,13 +928,13 @@ export function registerMangaBackgroundHandlers(): void {
             return finalRes;
           };
 
-          if (cacheKey && !bypassCache && !includeEditableData) {
+          if (inFlightKey && !bypassCache && !includeEditableData) {
             const task = runTranslate().finally(() => {
-              if (bgMangaInFlight.get(cacheKey) === task) {
-                bgMangaInFlight.delete(cacheKey);
+              if (bgMangaInFlight.get(inFlightKey) === task) {
+                bgMangaInFlight.delete(inFlightKey);
               }
             });
-            bgMangaInFlight.set(cacheKey, task);
+            bgMangaInFlight.set(inFlightKey, task);
             return await task;
           }
 

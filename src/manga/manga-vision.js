@@ -1766,7 +1766,14 @@
         (it) => it && !it._untranslatedFallback && it.zh && !NO_TEXT_REGEX.test(it.zh)
       ).length;
       const cacheItems = out.map((it) =>
-        it ? { text: it.text, zh: it.zh, ...(it.orientation ? { orientation: it.orientation } : {}) } : null
+        it
+          ? {
+              text: it.text,
+              zh: it.zh,
+              ...(it.orientation ? { orientation: it.orientation } : {}),
+              ...(it._untranslatedFallback ? { _untranslatedFallback: true } : {}),
+            }
+          : null
       );
       const shouldCache =
         !hadFailedBatch &&
@@ -1835,6 +1842,10 @@
       const vItem = visionItems && visionItems[idx];
 
       if (vItem && (typeof vItem === "string" ? vItem.trim() !== "" : vItem.text || vItem.zh)) {
+        const isUntranslatedFallback =
+          typeof vItem === "string" ||
+          Boolean(vItem._untranslatedFallback) ||
+          !String(vItem.text || "").trim();
         const rawTxt = typeof vItem === "string" ? vItem : String(vItem.text || vItem.zh || "").trim();
         const zhTxt = typeof vItem === "object" && vItem.zh ? String(vItem.zh).trim() : "";
         if (NO_TEXT_REGEX.test(rawTxt) || NO_TEXT_REGEX.test(zhTxt)) continue;
@@ -1845,6 +1856,7 @@
           orientation: typeof vItem === "object" && vItem.orientation ? vItem.orientation : "",
           bounding: boxObj.bounding,
           label: boxObj.label,
+          ...(isUntranslatedFallback ? { untranslatedFallback: true } : {}),
         });
         continue;
       }
@@ -1854,12 +1866,15 @@
 
     for (const ex of visionExtras) {
       if (ex && ex.bounding && ex.zh && !NO_TEXT_REGEX.test(ex.zh)) {
+        const isFallbackExtra =
+          Boolean(ex._untranslatedFallback) || !String(ex.text || "").trim();
         boxesWithText.push({
           originalText: ex.text || ex.zh,
           translatedText: ex.zh,
           orientation: ex.orientation || "",
           bounding: ex.bounding,
           isExtra: true,
+          ...(isFallbackExtra ? { untranslatedFallback: true } : {}),
         });
       }
     }

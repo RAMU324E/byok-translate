@@ -59,7 +59,7 @@
 - **Local RT-DETR v4-s INT8 + Multimodal Manga & Image Visual Translation**:
   - Local ONNX Runtime Web (WASM) detects speech bubbles and borderless floating text, with 1:1.45 overlapping sliding-window slicing for ultra-long vertical webtoons.
   - Vision translation supports **OpenAI Compatible / OpenAI Responses / Claude / Gemini**, featuring cross-page character memory, manga glossaries, dominant-color quantization, contour-aware bubble erasure, and 4-edge bilinear blending for borderless text.
-  - Built-in support for **429 manga sites and 154 site selector rules** with cover-grid filtering and lazy-load protection; press the edge `M` button or `Alt+M` to batch-translate a whole chapter concurrently (default 10x concurrency, auto-throttled to 4x on long vertical strips), background lookahead for single-page readers & Comic Looms virtual scrolling, one-click **PDF / ZIP chapter export** from the floating quick menu (preserving wordless pages in original page order), and 403/401 hotlink self-healing via dynamic session DNR `Referer` rules.
+  - Built-in support for **429 manga sites and 145 site selector rules** with cover-grid, hero-carousel, detail-page, and backdrop filtering, series-scoped auto-follow, and local page-level same-language circuit breaking; press the edge `M` button or `Alt+M` to batch-translate a whole chapter concurrently (default 10x concurrency, auto-throttled to 4x on long vertical strips), background lookahead for single-page readers & Comic Looms virtual scrolling, one-click **PDF / ZIP chapter export** from the floating quick menu (preserving wordless pages in original page order), and 403/401 hotlink self-healing via dynamic session DNR `Referer` rules.
   - Right-click any image for **Translate / Restore image** or **Force re-translate image**, or toggle **Bypass cache** in the interactive picker to re-run already-translated pages cleanly from the pristine original image without ghosting; hold `Alt` (double-tap on touchscreens) to peek at the original.
   - Built-in **Local Manga / Scanned PDF Studio** (accessible from Popup → More or Options → Manga): import `.cbz`, `.zip`, scanned `.pdf`, images, or folders; toggle original/translated view, force re-translate single pages, **edit bubbles & re-render locally with zero API calls** (text, orientation, font scale), and export complete `.pdf` / `.cbz` / `.zip` volumes.
   - Includes **one-click 30-minute dual-cache purge** (accessible from both Popup and Options) and a **sanitized Debug Log Center** (optional local rotating `debug.log` via Native Host).
@@ -108,13 +108,13 @@
 ### 1. Install the Extension (Desktop Chrome / Edge & Android Phone / Tablet)
 
 **Desktop (Chrome / Edge)**:
-1. Download `byok-translate-v0.3.1.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
+1. Download `byok-translate-v0.3.2.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
-- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.3.1.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
-- **Mises / Lemur Browser**: Load `byok-translate-v0.3.1.zip` or `.crx` directly from the browser's extensions page.
+- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.3.2.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
+- **Mises / Lemur Browser**: Load `byok-translate-v0.3.2.zip` or `.crx` directly from the browser's extensions page.
 - Touch tips: Tap the edge dock to translate, **long-press the edge dock** for the quick menu, **double-tap** any translated manga image to toggle the original, and tap **Text** in the popup to open quick translation in a mobile tab. Mobile manga concurrency is automatically capped (3 on phones, 5 on tablets) to prevent OOM kills.
 
 Or build from source (requires Node.js 20+ and pnpm via `corepack`):
