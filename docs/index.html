@@ -1,0 +1,1063 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BYOK Translate — Local ONNX + Multimodal Web, Manga, PDF & Video Translator</title>
+    <meta
+      name="description"
+      content="Open-source Manifest V3 browser extension for bilingual web translation, local RT-DETR manga/comic inpainting, dual video subtitles, and offline PDF/EPUB/CBZ translation using your own API keys."
+    />
+    <link rel="icon" type="image/svg+xml" href="./images/icon.svg" />
+    <link rel="apple-touch-icon" href="./images/icon-128.png" />
+    <style>
+      :root {
+        --bg: #0f1012;
+        --surface: #17191d;
+        --surface-2: #1f2228;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --text: #f3f4f6;
+        --text-muted: #9ca3af;
+        --accent: #e05a3f;
+        --accent-hover: #f06d52;
+        --accent-soft: rgba(224, 90, 63, 0.14);
+        --green: #34d399;
+        --radius: 14px;
+        --max-w: 1120px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        background:
+          radial-gradient(900px 420px at 50% -120px, rgba(224, 90, 63, 0.18), transparent 70%),
+          var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      .container {
+        width: 100%;
+        max-width: var(--max-w);
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Navbar */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(14px);
+        background: rgba(15, 16, 18, 0.78);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 16px;
+        letter-spacing: -0.01em;
+      }
+
+      .brand img {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+
+      .brand .tag {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        color: #ff9883;
+        border: 1px solid rgba(224, 90, 63, 0.35);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 14px;
+        color: var(--text-muted);
+      }
+
+      .nav-links a:hover {
+        color: var(--text);
+      }
+
+      .nav-cta {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        border-radius: 9px;
+        background: var(--surface-2);
+        border: 1px solid var(--border-strong);
+        color: var(--text) !important;
+        font-weight: 600;
+        font-size: 13px;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .nav-cta:hover {
+        background: #292d35;
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      /* Hero */
+      .hero {
+        padding: 72px 0 48px;
+        text-align: center;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        font-size: 13px;
+        color: var(--text-muted);
+        margin-bottom: 22px;
+      }
+
+      .pill .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+        box-shadow: 0 0 10px rgba(52, 211, 153, 0.7);
+      }
+
+      h1 {
+        margin: 0 auto 18px;
+        max-width: 820px;
+        font-size: clamp(34px, 5.4vw, 56px);
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+        font-weight: 800;
+      }
+
+      h1 .accent {
+        background: linear-gradient(135deg, #ff8b70 0%, #e05a3f 55%, #f59e0b 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-sub {
+        margin: 0 auto 32px;
+        max-width: 680px;
+        font-size: 17px;
+        color: var(--text-muted);
+      }
+
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 12px 22px;
+        border-radius: 11px;
+        font-weight: 600;
+        font-size: 15px;
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        transform: translateY(-1px);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #fff;
+        box-shadow: 0 8px 24px rgba(224, 90, 63, 0.3);
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+      }
+
+      .btn-secondary:hover {
+        background: var(--surface-2);
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      .hero-note {
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      /* Stats strip */
+      .stats {
+        margin: 44px 0 24px;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 14px;
+      }
+
+      .stat {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 18px 16px;
+        text-align: center;
+      }
+
+      .stat strong {
+        display: block;
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: var(--text);
+      }
+
+      .stat span {
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      /* Sections */
+      section {
+        padding: 56px 0;
+      }
+
+      .section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 28px;
+      }
+
+      .section-head h2 {
+        margin: 0 0 6px;
+        font-size: clamp(24px, 3vw, 32px);
+        letter-spacing: -0.02em;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--text-muted);
+        max-width: 620px;
+      }
+
+      /* Tabs */
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 22px;
+      }
+
+      .tab-btn {
+        background: var(--surface);
+        color: var(--text-muted);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 8px 16px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+
+      .tab-btn:hover {
+        color: var(--text);
+        border-color: var(--border-strong);
+      }
+
+      .tab-btn.active {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+      }
+
+      .tab-panel {
+        display: none;
+      }
+
+      .tab-panel.active {
+        display: grid;
+        gap: 18px;
+      }
+
+      .showcase-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .showcase-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        transition: border-color 0.15s ease, transform 0.15s ease;
+      }
+
+      .showcase-card:hover {
+        border-color: var(--border-strong);
+        transform: translateY(-2px);
+      }
+
+      .showcase-card.wide {
+        grid-column: span 2;
+      }
+
+      .showcase-img-wrap {
+        background: #0b0c0e;
+        position: relative;
+        overflow: hidden;
+        cursor: zoom-in;
+        aspect-ratio: 16 / 10;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .showcase-card.wide .showcase-img-wrap {
+        aspect-ratio: 16 / 9;
+      }
+
+      .showcase-img-wrap img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      .zoom-hint {
+        position: absolute;
+        right: 10px;
+        bottom: 10px;
+        font-size: 11px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        background: rgba(15, 16, 18, 0.78);
+        border: 1px solid var(--border-strong);
+        color: var(--text-muted);
+        pointer-events: none;
+      }
+
+      .showcase-meta {
+        padding: 16px 18px;
+      }
+
+      .showcase-meta h3 {
+        margin: 0 0 6px;
+        font-size: 16px;
+      }
+
+      .showcase-meta p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--text-muted);
+      }
+
+      /* Feature Grid */
+      .features {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 22px;
+      }
+
+      .card .icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        background: var(--accent-soft);
+        color: #ff9883;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 16px;
+        margin-bottom: 14px;
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--text-muted);
+      }
+
+      /* Quickstart */
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .step {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 22px;
+      }
+
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #fff;
+        font-weight: 800;
+        font-size: 14px;
+        margin-bottom: 12px;
+      }
+
+      .step h3 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+
+      .step p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--text-muted);
+      }
+
+      .step code {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 1px 6px;
+        font-size: 12.5px;
+        color: #f3f4f6;
+      }
+
+      .tip-box {
+        margin-top: 18px;
+        padding: 16px 20px;
+        border-radius: var(--radius);
+        background: rgba(52, 211, 153, 0.08);
+        border: 1px solid rgba(52, 211, 153, 0.28);
+        font-size: 14px;
+        color: #d1fae5;
+      }
+
+      .tip-box strong {
+        color: #fff;
+      }
+
+      /* Providers strip */
+      .providers {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 18px;
+      }
+
+      .provider-chip {
+        padding: 7px 13px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      /* Lightbox */
+      .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        background: rgba(8, 9, 11, 0.92);
+        backdrop-filter: blur(8px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        cursor: zoom-out;
+      }
+
+      .lightbox.open {
+        display: flex;
+      }
+
+      .lightbox img {
+        max-width: 96vw;
+        max-height: 92vh;
+        border-radius: 10px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      }
+
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 32px 0 48px;
+        color: var(--text-muted);
+        font-size: 14px;
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      .footer-links a:hover {
+        color: var(--text);
+      }
+
+      @media (max-width: 860px) {
+        .stats {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .features,
+        .steps,
+        .showcase-grid {
+          grid-template-columns: 1fr;
+        }
+        .showcase-card.wide {
+          grid-column: span 1;
+        }
+        .nav-links a:not(.nav-cta) {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="container nav">
+        <a class="brand" href="#">
+          <img src="./images/icon.svg" alt="BYOK Translate icon" />
+          <span>BYOK Translate</span>
+          <span class="tag">v0.3.2</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#showcase">Live Demos</a>
+          <a href="#features">Features</a>
+          <a href="#quickstart">Try in 60s</a>
+          <a
+            class="nav-cta"
+            href="https://github.com/RAMU324E/byok-translate"
+            target="_blank"
+            rel="noopener"
+          >
+            GitHub Repo ↗
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="pill">
+            <span class="dot"></span>
+            Open Source · Manifest V3 · Desktop Chrome/Edge &amp; Android
+          </div>
+          <h1>
+            Translate <span class="accent">Web, Manga, PDF &amp; Video</span><br />
+            Without Breaking Layouts
+          </h1>
+          <p class="hero-sub">
+            A clean, zero-middleman BYOK translation extension powered by local ONNX Runtime Web
+            (RT-DETR v4-s INT8) speech-bubble detection and your own multimodal LLM keys — OpenAI,
+            Nebius, Gemini, Claude, DeepSeek, or any OpenAI-compatible API.
+          </p>
+          <div class="cta-row">
+            <a
+              class="btn btn-primary"
+              href="https://github.com/RAMU324E/byok-translate/releases/download/v0.3.2/byok-translate-v0.3.2.zip"
+            >
+              Download v0.3.2 (.zip — Chrome / Edge)
+            </a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/RAMU324E/byok-translate/releases/download/v0.3.2/byok-translate-v0.3.2.crx"
+            >
+              Android Edge Canary (.crx)
+            </a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/RAMU324E/byok-translate/releases/tag/v0.3.2"
+              target="_blank"
+              rel="noopener"
+            >
+              Release Notes
+            </a>
+          </div>
+          <div class="hero-note">
+            100% client-side · Zero backend proxy · Auto-English UI · Works offline for local ONNX detection &amp; bubble re-rendering
+          </div>
+
+          <div class="stats">
+            <div class="stat">
+              <strong>429</strong>
+              <span>Built-in Manga Sites</span>
+            </div>
+            <div class="stat">
+              <strong>Local WASM</strong>
+              <span>RT-DETR v4-s INT8 Detector</span>
+            </div>
+            <div class="stat">
+              <strong>100% BYOK</strong>
+              <span>Direct Browser → Provider API</span>
+            </div>
+            <div class="stat">
+              <strong>783</strong>
+              <span>Passing Automated Tests</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="showcase">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2>Real-World Screenshots &amp; Demos</h2>
+              <p>
+                Click any screenshot to inspect full-resolution output across manga inpainting,
+                academic papers, streaming subtitles, and Android touch readers.
+              </p>
+            </div>
+          </div>
+
+          <div class="tabs" role="tablist">
+            <button class="tab-btn active" data-tab="manga" role="tab" aria-selected="true">
+              Manga &amp; Comics
+            </button>
+            <button class="tab-btn" data-tab="web" role="tab" aria-selected="false">
+              Web, Papers &amp; Dictionary
+            </button>
+            <button class="tab-btn" data-tab="video" role="tab" aria-selected="false">
+              Video Subtitles &amp; UI
+            </button>
+          </div>
+
+          <div class="tab-panel showcase-grid active" id="panel-manga">
+            <article class="showcase-card wide">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-manga-compare.png">
+                <img
+                  src="./images/demo-manga-compare.png"
+                  alt="Before and after manga translation comparison using local RT-DETR and multimodal LLM"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Local RT-DETR Bubble Detection + Contour-Aware Inpainting</h3>
+                <p>
+                  Detects speech bubbles and borderless floating text directly inside Chrome via ONNX
+                  Runtime Web, erases original text cleanly without smudging backgrounds, and typesets
+                  natural translations with vertical/horizontal layout adaptation.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-manga-compare-2.png">
+                <img
+                  src="./images/demo-manga-compare-2.png"
+                  alt="Second manga translation before and after comparison"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Cross-Page Character Memory &amp; Glossaries</h3>
+                <p>
+                  Keeps character names, tone, and terminology consistent across chapters, with
+                  seamless multi-chapter vertical waterfall support (e.g. Suwayomi) and one-click
+                  chapter PDF/ZIP export.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-mobile-manga.png">
+                <img
+                  src="./images/demo-mobile-manga.png"
+                  alt="Android mobile browser manga translation with floating touch dock"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Touch-Optimized Android Mobile Reader</h3>
+                <p>
+                  Runs natively on Android Edge Canary / Mises / Lemur with an adaptive floating dock,
+                  double-tap original peek, auto-throttled concurrency, and same-language circuit
+                  breaking on mixed-language hosts.
+                </p>
+              </div>
+            </article>
+          </div>
+
+          <div class="tab-panel showcase-grid" id="panel-web">
+            <article class="showcase-card wide">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-arxiv-bilingual.png">
+                <img
+                  src="./images/demo-arxiv-bilingual.png"
+                  alt="Bilingual translation of an arXiv academic paper preserving math equations"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Bilingual Academic &amp; Technical Web Translation</h3>
+                <p>
+                  Preserves LaTeX math, inline code, tables, and complex DOM structure on arXiv,
+                  GitHub, X, Reddit, and documentation sites. Toggle Bilingual / Translated-only
+                  instantly with <code>Alt+T</code>.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-github-bilingual.png">
+                <img
+                  src="./images/demo-github-bilingual.png"
+                  alt="Bilingual GitHub page translation"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Domain-Aware Expert Prompts</h3>
+                <p>
+                  Automatically switches translation style by site context — technical docs, academic
+                  papers, social threads, or fiction — keeping code identifiers untouched.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-selection-dict.png">
+                <img
+                  src="./images/demo-selection-dict.png"
+                  alt="Streaming selection dictionary popup"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Streaming Selection Dictionary &amp; Side Panel</h3>
+                <p>
+                  Select any word or paragraph for instant contextual definitions, examples, TTS
+                  pronunciation, or follow-up Q&amp;A in the native browser side panel.
+                </p>
+              </div>
+            </article>
+          </div>
+
+          <div class="tab-panel showcase-grid" id="panel-video">
+            <article class="showcase-card wide">
+              <div class="showcase-img-wrap" data-zoom="./images/demo-youtube-subtitles.png">
+                <img
+                  src="./images/demo-youtube-subtitles.png"
+                  alt="YouTube bilingual dual subtitles overlay"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Bilingual Video Subtitles &amp; SRT Export</h3>
+                <p>
+                  Intercepts and translates timed subtitles on YouTube, Bilibili, and Netflix in real
+                  time with optional local Whisper/ASR fallback and one-click bilingual <code>.srt</code>
+                  export.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/options-manga-dark.png">
+                <img
+                  src="./images/options-manga-dark.png"
+                  alt="Dark theme manga settings and studio controls"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Local Manga / Scanned PDF Studio</h3>
+                <p>
+                  Import local <code>.cbz</code>, <code>.zip</code>, scanned <code>.pdf</code>, or
+                  image folders; fine-tune individual speech bubbles and re-render locally with zero
+                  extra API calls, then export full volumes.
+                </p>
+              </div>
+            </article>
+
+            <article class="showcase-card">
+              <div class="showcase-img-wrap" data-zoom="./images/popup-dark.png">
+                <img
+                  src="./images/popup-dark.png"
+                  alt="Extension popup in dark mode"
+                  loading="lazy"
+                />
+                <span class="zoom-hint">Click to zoom</span>
+              </div>
+              <div class="showcase-meta">
+                <h3>Clean Popup &amp; Multi-Language UI</h3>
+                <p>
+                  Automatically adapts to your browser language (English, Simplified Chinese,
+                  Traditional Chinese, Japanese) with light/dark themes and exportable JSON config.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2>Why We Built BYOK Translate</h2>
+              <p>
+                Built from scratch to replace bloated, subscription-locked translators with a fast,
+                auditable, privacy-first architecture you control completely.
+              </p>
+            </div>
+          </div>
+
+          <div class="features">
+            <div class="card">
+              <div class="icon">01</div>
+              <h3>True BYOK, Zero Middleman</h3>
+              <p>
+                API keys stay in local browser storage and call your chosen endpoint directly. No
+                account login, no usage telemetry, no relay servers.
+              </p>
+            </div>
+            <div class="card">
+              <div class="icon">02</div>
+              <h3>Hybrid Local ONNX + Vision LLM</h3>
+              <p>
+                Bundles quantized RT-DETR v4-s INT8 in WASM for millisecond local bubble detection,
+                sending only structured crops &amp; context to your vision model.
+              </p>
+            </div>
+            <div class="card">
+              <div class="icon">03</div>
+              <h3>Smart Reader Guards &amp; Circuit Breaker</h3>
+              <p>
+                Skips catalog homepages, cover grids, and backdrops automatically; detects pages
+                already in your target language locally and halts before wasting tokens.
+              </p>
+            </div>
+            <div class="card">
+              <div class="icon">04</div>
+              <h3>Seamless Waterfall &amp; Lookahead</h3>
+              <p>
+                Pre-translates upcoming pages on single-page readers, supports Comic Looms Shadow DOM
+                virtual scroll, and translates continuous multi-chapter waterfalls without stopping.
+              </p>
+            </div>
+            <div class="card">
+              <div class="icon">05</div>
+              <h3>Offline Documents &amp; Manga Studio</h3>
+              <p>
+                Built-in translators for local PDF, EPUB, SRT/VTT subtitles, and a full Local Manga
+                Studio with zero-API bubble text/orientation/font re-rendering.
+              </p>
+            </div>
+            <div class="card">
+              <div class="icon">06</div>
+              <h3>Desktop + Android Ready</h3>
+              <p>
+                Same codebase runs smoothly on desktop Chrome/Edge and Android Edge Canary with
+                touch-friendly edge controls, OOM-safe concurrency, and one-click config sync.
+              </p>
+            </div>
+          </div>
+
+          <div class="providers">
+            <span class="provider-chip">OpenAI (GPT-4o / GPT-5 / Responses API)</span>
+            <span class="provider-chip">Nebius Token Factory (OpenAI-Compatible)</span>
+            <span class="provider-chip">Google Gemini</span>
+            <span class="provider-chip">Anthropic Claude</span>
+            <span class="provider-chip">DeepSeek</span>
+            <span class="provider-chip">Local Ollama / vLLM / Custom Base URL</span>
+            <span class="provider-chip">Google / Bing / DeepL</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2>Try It in 60 Seconds (Testers &amp; Judges)</h2>
+              <p>
+                No account creation required. Load the unpacked release zip in Chrome or Edge and
+                test on any foreign web page or manga reader.
+              </p>
+            </div>
+          </div>
+
+          <div class="steps">
+            <div class="step">
+              <div class="step-num">1</div>
+              <h3>Download &amp; Load Unpacked</h3>
+              <p>
+                Download <a href="https://github.com/RAMU324E/byok-translate/releases/download/v0.3.2/byok-translate-v0.3.2.zip" style="text-decoration: underline;"><code>byok-translate-v0.3.2.zip</code></a>, unzip it, open
+                <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable
+                <strong>Developer mode</strong>, and click <strong>Load unpacked</strong>.
+              </p>
+            </div>
+            <div class="step">
+              <div class="step-num">2</div>
+              <h3>Add Any API Key (or Use Free Web Mode)</h3>
+              <p>
+                Open <strong>Options</strong> to paste your OpenAI, Nebius (via OpenAI-compatible
+                base URL), Gemini, Claude, or DeepSeek key — or test web translation right away with
+                built-in free providers.
+              </p>
+            </div>
+            <div class="step">
+              <div class="step-num">3</div>
+              <h3>Pick Target Language &amp; Translate</h3>
+              <p>
+                The extension UI auto-switches to English. Pick your <strong>Target Language</strong>
+                (e.g. English) in the popup, then press <code>Alt+A</code> on any web page or click
+                the floating <strong>M</strong> button (<code>Alt+M</code>) on a manga chapter.
+              </p>
+            </div>
+          </div>
+
+          <div class="tip-box">
+            <strong>Tip for English testers:</strong> The extension interface automatically renders in
+            English on English browsers. By default, Target Language starts on Simplified Chinese —
+            switch Target Language to <strong>English</strong> in the popup to translate Japanese /
+            Chinese / Korean pages and manga into English.
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div>BYOK Translate (<code>译 BYOK</code>) · Open Source · Version 0.3.2</div>
+        <div class="footer-links">
+          <a href="https://github.com/RAMU324E/byok-translate" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/RAMU324E/byok-translate/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/RAMU324E/byok-translate/blob/main/README_EN.md" target="_blank" rel="noopener">English README</a>
+          <a href="https://github.com/RAMU324E/byok-translate/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacy Policy</a>
+        </div>
+      </div>
+    </footer>
+
+    <div class="lightbox" id="lightbox" aria-hidden="true">
+      <img id="lightbox-img" src="" alt="Full resolution preview" />
+    </div>
+
+    <script>
+      // Tab switching
+      const tabBtns = document.querySelectorAll(".tab-btn");
+      const panels = {
+        manga: document.getElementById("panel-manga"),
+        web: document.getElementById("panel-web"),
+        video: document.getElementById("panel-video"),
+      };
+      tabBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.tab;
+          tabBtns.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", String(active));
+          });
+          Object.entries(panels).forEach(([key, panel]) => {
+            panel.classList.toggle("active", key === target);
+          });
+        });
+      });
+
+      // Lightbox zoom
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImg = document.getElementById("lightbox-img");
+      document.querySelectorAll("[data-zoom]").forEach((el) => {
+        el.addEventListener("click", () => {
+          lightboxImg.src = el.getAttribute("data-zoom");
+          lightbox.classList.add("open");
+          lightbox.setAttribute("aria-hidden", "false");
+        });
+      });
+      lightbox.addEventListener("click", () => {
+        lightbox.classList.remove("open");
+        lightbox.setAttribute("aria-hidden", "true");
+        lightboxImg.src = "";
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && lightbox.classList.contains("open")) {
+          lightbox.click();
+        }
+      });
+    </script>
+  </body>
+</html>
