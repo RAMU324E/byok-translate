@@ -139,6 +139,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       glossary: "",
       customSites: "",
       debugFileLog: false,
+      upscaleModel: "off",
     },
     pdf: { interceptLinks: true, mode: "dual", theme: "none" },
     sidePanel: { enabled: true, historyLimit: 50 },

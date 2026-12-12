@@ -6,7 +6,8 @@
  *   with 30% overlap and edge-clipped fragment deduplication.
  */
 
-import * as ort from "onnxruntime-web/wasm";
+import * as ort from "onnxruntime-web/webgpu";
+import { runOrtSerialized } from "./ort-lock";
 
 export interface DetectedBox {
   label: number;
@@ -19,7 +20,6 @@ const INPUT_SIZE = 640;
 const MAX_WEBTOON_TILES = 64;
 const MIN_TILE_OVERLAP = 64;
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
-let inferChain: Promise<unknown> = Promise.resolve();
 
 export function computeSlidingWindowTiles(
   w: number,
@@ -57,30 +57,23 @@ export function computeSlidingWindowTiles(
   return { winH, step, tileYs };
 }
 
-function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-  const next = inferChain.then(fn, fn);
-  inferChain = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
-}
-
 export async function getDetectorSession(): Promise<ort.InferenceSession> {
   if (!sessionPromise) {
     sessionPromise = (async () => {
-      ort.env.wasm.wasmPaths = chrome.runtime.getURL("wasm/");
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.proxy = false;
       const modelUrl = chrome.runtime.getURL("models/detector-v4-s-int8.onnx");
       const resp = await fetch(modelUrl);
       if (!resp.ok) {
         throw new Error(`Failed to fetch RT-DETR model (${resp.status})`);
       }
       const buf = new Uint8Array(await resp.arrayBuffer());
-      return ort.InferenceSession.create(buf, {
-        executionProviders: ["wasm"],
-        graphOptimizationLevel: "all",
+      return runOrtSerialized(() => {
+        ort.env.wasm.wasmPaths = chrome.runtime.getURL("wasm/");
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.proxy = false;
+        return ort.InferenceSession.create(buf, {
+          executionProviders: ["wasm"],
+          graphOptimizationLevel: "all",
+        });
       });
     })().catch((err) => {
       sessionPromise = null;
@@ -200,7 +193,7 @@ export async function detectTextBoxes(
 
     let out: ort.InferenceSession.OnnxValueMapType | null = null;
     try {
-      out = await runSerialized(() =>
+      out = await runOrtSerialized(() =>
         session.run({
           images: imgTensor,
           orig_target_sizes: sizeTensor,

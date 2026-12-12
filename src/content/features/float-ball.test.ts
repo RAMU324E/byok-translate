@@ -759,4 +759,255 @@ describe("upgraded floating ball", () => {
     expect(win.__byokFloatBallHiddenOnPage).toBe(false);
     disposeMounted();
   });
+
+  it("renders all 4 manga 2x upscale segmented buttons with initial aria-pressed state and persists clicks", () => {
+    const { ctx } = createContext({
+      manga: {
+        enabled: true,
+        upscaleModel: "artcnn-c4f32",
+      } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const wrap = host.shadowRoot!.querySelector<HTMLElement>(".wrap")!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const buttons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+    );
+
+    expect(buttons.map((b) => b.dataset.upscale)).toEqual([
+      "off",
+      "artcnn-c4f32",
+      "waifu2x-upconv7",
+      "span-ludvae",
+    ]);
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(buttons[1]!.classList.contains("active")).toBe(true);
+
+    // Open menu and select Waifu2x tier
+    wrap.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(menu.hidden).toBe(false);
+
+    buttons[2]!.click();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenLastCalledWith({
+      type: "setConfig",
+      patch: {
+        manga: {
+          upscaleModel: "waifu2x-upconv7",
+        },
+      },
+    });
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(buttons[1]!.classList.contains("active")).toBe(false);
+    expect(buttons[2]!.classList.contains("active")).toBe(true);
+    expect(menu.hidden).toBe(true);
+
+    const toast = document.querySelector<HTMLElement>('[data-byok="dock-toast"]');
+    expect(toast).not.toBeNull();
+    expect(toast!.textContent).toBe("漫画 2× 超分：去噪");
+
+    dispose();
+  });
+
+  it("defaults upscale selector to off and syncs external config changes on refresh and menu reopen", () => {
+    const { ctx } = createContext();
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const wrap = host.shadowRoot!.querySelector<HTMLElement>(".wrap")!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const buttons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+    );
+
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "true",
+      "false",
+      "false",
+      "false",
+    ]);
+
+    // External config replacement (e.g. Options tab saved span-ludvae) + refresh()
+    ctx.config = {
+      ...ctx.config,
+      manga: {
+        enabled: true,
+        upscaleModel: "span-ludvae",
+      } as FeatureContext["config"]["manga"],
+    };
+    dispose.refresh?.();
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+      "true",
+    ]);
+
+    // External in-place mutation reflected when reopening menu
+    ctx.config.manga.upscaleModel = "artcnn-c4f32";
+    wrap.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+      "false",
+    ]);
+
+    dispose();
+  });
+
+  it("preserves optimistic upscale selection when reopening menu on a getter-only liveContext before async configChanged", () => {
+    let backingConfig = {
+      floatBall: { enabled: true, position: "right" },
+      translationMode: "dual",
+      uiTheme: "system",
+      alwaysTranslateSites: [],
+      neverTranslateSites: [],
+      manga: { enabled: true, upscaleModel: "off" },
+    } as unknown as FeatureContext["config"];
+
+    const ctx = {
+      rule: { matches: ["<all_urls>"] },
+      translateText: vi.fn(),
+      translateParagraph: vi.fn(),
+      toggleTranslate: vi.fn(),
+      isTranslated: vi.fn(() => false),
+    } as unknown as FeatureContext;
+    Object.defineProperty(ctx, "config", {
+      get: () => backingConfig,
+      enumerable: true,
+      configurable: true,
+    });
+
+    const dispose = init(ctx);
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const wrap = host.shadowRoot!.querySelector<HTMLElement>(".wrap")!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const buttons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+    );
+
+    // Click waifu2x while backingConfig still holds stale "off" (async roundtrip not done yet)
+    wrap.dispatchEvent(new MouseEvent("mouseenter"));
+    buttons[2]!.click();
+    expect(browserMock.runtime.sendMessage).toHaveBeenLastCalledWith({
+      type: "setConfig",
+      patch: { manga: { upscaleModel: "waifu2x-upconv7" } },
+    });
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+    ]);
+
+    // Reopening menu BEFORE async configChanged must NOT revert to stale "off"
+    wrap.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+    ]);
+
+    // Once authoritative configChanged arrives with a new config object, refresh syncs to it
+    backingConfig = {
+      ...backingConfig,
+      manga: { ...backingConfig.manga, upscaleModel: "span-ludvae" },
+    };
+    dispose.refresh?.();
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+      "true",
+    ]);
+
+    dispose();
+  });
+
+  it("keeps menu with 4-tier upscale segmented bar clamped within [8, 352] on a 360px mobile viewport", () => {
+    const origWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const origHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", {
+      value: 360,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 640,
+      configurable: true,
+    });
+
+    try {
+      const { ctx } = createContext({ uiLanguage: "en" });
+      const dispose = init(ctx);
+
+      const host = document.querySelector<HTMLElement>(
+        '[data-imt="float-ball"]',
+      )!;
+      const styleText = host.shadowRoot!.querySelector("style")!.textContent!;
+      expect(styleText).toContain("grid-template-columns: repeat(4, 1fr);");
+      expect(styleText).toContain("max-width: calc(100vw - 16px);");
+
+      const wrap = host.shadowRoot!.querySelector<HTMLElement>(".wrap")!;
+      const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+      const upscaleRow = menu.querySelector<HTMLElement>(".upscale-row");
+      expect(upscaleRow).not.toBeNull();
+      expect(
+        upscaleRow!.querySelectorAll('[data-action="set-upscale"]'),
+      ).toHaveLength(4);
+
+      const wrapLeft = 320;
+      const menuWidth = 196;
+      vi.spyOn(wrap, "getBoundingClientRect").mockReturnValue({
+        left: wrapLeft,
+        right: 360,
+        top: 280,
+        bottom: 320,
+        width: 40,
+        height: 40,
+        x: wrapLeft,
+        y: 280,
+        toJSON: () => ({}),
+      } as DOMRect);
+      vi.spyOn(menu, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        right: menuWidth,
+        top: 0,
+        bottom: 290,
+        width: menuWidth,
+        height: 290,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      wrap.dispatchEvent(new MouseEvent("mouseenter"));
+      expect(menu.hidden).toBe(false);
+      const viewportLeft = wrapLeft + parseInt(menu.style.left, 10);
+      expect(viewportLeft).toBeGreaterThanOrEqual(8);
+      expect(viewportLeft + menuWidth).toBeLessThanOrEqual(360 - 8);
+
+      dispose();
+    } finally {
+      if (origWidth) {
+        Object.defineProperty(window, "innerWidth", origWidth);
+      }
+      if (origHeight) {
+        Object.defineProperty(window, "innerHeight", origHeight);
+      }
+    }
+  });
 });

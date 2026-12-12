@@ -210,6 +210,7 @@ export const DEFAULT_MANGA_CONFIG = {
   glossary: "",
   customSites: "",
   debugFileLog: false,
+  upscaleModel: "off" as const,
 };
 
 export const DEFAULT_SERVICES: Record<string, ServiceConfig> = {
@@ -331,6 +332,9 @@ const mangaObjectSchema = z.object({
   glossary: z.string().default(""),
   customSites: z.string().default(""),
   debugFileLog: z.boolean().default(false),
+  upscaleModel: z
+    .enum(["off", "artcnn-c4f32", "waifu2x-upconv7", "span-ludvae"])
+    .default("off"),
 });
 
 const pdfObjectSchema = z.object({

@@ -56,12 +56,12 @@
 
 > **实测说明**：本仓库的浏览器端到端与漫画翻译实测均基于 **DeepSeek**（`OpenAI 兼容` 协议）完成；**OpenAI Responses / Claude / Gemini** 按各厂商最新官方 API 规范实现（含推理/思考强度控制与跨页前缀 / Ephemeral 提示词缓存），并由自动化协议单测覆盖。
 
-- **本地 RT-DETR v4-s INT8 + 多模态漫画 / 图片翻译**：
-  - 本地 ONNX Runtime Web (WASM) 检出气泡与无框嵌字，支持长条漫 1:1.45 重叠滑窗切片；
+- **本地 RT-DETR v4-s INT8 + 三档 2× 本地超分 + 多模态漫画 / 图片翻译**：
+  - 本地 ONNX Runtime Web（WebGPU / WASM）检出气泡与无框嵌字，支持长条漫 1:1.45 重叠滑窗切片；内置 **3 档离线 2× 保线条超分模型**（`ArtCNN C4F32` 轻量保字 / `Waifu2x upconv_7` 经典去噪 / `2xHFA2k LUDVAE SPAN` 彩漫重绘），与识图并发执行、支持悬浮球/设置页/工作台随手切换、自动跳过高清页与超长条漫并锁定黑白漫灰度；
   - 识图支持 **OpenAI 兼容 / OpenAI Responses / Claude / Gemini**，内置跨页角色记忆、漫画术语表、主色分析、轮廓感知纯色擦除与无框浮空字四边边缘融合擦除；
   - 内置 **429 个漫画站点与 145 组站点专用选择器**，自动跳过首页封面网格、Hero 轮播、作品详情页与固定背景图，支持按作品隔离的同标签页续翻与整页同语种（繁简中/英）自动熔断止损；支持贴边 `M` 按钮或 `Alt+M` 整章并发预加载（默认 10 并发，超长条漫自动降权至 4 路防限流）、单页翻页站后台预读与漫画织机虚拟滚动兼容、悬浮球一键 **导出整话译图 PDF / ZIP**（含章节无字页按原页序打包）与 403/401 防盗链 Referer 动态自愈；
   - 支持任意网页图片右键 **「翻译 / 还原图片」** 与 **「强制重译此图片」**，或在点选翻译条开启 **「跳过缓存」** 强制重翻已译图（保留原始底图不叠影并覆写缓存）；悬停按住 `Alt`（移动端双击）瞬切原图对比；
-  - 内置 **本地漫画 / 扫描版 PDF 汉化工作台**（Popup「更多」或设置页漫画选项卡直达）：支持导入 `.cbz` / `.zip` / 扫描版 `.pdf` / 多图与文件夹，支持原图/译图切换、单页强制重翻、**零 API 本地气泡精修嵌字**（调整译文、横竖排与字号缩放即时重绘）以及整本导出 `.pdf` / `.cbz` / `.zip`；
+  - 内置 **本地漫画 / 扫描版 PDF 汉化工作台**（Popup「更多」或设置页漫画选项卡直达）：支持导入 `.cbz` / `.zip` / 扫描版 `.pdf` / 多图与文件夹，支持原图/译图切换、单页强制重翻、**仅 2× 超分（零 API 消耗）**、**零 API 本地气泡精修嵌字**（调整译文、横竖排与字号缩放即时重绘，完整保留 2× 高清底图）以及整本导出 `.pdf` / `.cbz` / `.zip`；
   - 支持 **一键清除最近 30 分钟双端缓存**（Popup 底部与设置页均可触发）与 **自动脱敏调试日志中心**（可选通过 Native Host 写入本地 `debug.log`，2MB 自动轮转）。
 - **三大厂四种原生协议 + 无限自定义接口（BYOK）**：
   - 精简无冗余服务入口：原生支持 **OpenAI 兼容（`/chat/completions`）**、**OpenAI Responses 推理格式（`/v1/responses`）**、**Claude (Anthropic)**、**Gemini (Google)**，以及免 Key 的 **Google / 微软翻译**；
@@ -108,13 +108,13 @@
 ### 1. 安装扩展（桌面 Chrome / Edge & 安卓手机 / 平板）
 
 **桌面端（Chrome / Edge）**：
-1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.3.2.zip` 并解压到本地固定目录（之后不要删除该目录）。
+1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.3.3.zip` 并解压到本地固定目录（之后不要删除该目录）。
 2. 打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择解压后的目录即可。
 
 **安卓手机 / 平板（通用触屏适配）**：
-- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.3.2.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
-- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.3.2.zip` 或 `.crx` 离线加载。
+- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.3.3.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
+- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.3.3.zip` 或 `.crx` 离线加载。
 - 触屏操作：单击悬浮球翻译、**长按悬浮球**展开快捷菜单、已翻漫画图**双击**切换原图对比、弹窗点 **文本** 自动在新标签页打开文本快译；手机/平板运行时会自动收敛漫画并发（手机上限 3、平板上限 5）防爆内存，且可从电脑端导出配置 JSON 一键导入。
 
 如需从源码构建（Node.js 20+ / pnpm）：

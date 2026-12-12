@@ -12,7 +12,7 @@ import browser from "webextension-polyfill";
 
 import { loadConfig } from "../shared/config";
 import { sendTabMessageWithRecover } from "../shared/tab-messaging";
-import type { Config, ServiceConfig } from "../shared/types";
+import type { Config, MangaUpscaleModel, ServiceConfig } from "../shared/types";
 import {
   appendByokLog,
   clearByokLogs,
@@ -46,6 +46,11 @@ interface BgMangaTranslateResult {
   error?: string;
   translatedCount?: number;
   editableBoxes?: Array<Record<string, unknown>>;
+  upscaled?: boolean;
+  upscaleModelUsed?: string;
+  upscaleBackend?: string;
+  upscaleDowngradedFrom?: string;
+  upscaledBaseDataUrl?: string;
   usage?: {
     requests?: number;
     inputTokens?: number;
@@ -53,6 +58,21 @@ interface BgMangaTranslateResult {
     outputTokens?: number;
   };
   fromCache?: boolean;
+}
+
+function normalizeUpscaleModel(
+  value: unknown,
+  fallback: MangaUpscaleModel = "off",
+): MangaUpscaleModel {
+  if (
+    value === "off" ||
+    value === "artcnn-c4f32" ||
+    value === "waifu2x-upconv7" ||
+    value === "span-ludvae"
+  ) {
+    return value;
+  }
+  return fallback;
 }
 
 interface BgMangaCacheEntry {
@@ -74,6 +94,7 @@ function buildBgMangaCacheKey(
     fontFamily: string;
     customFont: string;
     fontScale: number;
+    upscaleModel: MangaUpscaleModel;
   },
 ): string {
   const normalizedUrl = imageUrl.trim();
@@ -90,6 +111,7 @@ function buildBgMangaCacheKey(
     renderOpts.fontFamily,
     renderOpts.customFont,
     renderOpts.fontScale,
+    renderOpts.upscaleModel,
   ]);
 }
 
@@ -118,11 +140,14 @@ function setBgMangaCachedResult(
     !result.ok ||
     result.sameLanguage ||
     !result.dataUrl ||
-    !(result.translatedCount && result.translatedCount > 0)
+    !(
+      (result.translatedCount && result.translatedCount > 0) ||
+      Boolean(result.upscaled)
+    )
   ) {
     return;
   }
-  const size = result.dataUrl.length;
+  const size = result.dataUrl.length + (result.upscaledBaseDataUrl?.length ?? 0);
   if (size > BG_MANGA_CACHE_MAX_CHARS) return;
   const prev = bgMangaResultCache.get(key);
   if (prev) {
@@ -804,6 +829,12 @@ export function registerMangaBackgroundHandlers(): void {
     const raw = msg as Record<string, unknown>;
     const type = raw.type;
 
+    const isExtensionPageSender = (): boolean => {
+      const extPrefix = chrome.runtime.getURL("");
+      const senderUrl = (sender as { url?: string } | undefined)?.url;
+      return Boolean(senderUrl && extPrefix && senderUrl.startsWith(extPrefix));
+    };
+
     if (type === "byok_translate_manga_image") {
       void (async () => {
         try {
@@ -827,11 +858,20 @@ export function registerMangaBackgroundHandlers(): void {
           const imageUrl = String(raw.imageUrl || "");
           const pageReferer =
             String(raw.pageUrl || "") || sender.tab?.url || "";
+          const configuredUpscale = normalizeUpscaleModel(
+            config.manga.upscaleModel,
+            "off",
+          );
+          const upscaleModel =
+            raw.upscaleModel !== undefined
+              ? normalizeUpscaleModel(raw.upscaleModel, configuredUpscale)
+              : configuredUpscale;
           const renderOpts = {
             dir: config.manga.direction || "vertical",
             fontFamily: config.manga.fontFamily || "default",
             customFont: config.manga.customFont || "",
             fontScale: config.manga.fontScale ?? 1.0,
+            upscaleModel,
           };
 
           const bypassCache = Boolean(raw.bypassCache);
@@ -948,6 +988,89 @@ export function registerMangaBackgroundHandlers(): void {
       return true;
     }
 
+    if (type === "byok_probe_upscale_runtime") {
+      if (!isExtensionPageSender()) {
+        sendResponse({ ok: false, error: "Forbidden sender" });
+        return false;
+      }
+      void (async () => {
+        try {
+          const res = await sendOffscreenMessage<{
+            ok?: boolean;
+            webgpuAvailable?: boolean;
+            error?: string;
+          }>({
+            type: "byok_offscreen_probe_upscale",
+          });
+          return (
+            res ?? {
+              ok: false,
+              webgpuAvailable: false,
+              error: "Offscreen returned empty response",
+            }
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            webgpuAvailable: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      })().then((res) => sendResponse(res));
+      return true;
+    }
+
+    if (type === "byok_upscale_manga_image") {
+      if (!isExtensionPageSender()) {
+        sendResponse({ ok: false, error: "Forbidden sender" });
+        return false;
+      }
+      void (async () => {
+        try {
+          const config = await loadConfig();
+          const configuredUpscale = normalizeUpscaleModel(
+            config.manga.upscaleModel,
+            "off",
+          );
+          const upscaleModel =
+            raw.upscaleModel !== undefined
+              ? normalizeUpscaleModel(raw.upscaleModel, configuredUpscale)
+              : configuredUpscale;
+
+          let imageDataUrl = String(raw.imageDataUrl || "");
+          if (imageDataUrl && !imageDataUrl.startsWith("data:image/")) {
+            imageDataUrl = "";
+          }
+          const imageUrl = String(raw.imageUrl || "");
+          const pageReferer =
+            String(raw.pageUrl || "") || sender.tab?.url || "";
+          if (!imageDataUrl && imageUrl) {
+            imageDataUrl = await fetchImageWithAntiHotlink(imageUrl, pageReferer);
+          }
+          if (!imageDataUrl) {
+            return { ok: false, error: "缺少有效图片数据" };
+          }
+
+          const res = await sendOffscreenMessage<Record<string, unknown>>({
+            type: "byok_offscreen_upscale_manga",
+            imageDataUrl,
+            upscaleModel,
+            ...(raw.ignoreResolutionCap ? { ignoreResolutionCap: true } : {}),
+          });
+          return res ?? { ok: false, error: "Offscreen returned empty response" };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          void appendByokLog(
+            "error",
+            "manga:upscale",
+            `upscale failed: ${errMsg}`,
+          );
+          return { ok: false, error: errMsg };
+        }
+      })().then((res) => sendResponse(res));
+      return true;
+    }
+
     if (type === "byok_purge_manga_cache") {
       const maxAgeMs =
         typeof raw.maxAgeMs === "number" && raw.maxAgeMs > 0 ? raw.maxAgeMs : 0;
@@ -991,12 +1114,6 @@ export function registerMangaBackgroundHandlers(): void {
       })().then((res) => sendResponse(res));
       return true;
     }
-
-    const isExtensionPageSender = (): boolean => {
-      const extPrefix = chrome.runtime.getURL("");
-      const senderUrl = (sender as { url?: string } | undefined)?.url;
-      return Boolean(senderUrl && extPrefix && senderUrl.startsWith(extPrefix));
-    };
 
     if (type === "byok_debug_log") {
       if (!isExtensionPageSender()) {

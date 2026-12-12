@@ -117,6 +117,7 @@ const CONTENT_ALLOWED_CONFIG_KEYS = new Set<string>([
   "input",
   "pdf",
   "subtitle",
+  "manga",
 ]);
 
 const LOCAL_LLM_DNR_RULE_IDS = [9029, 9030];
@@ -230,6 +231,37 @@ async function saveConfigForContent(patch: ConfigPatch): Promise<Config> {
       ...sub,
       asrApiUrl: current.subtitle.asrApiUrl,
       asrApiKey: current.subtitle.asrApiKey,
+    };
+  }
+  if ("manga" in sanitized) {
+    const mangaRaw = sanitized.manga;
+    if (
+      typeof mangaRaw !== "object" ||
+      mangaRaw === null ||
+      Array.isArray(mangaRaw)
+    ) {
+      throw new Error("Invalid manga config patch.");
+    }
+    const mangaPatch = mangaRaw as Record<string, unknown>;
+    const validUpscaleModels = new Set([
+      "off",
+      "artcnn-c4f32",
+      "waifu2x-upconv7",
+      "span-ludvae",
+    ]);
+    const requestedUpscale = mangaPatch.upscaleModel;
+    if (
+      typeof requestedUpscale !== "string" ||
+      !validUpscaleModels.has(requestedUpscale)
+    ) {
+      throw new Error(
+        "Content scripts are only allowed to modify manga.upscaleModel.",
+      );
+    }
+    const current = await loadConfig();
+    sanitized.manga = {
+      ...current.manga,
+      upscaleModel: requestedUpscale,
     };
   }
 

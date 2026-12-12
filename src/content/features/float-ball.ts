@@ -1,9 +1,31 @@
 import browser from "webextension-polyfill";
 
 import { sendToBackground } from "../../shared/messages";
-import type { TranslationMode } from "../../shared/types";
+import type { MangaUpscaleModel, TranslationMode } from "../../shared/types";
 import { setUiLocaleOverride, t } from "../../ui/shared/i18n";
 import type { FeatureContext } from "./context";
+
+const UPSCALE_OPTIONS: ReadonlyArray<{
+  value: MangaUpscaleModel;
+  labelKey:
+    | "floatBall.upscaleOff"
+    | "floatBall.upscaleArtcnn"
+    | "floatBall.upscaleWaifu2x"
+    | "floatBall.upscaleSpan";
+}> = [
+  { value: "off", labelKey: "floatBall.upscaleOff" },
+  { value: "artcnn-c4f32", labelKey: "floatBall.upscaleArtcnn" },
+  { value: "waifu2x-upconv7", labelKey: "floatBall.upscaleWaifu2x" },
+  { value: "span-ludvae", labelKey: "floatBall.upscaleSpan" },
+];
+
+function normalizeUpscaleModel(value: unknown): MangaUpscaleModel {
+  return value === "artcnn-c4f32" ||
+    value === "waifu2x-upconv7" ||
+    value === "span-ludvae"
+    ? value
+    : "off";
+}
 
 export const FLOAT_BALL_POSITION_KEY = "floatBallPos";
 export const FLOAT_BALL_TRANSLATE_MANGA_EVENT = "byok:translate-manga";
@@ -404,7 +426,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         right: 40px;
         top: 50%;
         transform: translateY(-50%);
-        min-width: 136px;
+        min-width: 176px;
         max-width: calc(100vw - 16px);
         max-height: calc(100vh - 24px);
         overflow-y: auto;
@@ -460,6 +482,61 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         margin: 3px 6px;
         background: var(--fb-divider);
       }
+      .upscale-row {
+        padding: 4px 6px 5px;
+        box-sizing: border-box;
+      }
+      .upscale-label {
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1.3;
+        color: var(--fb-muted);
+        margin-bottom: 4px;
+        padding: 0 2px;
+        user-select: none;
+      }
+      .upscale-seg {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 3px;
+        width: 100%;
+        box-sizing: border-box;
+      }
+      .menu button.upscale-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0;
+        width: 100%;
+        min-width: 0;
+        height: 26px;
+        min-height: 26px;
+        padding: 0 3px;
+        box-sizing: border-box;
+        border: 1px solid var(--fb-divider);
+        border-radius: 5px;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1;
+        text-align: center;
+        color: var(--fb-muted);
+        background: transparent;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .menu button.upscale-btn:hover,
+      .menu button.upscale-btn:focus-visible {
+        background: var(--fb-hover);
+        color: var(--fb-text);
+      }
+      .menu button.upscale-btn.active,
+      .menu button.upscale-btn[aria-pressed="true"] {
+        background: var(--fb-active-bg);
+        color: var(--fb-active-text);
+        border-color: var(--fb-accent-ring);
+        font-weight: 600;
+      }
       @media (pointer: coarse) {
         .dock {
           width: 40px;
@@ -489,6 +566,12 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         .menu button {
           min-height: 38px;
           font-size: 13.5px;
+        }
+        .menu button.upscale-btn {
+          height: 30px;
+          min-height: 30px;
+          font-size: 11.5px;
+          padding: 0 2px;
         }
       }
       @keyframes fbTerracottaPulse {
@@ -523,6 +606,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         <button type="button" role="menuitem" data-action="pick-image">${t("floatBall.pickImage")}</button>
         <button type="button" role="menuitem" data-action="export-manga-pdf" hidden></button>
         <button type="button" role="menuitem" data-action="export-manga-zip" hidden></button>
+        <div class="upscale-row" role="group" aria-label="${t("floatBall.upscaleLabel")}">
+          <div class="upscale-label">${t("floatBall.upscaleLabel")}</div>
+          <div class="upscale-seg">
+            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="off" aria-pressed="true">${t("floatBall.upscaleOff")}</button>
+            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="artcnn-c4f32" aria-pressed="false">${t("floatBall.upscaleArtcnn")}</button>
+            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="waifu2x-upconv7" aria-pressed="false">${t("floatBall.upscaleWaifu2x")}</button>
+            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="span-ludvae" aria-pressed="false">${t("floatBall.upscaleSpan")}</button>
+          </div>
+        </div>
         <div class="divider" role="separator"></div>
         <button type="button" role="menuitemcheckbox" aria-checked="false" data-action="always-site">${t("floatBall.alwaysSite")}</button>
         <button type="button" role="menuitemcheckbox" aria-checked="false" data-action="never-site">${t("floatBall.neverSite")}</button>
@@ -559,10 +651,17 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const neverSiteBtn = menu.querySelector<HTMLButtonElement>(
     '[data-action="never-site"]',
   )!;
+  const upscaleButtons = Array.from(
+    menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+  );
 
   let disposed = false;
   let lastSyncedConfig = ctx.config;
+  let lastSyncedUpscaleModel: MangaUpscaleModel = normalizeUpscaleModel(
+    ctx.config.manga?.upscaleModel,
+  );
   let currentMode: TranslationMode = ctx.config.translationMode ?? "dual";
+  let currentUpscaleModel: MangaUpscaleModel = lastSyncedUpscaleModel;
   let alwaysSites = [...(ctx.config.alwaysTranslateSites ?? [])];
   let neverSites = [...(ctx.config.neverTranslateSites ?? [])];
 
@@ -731,6 +830,12 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         count: mangaTranslatedCount,
       });
     }
+
+    for (const btn of upscaleButtons) {
+      const active = btn.dataset.upscale === currentUpscaleModel;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.classList.toggle("active", active);
+    }
   };
 
   const syncBallState = (busy = false): void => {
@@ -744,7 +849,12 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const syncFromConfig = (): void => {
     if (disposed) return;
     lastSyncedConfig = ctx.config;
+    const syncedUpscaleModel = normalizeUpscaleModel(
+      ctx.config.manga?.upscaleModel,
+    );
+    lastSyncedUpscaleModel = syncedUpscaleModel;
     currentMode = ctx.config.translationMode ?? "dual";
+    currentUpscaleModel = syncedUpscaleModel;
     alwaysSites = [...(ctx.config.alwaysTranslateSites ?? [])];
     neverSites = [...(ctx.config.neverTranslateSites ?? [])];
     host.dataset.theme = ctx.config.uiTheme ?? "system";
@@ -755,6 +865,14 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const syncConfigIfChanged = (): void => {
     if (ctx.config !== lastSyncedConfig) {
       syncFromConfig();
+      return;
+    }
+    const nextUpscaleModel = normalizeUpscaleModel(
+      ctx.config.manga?.upscaleModel,
+    );
+    if (nextUpscaleModel !== lastSyncedUpscaleModel) {
+      lastSyncedUpscaleModel = nextUpscaleModel;
+      currentUpscaleModel = nextUpscaleModel;
     }
   };
 
@@ -1176,6 +1294,25 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
 
     if (action === "export-manga-zip") {
       triggerExportManga("zip");
+      return;
+    }
+
+    if (action === "set-upscale") {
+      const nextModel = normalizeUpscaleModel(target.dataset.upscale);
+      currentUpscaleModel = nextModel;
+      syncMenuLabels();
+      void sendToBackground({
+        type: "setConfig",
+        patch: {
+          manga: {
+            upscaleModel: nextModel,
+          } as unknown as FeatureContext["config"]["manga"],
+        },
+      }).catch(() => undefined);
+      const labelKey =
+        UPSCALE_OPTIONS.find((opt) => opt.value === nextModel)?.labelKey ??
+        "floatBall.upscaleOff";
+      showDockToast(t("floatBall.upscaleSwitched", { mode: t(labelKey) }));
       return;
     }
 

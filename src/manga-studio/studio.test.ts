@@ -20,9 +20,13 @@ const browserMock = vi.hoisted(() => ({
 vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 
 import { buildZipBlob, readZipEntries } from "../shared/zip";
+import { t as sharedT, type I18nKey, type UiLocale } from "../ui/shared/i18n";
 import { studioT } from "./i18n";
 import {
+  computeBubbleHighlightStyle,
   formatSinglePageTranslateNotice,
+  formatSinglePageUpscaleNotice,
+  formatUpscaleSkipReason,
   getInitialInspectorOpen,
   MangaStudioApp,
   STUDIO_ARCHIVE_ACCEPT,
@@ -44,6 +48,8 @@ import {
   normalizeEditableBoxes,
   rerenderPageWithBubbles,
   runBatchPageTranslation,
+  runBatchPageUpscale,
+  runSinglePageUpscale,
   translateStudioPage,
   updateBubbleInList,
   type MangaRendererBoxInput,
@@ -911,6 +917,723 @@ describe("Local Manga Studio — Desktop & Mobile UX Polish", () => {
           bypassCache: true,
         }),
       );
+    } finally {
+      render(null, host);
+      host.remove();
+      (globalThis as { chrome?: unknown }).chrome = prevChrome;
+    }
+  });
+});
+
+describe("Local Manga Studio — 2x Upscale Support & 4-Locale i18n", () => {
+  it("prefers upscaledBaseDataUrl in rerenderPageWithBubbles when present and falls back to originalDataUrl otherwise", async () => {
+    const decodedSources: string[] = [];
+    const mockRenderer: MangaRendererLike = {
+      renderPageBoxes() {
+        // no-op
+      },
+    };
+    const makeDecode = () => async (src: string) => {
+      decodedSources.push(src);
+      const canvas = {
+        width: 1600,
+        height: 2400,
+        toDataURL: vi.fn(() => "data:image/webp;base64,UkVSRU5ERVJFRDI="),
+      } as unknown as HTMLCanvasElement;
+      return {
+        canvas,
+        ctx: { canvas } as unknown as CanvasRenderingContext2D,
+      };
+    };
+
+    const bubbles = normalizeEditableBoxes([
+      {
+        id: "b1",
+        x: 200,
+        y: 300,
+        w: 220,
+        h: 360,
+        text: "2× 超分后精修气泡",
+        originalText: "セリフ",
+        direction: "vertical",
+        bgColor: "rgb(255,255,255)",
+        textColor: "rgb(18,18,18)",
+        isSolidBg: true,
+        fontScale: 1.0,
+      },
+    ]);
+
+    const origSrc = "data:image/jpeg;base64,T1JJR18xWA==";
+    const upscaledBaseSrc = "data:image/webp;base64,VVBfMlhfQkFTRQ==";
+
+    // 1. When upscaledBaseDataUrl is provided, decodeToCanvas receives the pristine 2x base
+    await rerenderPageWithBubbles(origSrc, bubbles, {
+      upscaledBaseDataUrl: upscaledBaseSrc,
+      renderer: mockRenderer,
+      decodeToCanvas: makeDecode(),
+    });
+    expect(decodedSources[0]).toBe(upscaledBaseSrc);
+
+    // 2. When upscaledBaseDataUrl is omitted, decodeToCanvas receives originalDataUrl
+    await rerenderPageWithBubbles(origSrc, bubbles, {
+      renderer: mockRenderer,
+      decodeToCanvas: makeDecode(),
+    });
+    expect(decodedSources[1]).toBe(origSrc);
+  });
+
+  it("forwards upscaleModel in translateStudioPage, preserves upscaledBaseDataUrl, and keeps wordless 2x upscaled dataUrl", async () => {
+    const sendMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        dataUrl: "data:image/webp;base64,VFJBTlNMQVRFRA==",
+        translatedCount: 1,
+        upscaled: true,
+        upscaledBaseDataUrl: "data:image/webp;base64,UFJJU1RJTkVfMlg=",
+        upscaleModelUsed: "artcnn-c4f32",
+        upscaleBackend: "webgpu",
+        editableBoxes: [
+          { x: 100, y: 120, w: 180, h: 240, text: "译文", originalText: "原文" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        dataUrl: "data:image/webp;base64,V09SRExFU1NfMlg=",
+        translatedCount: 0,
+        upscaled: true,
+        upscaleModelUsed: "artcnn-c4f32",
+        upscaleDowngradedFrom: "waifu2x-upconv7",
+        editableBoxes: [],
+      });
+
+    const translatedOutcome = await translateStudioPage({
+      bookId: "book-up",
+      pageKey: "local://manga-studio/book-up/1/p1.jpg",
+      pageOrder: 0,
+      imageDataUrl: "data:image/jpeg;base64,T1JJRzE=",
+      upscaleModel: "waifu2x-upconv7",
+      sendMessage: sendMock,
+    });
+
+    expect(sendMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        type: "byok_translate_manga_image",
+        upscaleModel: "waifu2x-upconv7",
+      }),
+    );
+    expect(translatedOutcome.ok).toBe(true);
+    if (translatedOutcome.ok) {
+      expect(translatedOutcome.status).toBe("translated");
+      expect(translatedOutcome.upscaled).toBe(true);
+      expect(translatedOutcome.upscaledBaseDataUrl).toBe(
+        "data:image/webp;base64,UFJJU1RJTkVfMlg=",
+      );
+    }
+
+    const wordlessUpscaled = await translateStudioPage({
+      bookId: "book-up",
+      pageKey: "local://manga-studio/book-up/2/p2.jpg",
+      pageOrder: 1,
+      imageDataUrl: "data:image/jpeg;base64,T1JJRzI=",
+      upscaleModel: "waifu2x-upconv7",
+      sendMessage: sendMock,
+    });
+    expect(wordlessUpscaled.ok).toBe(true);
+    if (wordlessUpscaled.ok) {
+      expect(wordlessUpscaled.status).toBe("wordless");
+      expect(wordlessUpscaled.upscaled).toBe(true);
+      expect(wordlessUpscaled.dataUrl).toBe(
+        "data:image/webp;base64,V09SRExFU1NfMlg=",
+      );
+      expect(wordlessUpscaled.upscaledBaseDataUrl).toBe(
+        "data:image/webp;base64,V09SRExFU1NfMlg=",
+      );
+      expect(wordlessUpscaled.upscaleDowngradedFrom).toBe("waifu2x-upconv7");
+    }
+  });
+
+  it("handles runSinglePageUpscale and runBatchPageUpscale transitions (upscaled, skipped HD/webtoon, error)", async () => {
+    // 1. Single page upscaled success
+    const singleOk = await runSinglePageUpscale({
+      imageDataUrl: "data:image/jpeg;base64,T1JJRw==",
+      upscaleModel: "artcnn-c4f32",
+      sendMessage: vi.fn(async (msg) => {
+        expect(msg).toEqual({
+          type: "byok_upscale_manga_image",
+          imageDataUrl: "data:image/jpeg;base64,T1JJRw==",
+          upscaleModel: "artcnn-c4f32",
+          ignoreResolutionCap: false,
+        });
+        return {
+          ok: true,
+          upscaled: true,
+          scale: 2 as const,
+          dataUrl: "data:image/webp;base64,MlhfT0s=",
+          effectiveModel: "artcnn-c4f32",
+          backend: "webgpu",
+          elapsedMs: 145,
+        };
+      }),
+    });
+    expect(singleOk).toEqual({
+      ok: true,
+      upscaled: true,
+      scale: 2,
+      dataUrl: "data:image/webp;base64,MlhfT0s=",
+      effectiveModel: "artcnn-c4f32",
+      backend: "webgpu",
+      downgradedFrom: undefined,
+      elapsedMs: 145,
+    });
+
+    // 2. Single page skipped (already HD)
+    const singleSkipped = await runSinglePageUpscale({
+      imageDataUrl: "data:image/jpeg;base64,SEQ=",
+      upscaleModel: "waifu2x-upconv7",
+      sendMessage: vi.fn(async () => ({
+        ok: true,
+        upscaled: false,
+        scale: 1 as const,
+        skippedReason: "already_hd",
+      })),
+    });
+    expect(singleSkipped).toMatchObject({
+      ok: true,
+      upscaled: false,
+      skippedReason: "already_hd",
+    });
+
+    // 3. Single page error
+    const singleErr = await runSinglePageUpscale({
+      imageDataUrl: "data:image/jpeg;base64,RVJS",
+      upscaleModel: "span-ludvae",
+      sendMessage: vi.fn(async () => ({
+        ok: false,
+        error: "ONNX session failed",
+      })),
+    });
+    expect(singleErr).toEqual({
+      ok: false,
+      error: "ONNX session failed",
+    });
+
+    // 4. Batch upscale across 4 pages: 1 upscaled (downgraded), 1 skipped HD, 1 skipped webtoon, 1 error
+    const book = loadImageFilesBook([
+      makeFileWithBytes(makeMinimalBaselineJpeg(600, 900, 0x01), "p1.jpg", "image/jpeg"),
+      makeFileWithBytes(makeMinimalBaselineJpeg(1400, 2000, 0x02), "p2.jpg", "image/jpeg"),
+      makeFileWithBytes(makeMinimalBaselineJpeg(800, 4200, 0x03), "p3.jpg", "image/jpeg"),
+      makeFileWithBytes(makeMinimalBaselineJpeg(600, 900, 0x04), "p4.jpg", "image/jpeg"),
+    ]);
+
+    const events: string[] = [];
+    const batchSend = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        upscaled: true,
+        scale: 2,
+        dataUrl: "data:image/webp;base64,UDFfMlg=",
+        downgradedFrom: "waifu2x-upconv7",
+        elapsedMs: 210,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        upscaled: false,
+        scale: 1,
+        skippedReason: "already_hd",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        upscaled: false,
+        scale: 1,
+        skippedReason: "too_tall_webtoon",
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: "Out of memory",
+      });
+
+    const summary = await runBatchPageUpscale({
+      book,
+      pageIndices: [0, 1, 2, 3],
+      upscaleModel: "waifu2x-upconv7",
+      sendMessage: batchSend,
+      onPageStart: (i) => events.push(`start:${i}`),
+      onPageDone: (i, out) =>
+        events.push(`done:${i}:${out.upscaled ? "upscaled" : out.skippedReason}`),
+      onPageError: (i, err) => events.push(`err:${i}:${err}`),
+    });
+
+    expect(summary).toEqual({
+      done: 4,
+      total: 4,
+      upscaled: 1,
+      skipped: 2,
+      failed: 1,
+      cancelled: false,
+      downgradedFrom: "waifu2x-upconv7",
+    });
+    expect(events).toEqual([
+      "start:0",
+      "done:0:upscaled",
+      "start:1",
+      "done:1:already_hd",
+      "start:2",
+      "done:2:too_tall_webtoon",
+      "start:3",
+      "err:3:Out of memory",
+    ]);
+
+    await book.dispose();
+  });
+
+  it("auto-selects artcnn-c4f32 when clicking single-page upscale while upscaleModel is off", async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    const sendMessage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        upscaled: true,
+        scale: 2,
+        dataUrl: "data:image/webp;base64,VVBfMlg=",
+        elapsedMs: 120,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        upscaled: false,
+        scale: 1,
+        skippedReason: "already_hd",
+      });
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: { sendMessage },
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    try {
+      render(h(MangaStudioApp, null), host);
+      const input = host.querySelector<HTMLInputElement>("#studio-open-images");
+      const { file } = makeFileWithBytes(
+        makeMinimalBaselineJpeg(500, 750, 0x11),
+        "p1.jpg",
+        "image/jpeg",
+      );
+      Object.defineProperty(input!, "files", {
+        configurable: true,
+        value: [file],
+      });
+      input!.dispatchEvent(new Event("change", { bubbles: true }));
+
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-workspace")).not.toBeNull();
+      });
+
+      const select = host.querySelector<HTMLSelectElement>("#studio-upscale-select");
+      expect(select?.value).toBe("off");
+
+      const upscalePageBtn = host.querySelector<HTMLButtonElement>(
+        "#studio-upscale-page",
+      );
+      expect(upscalePageBtn).not.toBeNull();
+      upscalePageBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-banner-success")).not.toBeNull();
+      });
+
+      // Model auto-switched from "off" to "artcnn-c4f32"
+      expect(select?.value).toBe("artcnn-c4f32");
+      expect(sendMessage).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          type: "byok_upscale_manga_image",
+          upscaleModel: "artcnn-c4f32",
+          ignoreResolutionCap: false,
+        }),
+      );
+
+      // Second click returns skipped (already_hd) -> info notice displayed
+      upscalePageBtn!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-banner-info")).not.toBeNull();
+      });
+    } finally {
+      render(null, host);
+      host.remove();
+      (globalThis as { chrome?: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it("formats upscale & wordless-upscaled notices and defines all upscale i18n keys across zh-CN, zh-TW, en, and ja", () => {
+    expect(
+      formatSinglePageUpscaleNotice(
+        { status: "upscaled", elapsedMs: 180 },
+        "en",
+      ),
+    ).toEqual({
+      kind: "success",
+      text: "Page upscaled 2× (180ms · 0 API calls)",
+    });
+
+    expect(
+      formatSinglePageUpscaleNotice(
+        { status: "skipped", skippedReason: "already_hd" },
+        "zh-CN",
+      ),
+    ).toEqual({
+      kind: "info",
+      text: "本页已跳过超分（分辨率已足够清晰）",
+    });
+
+    expect(
+      formatSinglePageTranslateNotice(
+        { status: "wordless", bypassCache: false, upscaled: true },
+        "en",
+      ),
+    ).toEqual({
+      kind: "success",
+      text: "No text detected; page upscaled 2× locally",
+    });
+
+    const requiredSharedKeys: I18nKey[] = [
+      "floatBall.upscaleLabel",
+      "floatBall.upscaleOff",
+      "floatBall.upscaleArtcnn",
+      "floatBall.upscaleWaifu2x",
+      "floatBall.upscaleSpan",
+      "floatBall.upscaleSwitched",
+      "manga.upscaleDowngraded",
+      "manga.upscaleModel",
+      "manga.upscaleHint",
+      "manga.upscaleOff",
+      "manga.upscaleArtcnn",
+      "manga.upscaleWaifu2x",
+      "manga.upscaleSpan",
+      "manga.upscaleWebgpuReady",
+      "manga.upscaleWasmFallback",
+      "manga.upscaleProbing",
+    ];
+    const locales: UiLocale[] = ["zh-CN", "zh-TW", "en", "ja"];
+    for (const locale of locales) {
+      for (const key of requiredSharedKeys) {
+        const val = sharedT(key, { mode: "Fast" }, locale);
+        expect(val, `${locale}:${key}`).toBeTruthy();
+        expect(val, `${locale}:${key}`).not.toBe(key);
+      }
+      expect(studioT("upscalePage", {}, locale)).toBeTruthy();
+      expect(studioT("upscaleAll", {}, locale)).toBeTruthy();
+      expect(studioT("statusUpscaled", {}, locale)).toBeTruthy();
+    }
+
+    // Verify exact locale differentiation (ja and zh-TW are truly localized, not falling back to en/zh-CN)
+    expect(sharedT("floatBall.upscaleLabel", {}, "zh-CN")).toBe("漫画 2× 超分");
+    expect(sharedT("floatBall.upscaleLabel", {}, "zh-TW")).toBe("漫畫 2× 超解析");
+    expect(sharedT("floatBall.upscaleLabel", {}, "en")).toBe("Manga 2× Upscale");
+    expect(sharedT("floatBall.upscaleLabel", {}, "ja")).toBe("漫画 2× 超解像");
+    expect(sharedT("manga.upscaleOff", {}, "zh-TW")).toBe("關閉（預設）");
+    expect(sharedT("manga.upscaleOff", {}, "ja")).toBe("オフ（既定）");
+
+    // Verify "too_small" skip reason localization across all 4 locales
+    expect(formatUpscaleSkipReason("too_small", "zh-CN")).toBe("图片尺寸过小，无需超分");
+    expect(formatUpscaleSkipReason("too_small", "zh-TW")).toBe("圖片尺寸過小，無需超解析");
+    expect(formatUpscaleSkipReason("too_small", "en")).toBe("image is too small to upscale");
+    expect(formatUpscaleSkipReason("too_small", "ja")).toBe("画像サイズが小さすぎるためスキップ");
+  });
+
+  it("exports status='upscaled' pages with their 2x upscaled image bytes in CBZ and ZIP", async () => {
+    const orig1 = makeMinimalBaselineJpeg(600, 900, 0x11);
+    const orig2 = makeMinimalBaselineJpeg(600, 900, 0x22);
+    const upscaled1 = makeMinimalBaselineJpeg(1200, 1800, 0xee);
+
+    const book = loadImageFilesBook([
+      makeFileWithBytes(orig1, "p1.jpg", "image/jpeg", "UpscaledVol/p1.jpg"),
+      makeFileWithBytes(orig2, "p2.jpg", "image/jpeg", "UpscaledVol/p2.jpg"),
+    ]);
+
+    const states = new Map<number, StudioPageState>([
+      [
+        0,
+        {
+          ...createInitialPageState(),
+          status: "upscaled",
+          translatedDataUrl: bytesToDataUrl(upscaled1, "image/jpeg"),
+          upscaledBaseDataUrl: bytesToDataUrl(upscaled1, "image/jpeg"),
+          upscaled: true,
+          translatedCount: 0,
+        },
+      ],
+    ]);
+
+    const cbzRes = await exportStudioBook(book, states, "cbz");
+    expect(cbzRes.pageCount).toBe(2);
+    expect(cbzRes.translatedPageCount).toBe(1);
+    const cbzEntries = await readZipEntries(await blobToUint8Array(cbzRes.blob));
+    expect(cbzEntries.get("001.jpg")).toEqual(upscaled1);
+    expect(cbzEntries.get("002.jpg")).toEqual(orig2);
+
+    const zipRes = await exportStudioBook(book, states, "zip");
+    const zipEntries = await readZipEntries(await blobToUint8Array(zipRes.blob));
+    expect(zipEntries.get("001.jpg")).toEqual(upscaled1);
+    expect(zipEntries.get("002.jpg")).toEqual(orig2);
+
+    await book.dispose();
+  });
+
+  it("scales 2x bubble highlight coordinates by 0.5 when viewing the 1x original image", () => {
+    const bubble = { x: 200, y: 400, w: 300, h: 600 };
+    // Viewing 2x upscaled translated image (naturalSize = 1600x2400)
+    expect(
+      computeBubbleHighlightStyle(bubble, { w: 1600, h: 2400 }, false),
+    ).toEqual({
+      left: "12.5%",
+      top: `${(400 / 2400) * 100}%`,
+      width: "18.75%",
+      height: "25%",
+    });
+    // Viewing 1x original image while page was upscaled 2x (naturalSize = 800x1200) -> exact same % box!
+    expect(
+      computeBubbleHighlightStyle(bubble, { w: 800, h: 1200 }, true),
+    ).toEqual({
+      left: "12.5%",
+      top: `${(400 / 2400) * 100}%`,
+      width: "18.75%",
+      height: "25%",
+    });
+  });
+
+  it("clears stale upscaledBaseDataUrl when force-retranslating with upscaleModel='off'", async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    const sendMessage = vi
+      .fn()
+      // 1st call: translated with 2x upscale enabled
+      .mockResolvedValueOnce({
+        ok: true,
+        dataUrl: "data:image/webp;base64,VFJBTlNfMlg=",
+        upscaled: true,
+        upscaledBaseDataUrl: "data:image/webp;base64,QkFTRV8yWA==",
+        translatedCount: 1,
+        editableBoxes: [
+          { x: 200, y: 300, w: 160, h: 240, text: "2× 译文", originalText: "orig" },
+        ],
+      })
+      // 2nd call: force re-translate after switching upscaleModel back to "off" (no upscaledBaseDataUrl)
+      .mockResolvedValueOnce({
+        ok: true,
+        dataUrl: "data:image/webp;base64,VFJBTlNfMVg=",
+        upscaled: false,
+        translatedCount: 1,
+        editableBoxes: [
+          { x: 100, y: 150, w: 80, h: 120, text: "1× 译文", originalText: "orig" },
+        ],
+      });
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: { sendMessage },
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    try {
+      render(h(MangaStudioApp, null), host);
+      const input = host.querySelector<HTMLInputElement>("#studio-open-images");
+      const { file } = makeFileWithBytes(
+        makeMinimalBaselineJpeg(400, 600, 0x11),
+        "p1.jpg",
+        "image/jpeg",
+      );
+      Object.defineProperty(input!, "files", {
+        configurable: true,
+        value: [file],
+      });
+      input!.dispatchEvent(new Event("change", { bubbles: true }));
+
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-workspace")).not.toBeNull();
+      });
+
+      const select = host.querySelector<HTMLSelectElement>("#studio-upscale-select")!;
+      select.value = "artcnn-c4f32";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const translateBtn = () =>
+        host.querySelector<HTMLButtonElement>(
+          ".studio-stage-bar .studio-stage-group:last-child > button.ui-button",
+        )!;
+
+      // 1st translate with 2x upscale
+      translateBtn().click();
+      await vi.waitFor(() => {
+        const img = host.querySelector<HTMLImageElement>(".studio-page-img");
+        expect(img?.getAttribute("src")).toBe("data:image/webp;base64,VFJBTlNfMlg=");
+      });
+
+      // Switch upscaleModel back to "off" and force re-translate
+      select.value = "off";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+
+      translateBtn().click();
+      await vi.waitFor(() => {
+        const img = host.querySelector<HTMLImageElement>(".studio-page-img");
+        expect(img?.getAttribute("src")).toBe("data:image/webp;base64,VFJBTlNfMVg=");
+      });
+      expect(sendMessage).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          type: "byok_translate_manga_image",
+          bypassCache: true,
+          upscaleModel: "off",
+        }),
+      );
+
+      // Verify stale upscaledBaseDataUrl was cleared: clicking re-render attempts to decode the 1x original JPEG (not BASE_2X)
+      const decodedSrcs: string[] = [];
+      const OrigImage = globalThis.Image;
+      class MockImage {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        naturalWidth = 400;
+        naturalHeight = 600;
+        set src(val: string) {
+          decodedSrcs.push(val);
+          queueMicrotask(() => this.onerror?.());
+        }
+      }
+      (globalThis as { Image: unknown }).Image = MockImage;
+      try {
+        const rerenderBtn = host.querySelector<HTMLButtonElement>(
+          ".studio-inspector-action-btns button.ui-button-primary",
+        );
+        expect(rerenderBtn).not.toBeNull();
+        rerenderBtn!.click();
+        await vi.waitFor(() => {
+          expect(decodedSrcs.length).toBeGreaterThan(0);
+        });
+        expect(decodedSrcs[0]).toMatch(/^data:image\/jpeg;base64,/);
+        expect(decodedSrcs[0]).not.toBe("data:image/webp;base64,QkFTRV8yWA==");
+      } finally {
+        (globalThis as { Image: unknown }).Image = OrigImage;
+      }
+    } finally {
+      render(null, host);
+      host.remove();
+      (globalThis as { chrome?: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it("skips already-translated pages in handleUpscaleAll and enforces synchronous busy-state guard", async () => {
+    const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+    let resolveInFlight: ((val: unknown) => void) | null = null;
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        return Promise.resolve({
+          ok: true,
+          dataUrl: "data:image/webp;base64,UDFfVFJBTlM=",
+          translatedCount: 2,
+          editableBoxes: [
+            { x: 10, y: 10, w: 60, h: 40, text: "已译", originalText: "orig" },
+          ],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveInFlight = resolve;
+      });
+    });
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: { sendMessage },
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    try {
+      render(h(MangaStudioApp, null), host);
+      const input = host.querySelector<HTMLInputElement>("#studio-open-images");
+      const { file: f1 } = makeFileWithBytes(
+        makeMinimalBaselineJpeg(500, 750, 0x11),
+        "p1.jpg",
+        "image/jpeg",
+      );
+      const { file: f2 } = makeFileWithBytes(
+        makeMinimalBaselineJpeg(500, 750, 0x22),
+        "p2.jpg",
+        "image/jpeg",
+      );
+      Object.defineProperty(input!, "files", {
+        configurable: true,
+        value: [f1, f2],
+      });
+      input!.dispatchEvent(new Event("change", { bubbles: true }));
+
+      await vi.waitFor(() => {
+        expect(host.querySelectorAll(".studio-thumb-card")).toHaveLength(2);
+      });
+
+      // Translate page 1 first
+      const singleTranslateBtn = () =>
+        host.querySelector<HTMLButtonElement>(
+          ".studio-stage-bar .studio-stage-group:last-child > button.ui-button",
+        )!;
+      singleTranslateBtn().click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-banner-success")).not.toBeNull();
+      });
+
+      // Click Upscale All -> must ONLY upscale page 2 and skip already-translated page 1!
+      const upscaleAllBtn = host.querySelector<HTMLButtonElement>("#studio-upscale-all")!;
+      upscaleAllBtn.click();
+      // Rapid second synchronous click while in-flight must be ignored by synchronous guard
+      upscaleAllBtn.click();
+      // Rapid synchronous single-page clicks while batch is running must also be blocked
+      const singleUpscaleBtn = host.querySelector<HTMLButtonElement>("#studio-upscale-page")!;
+      singleUpscaleBtn.click();
+      singleTranslateBtn().click();
+
+      await vi.waitFor(() => {
+        expect(resolveInFlight).not.toBeNull();
+      });
+
+      // While batch is active, single-page and inspector action buttons are disabled
+      expect(singleTranslateBtn().disabled).toBe(true);
+      expect(singleUpscaleBtn.disabled).toBe(true);
+      const rerenderBtn = host.querySelector<HTMLButtonElement>(
+        ".studio-inspector-action-btns button.ui-button-primary",
+      );
+      expect(rerenderBtn?.disabled).toBe(true);
+
+      // Only 1 upscale request was sent (for page 2, skipping page 1)
+      const upscaleCalls = sendMessage.mock.calls.filter(
+        (c) => (c[0] as Record<string, unknown>).type === "byok_upscale_manga_image",
+      );
+      expect(upscaleCalls).toHaveLength(1);
+
+      // Resolve page 2 upscale
+      resolveInFlight!({
+        ok: true,
+        upscaled: true,
+        scale: 2,
+        dataUrl: "data:image/webp;base64,UDJfMlg=",
+        elapsedMs: 95,
+      });
+
+      await vi.waitFor(() => {
+        const meta = host.querySelector(".studio-progress-meta");
+        // Progress summary reflects both translated (1) and upscaled (1) out of 2
+        expect(meta?.textContent).toMatch(/1.*1.*2/);
+      });
+
+      // Clicking Upscale All again when page 1 is translated & page 2 is upscaled shows info notice and sends 0 new requests
+      const upscaleAllAfter = host.querySelector<HTMLButtonElement>("#studio-upscale-all")!;
+      upscaleAllAfter.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(".studio-banner-info")).not.toBeNull();
+      });
+      const upscaleCallsAfter = sendMessage.mock.calls.filter(
+        (c) => (c[0] as Record<string, unknown>).type === "byok_upscale_manga_image",
+      );
+      expect(upscaleCallsAfter).toHaveLength(1);
     } finally {
       render(null, host);
       host.remove();

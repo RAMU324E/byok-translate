@@ -8,6 +8,7 @@ import {
   triggerBlobDownload,
   type JpegPageData,
 } from "../content/features/manga/exporter";
+import type { MangaUpscaleModel } from "../shared/types";
 import { buildZipBlob, type ZipEntryInput } from "../shared/zip";
 import type { StudioBook } from "./loader";
 
@@ -18,6 +19,8 @@ export type PageTranslationStatus =
   | "translating"
   | "translated"
   | "wordless"
+  | "upscaling"
+  | "upscaled"
   | "error";
 
 export interface EditableBubbleBox {
@@ -40,6 +43,9 @@ export interface EditableBubbleBox {
 export interface StudioPageState {
   status: PageTranslationStatus;
   translatedDataUrl?: string;
+  /** Pristine 2x upscaled background before bubble typesetting (used for zero-API local re-render). */
+  upscaledBaseDataUrl?: string;
+  upscaled?: boolean;
   translatedCount: number;
   editableBoxes: EditableBubbleBox[];
   initialEditableBoxes: EditableBubbleBox[];
@@ -53,12 +59,34 @@ export interface BackgroundMangaTranslateResponse {
   translatedCount?: number;
   boxCount?: number;
   editableBoxes?: unknown[];
+  upscaled?: boolean;
+  upscaledBaseDataUrl?: string;
+  upscaleModelUsed?: string;
+  upscaleBackend?: string;
+  upscaleDowngradedFrom?: string;
+  error?: string;
+}
+
+export interface BackgroundMangaUpscaleResponse {
+  ok?: boolean;
+  dataUrl?: string;
+  upscaled?: boolean;
+  scale?: 1 | 2;
+  effectiveModel?: string;
+  backend?: string;
+  downgradedFrom?: string;
+  skippedReason?: string;
+  elapsedMs?: number;
   error?: string;
 }
 
 export type RuntimeSendMessageFn = (
   message: Record<string, unknown>,
 ) => Promise<BackgroundMangaTranslateResponse | undefined>;
+
+export type UpscaleRuntimeSendMessageFn = (
+  message: Record<string, unknown>,
+) => Promise<BackgroundMangaUpscaleResponse | undefined>;
 
 export interface MangaRendererColorSpec {
   primary: string;
@@ -90,6 +118,8 @@ export interface LocalRenderOptions {
   fontFamily?: string;
   customFont?: string;
   fontScale?: number;
+  /** Preferred 2x upscaled base image when the page was translated with 2x upscale enabled. */
+  upscaledBaseDataUrl?: string;
   renderer?: MangaRendererLike;
   decodeToCanvas?: (
     dataUrl: string,
@@ -242,6 +272,7 @@ export interface TranslatePageParams {
   pageOrder: number;
   imageDataUrl: string;
   bypassCache?: boolean;
+  upscaleModel?: MangaUpscaleModel;
   signal?: AbortSignal;
   sendMessage?: RuntimeSendMessageFn;
 }
@@ -253,6 +284,11 @@ export type TranslatePageOutcome =
       dataUrl?: string;
       translatedCount: number;
       editableBoxes: EditableBubbleBox[];
+      upscaled?: boolean;
+      upscaledBaseDataUrl?: string;
+      upscaleModelUsed?: string;
+      upscaleBackend?: string;
+      upscaleDowngradedFrom?: string;
     }
   | {
       ok: false;
@@ -272,7 +308,7 @@ export async function translateStudioPage(
   }
 
   const send = params.sendMessage ?? defaultRuntimeSendMessage;
-  const payload = {
+  const payload: Record<string, unknown> = {
     type: "byok_translate_manga_image",
     imageUrl: params.pageKey,
     imageDataUrl: params.imageDataUrl,
@@ -280,6 +316,9 @@ export async function translateStudioPage(
     pageOrder: params.pageOrder,
     bypassCache: Boolean(params.bypassCache),
     includeEditableData: true,
+    ...(params.upscaleModel !== undefined
+      ? { upscaleModel: params.upscaleModel }
+      : {}),
   };
 
   let response: BackgroundMangaTranslateResponse | undefined;
@@ -313,11 +352,21 @@ export async function translateStudioPage(
       : editableBoxes.length;
 
   if (translatedCount <= 0) {
+    const upscaledWordlessDataUrl =
+      response.upscaled && response.dataUrl ? response.dataUrl : undefined;
+    const upscaledBase =
+      response.upscaledBaseDataUrl || upscaledWordlessDataUrl;
     return {
       ok: true,
       status: "wordless",
+      dataUrl: upscaledWordlessDataUrl,
       translatedCount: 0,
       editableBoxes: [],
+      upscaled: Boolean(response.upscaled),
+      upscaledBaseDataUrl: upscaledBase,
+      upscaleModelUsed: response.upscaleModelUsed,
+      upscaleBackend: response.upscaleBackend,
+      upscaleDowngradedFrom: response.upscaleDowngradedFrom,
     };
   }
 
@@ -327,6 +376,11 @@ export async function translateStudioPage(
     dataUrl: response.dataUrl,
     translatedCount,
     editableBoxes,
+    upscaled: Boolean(response.upscaled),
+    upscaledBaseDataUrl: response.upscaledBaseDataUrl,
+    upscaleModelUsed: response.upscaleModelUsed,
+    upscaleBackend: response.upscaleBackend,
+    upscaleDowngradedFrom: response.upscaleDowngradedFrom,
   };
 }
 
@@ -335,6 +389,7 @@ export interface BatchTranslationOptions {
   pageIndices: readonly number[];
   concurrency?: number;
   bypassCache?: boolean;
+  upscaleModel?: MangaUpscaleModel;
   signal?: AbortSignal;
   sendMessage?: RuntimeSendMessageFn;
   onPageStart?: (index: number) => void;
@@ -353,6 +408,7 @@ export interface BatchTranslationProgress {
   wordless: number;
   failed: number;
   cancelled: boolean;
+  downgradedFrom?: string;
 }
 
 /**
@@ -429,6 +485,7 @@ export async function runBatchPageTranslation(
         pageOrder: index,
         imageDataUrl: origDataUrl,
         bypassCache: options.bypassCache,
+        upscaleModel: options.upscaleModel,
         signal: options.signal,
         sendMessage: options.sendMessage,
       });
@@ -439,10 +496,250 @@ export async function runBatchPageTranslation(
       }
 
       if (outcome.ok) {
+        if (outcome.upscaleDowngradedFrom && !stats.downgradedFrom) {
+          stats.downgradedFrom = outcome.upscaleDowngradedFrom;
+        }
         if (outcome.status === "translated") {
           stats.translated += 1;
         } else {
           stats.wordless += 1;
+        }
+        stats.done += 1;
+        options.onPageDone?.(index, outcome);
+      } else {
+        stats.failed += 1;
+        stats.done += 1;
+        options.onPageError?.(index, outcome.error);
+      }
+      emitProgress();
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (options.signal?.aborted) {
+    stats.cancelled = true;
+  }
+  return stats;
+}
+
+export interface SinglePageUpscaleParams {
+  imageDataUrl: string;
+  upscaleModel: MangaUpscaleModel;
+  ignoreResolutionCap?: boolean;
+  signal?: AbortSignal;
+  sendMessage?: UpscaleRuntimeSendMessageFn;
+}
+
+export type SinglePageUpscaleOutcome =
+  | {
+      ok: true;
+      upscaled: true;
+      dataUrl: string;
+      scale: 2;
+      effectiveModel?: string;
+      backend?: string;
+      downgradedFrom?: string;
+      elapsedMs?: number;
+    }
+  | {
+      ok: true;
+      upscaled: false;
+      skippedReason?: string;
+      effectiveModel?: string;
+      backend?: string;
+      downgradedFrom?: string;
+      elapsedMs?: number;
+    }
+  | {
+      ok: false;
+      cancelled?: boolean;
+      error: string;
+    };
+
+/**
+ * Upscale a single manga page locally (2x) via background `byok_upscale_manga_image`
+ * with ZERO VLM API calls.
+ */
+export async function runSinglePageUpscale(
+  params: SinglePageUpscaleParams,
+): Promise<SinglePageUpscaleOutcome> {
+  if (params.signal?.aborted) {
+    return { ok: false, cancelled: true, error: "Cancelled" };
+  }
+
+  const send =
+    params.sendMessage ??
+    (defaultRuntimeSendMessage as unknown as UpscaleRuntimeSendMessageFn);
+  const payload = {
+    type: "byok_upscale_manga_image",
+    imageDataUrl: params.imageDataUrl,
+    upscaleModel: params.upscaleModel,
+    ignoreResolutionCap: Boolean(params.ignoreResolutionCap),
+  };
+
+  let response: BackgroundMangaUpscaleResponse | undefined;
+  try {
+    response = await send(payload);
+  } catch (err) {
+    if (params.signal?.aborted) {
+      return { ok: false, cancelled: true, error: "Cancelled" };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (params.signal?.aborted) {
+    return { ok: false, cancelled: true, error: "Cancelled" };
+  }
+
+  if (!response || !response.ok) {
+    return {
+      ok: false,
+      error: response?.error || "Upscale returned an empty response",
+    };
+  }
+
+  if (response.upscaled && response.dataUrl) {
+    return {
+      ok: true,
+      upscaled: true,
+      dataUrl: response.dataUrl,
+      scale: 2,
+      effectiveModel: response.effectiveModel,
+      backend: response.backend,
+      downgradedFrom: response.downgradedFrom,
+      elapsedMs: response.elapsedMs,
+    };
+  }
+
+  return {
+    ok: true,
+    upscaled: false,
+    skippedReason: response.skippedReason,
+    effectiveModel: response.effectiveModel,
+    backend: response.backend,
+    downgradedFrom: response.downgradedFrom,
+    elapsedMs: response.elapsedMs,
+  };
+}
+
+export interface BatchUpscaleOptions {
+  book: StudioBook;
+  pageIndices: readonly number[];
+  upscaleModel: MangaUpscaleModel;
+  ignoreResolutionCap?: boolean;
+  concurrency?: number;
+  signal?: AbortSignal;
+  sendMessage?: UpscaleRuntimeSendMessageFn;
+  onPageStart?: (index: number) => void;
+  onPageDone?: (
+    index: number,
+    outcome: Extract<SinglePageUpscaleOutcome, { ok: true }>,
+  ) => void;
+  onPageError?: (index: number, error: string) => void;
+  onProgress?: (stats: BatchUpscaleProgress) => void;
+}
+
+export interface BatchUpscaleProgress {
+  done: number;
+  total: number;
+  upscaled: number;
+  skipped: number;
+  failed: number;
+  cancelled: boolean;
+  downgradedFrom?: string;
+}
+
+/**
+ * Run local 2x super-resolution across a batch of studio pages with ZERO VLM API calls.
+ */
+export async function runBatchPageUpscale(
+  options: BatchUpscaleOptions,
+): Promise<BatchUpscaleProgress> {
+  const queue = Array.from(
+    new Set(
+      options.pageIndices.filter(
+        (idx) => idx >= 0 && idx < options.book.pages.length,
+      ),
+    ),
+  );
+  const total = queue.length;
+  const stats: BatchUpscaleProgress = {
+    done: 0,
+    total,
+    upscaled: 0,
+    skipped: 0,
+    failed: 0,
+    cancelled: false,
+  };
+  if (!total) return stats;
+
+  const boundedConcurrency = Math.max(
+    1,
+    Math.min(2, Math.round(options.concurrency ?? 1)),
+  );
+  const workerCount = Math.min(boundedConcurrency, total);
+  let cursor = 0;
+
+  const emitProgress = () => {
+    options.onProgress?.({ ...stats });
+  };
+
+  const worker = async (): Promise<void> => {
+    while (cursor < queue.length) {
+      if (options.signal?.aborted) {
+        stats.cancelled = true;
+        return;
+      }
+      const index = queue[cursor++]!;
+      const descriptor = options.book.pages[index];
+      if (!descriptor) continue;
+
+      options.onPageStart?.(index);
+      let origDataUrl: string;
+      try {
+        origDataUrl = await options.book.loadPageDataUrl(index);
+      } catch (err) {
+        if (options.signal?.aborted) {
+          stats.cancelled = true;
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        stats.failed += 1;
+        stats.done += 1;
+        options.onPageError?.(index, msg);
+        emitProgress();
+        continue;
+      }
+
+      if (options.signal?.aborted) {
+        stats.cancelled = true;
+        return;
+      }
+
+      const outcome = await runSinglePageUpscale({
+        imageDataUrl: origDataUrl,
+        upscaleModel: options.upscaleModel,
+        ignoreResolutionCap: Boolean(options.ignoreResolutionCap),
+        signal: options.signal,
+        sendMessage: options.sendMessage,
+      });
+
+      if (!outcome.ok && outcome.cancelled) {
+        stats.cancelled = true;
+        return;
+      }
+
+      if (outcome.ok) {
+        if (outcome.downgradedFrom && !stats.downgradedFrom) {
+          stats.downgradedFrom = outcome.downgradedFrom;
+        }
+        if (outcome.upscaled) {
+          stats.upscaled += 1;
+        } else {
+          stats.skipped += 1;
         }
         stats.done += 1;
         options.onPageDone?.(index, outcome);
@@ -627,7 +924,8 @@ export async function rerenderPageWithBubbles(
   }
 
   const decode = options.decodeToCanvas ?? defaultDecodeImageToCanvas;
-  const { canvas, ctx } = await decode(originalDataUrl);
+  const baseImageDataUrl = options.upscaledBaseDataUrl || originalDataUrl;
+  const { canvas, ctx } = await decode(baseImageDataUrl);
 
   try {
     const activeBubbles = bubbles.filter((b) => b.text.trim().length > 0);

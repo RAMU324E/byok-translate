@@ -7,6 +7,7 @@ import {
   useState,
 } from "preact/hooks";
 
+import type { MangaUpscaleModel } from "../shared/types";
 import { setUiLocaleOverride } from "../ui/shared/i18n";
 import { applyUiTheme, type UiTheme } from "../ui/shared/theme";
 import { useConfig } from "../ui/shared/use-config";
@@ -26,6 +27,7 @@ import {
   downloadStudioBook,
   rerenderPageWithBubbles,
   runBatchPageTranslation,
+  runBatchPageUpscale,
   updateBubbleInList,
   type BubbleDirection,
   type StudioExportFormat,
@@ -98,6 +100,8 @@ export interface SinglePageNoticeInput {
   status: "translated" | "wordless" | "error";
   bypassCache: boolean;
   translatedCount?: number;
+  upscaled?: boolean;
+  upscaleDowngradedFrom?: string;
   error?: string;
 }
 
@@ -117,21 +121,127 @@ export function formatSinglePageTranslateNotice(
       ),
     };
   }
+  const downgradeSuffix = input.upscaleDowngradedFrom
+    ? ` · ${studioT("upscaleDowngradedHint", {}, locale)}`
+    : "";
   if (input.status === "wordless") {
     return {
-      kind: "info",
-      text: studioT("singleTranslateWordless", {}, locale),
+      kind: input.upscaled ? "success" : "info",
+      text: `${studioT(
+        input.upscaled
+          ? "singleTranslateWordlessUpscaled"
+          : "singleTranslateWordless",
+        {},
+        locale,
+      )}${downgradeSuffix}`,
     };
   }
   return {
     kind: "success",
-    text: studioT(
+    text: `${studioT(
       input.bypassCache
         ? "singleForceRetranslateDone"
         : "singleTranslateDone",
       { count: input.translatedCount ?? 0 },
       locale,
-    ),
+    )}${downgradeSuffix}`,
+  };
+}
+
+export function formatUpscaleSkipReason(
+  reason: string | undefined,
+  locale: ReturnType<typeof currentStudioLocale> = currentStudioLocale(),
+): string {
+  const normalized = (reason || "").trim().toLowerCase();
+  if (!normalized) return studioT("upscaleSkipDefault", {}, locale);
+  if (
+    normalized.includes("hd") ||
+    normalized.includes("resolution") ||
+    normalized.includes("wide")
+  ) {
+    return studioT("upscaleSkipAlreadyHd", {}, locale);
+  }
+  if (
+    normalized.includes("tall") ||
+    normalized.includes("large") ||
+    normalized.includes("pixel") ||
+    normalized.includes("webtoon") ||
+    normalized.includes("oom") ||
+    normalized.includes("aspect")
+  ) {
+    return studioT("upscaleSkipTooLarge", {}, locale);
+  }
+  if (normalized.includes("small") || normalized.includes("tiny")) {
+    return studioT("upscaleSkipTooSmall", {}, locale);
+  }
+  if (normalized === "off" || normalized.includes("disabled")) {
+    return studioT("upscaleSkipOff", {}, locale);
+  }
+  return reason || studioT("upscaleSkipDefault", {}, locale);
+}
+
+/**
+ * Compute bubble highlight box percentage coordinates relative to the displayed image.
+ * When a page was upscaled 2x and the user peeks at the 1x original image, bubble
+ * coordinates are in 2x space while `naturalSize` is 1x, so the divisor is doubled.
+ */
+export function computeBubbleHighlightStyle(
+  bubble: { x: number; y: number; w: number; h: number },
+  naturalSize: { w: number; h: number },
+  viewingOriginalOfUpscaled: boolean,
+): { left: string; top: string; width: string; height: string } {
+  const coordW = viewingOriginalOfUpscaled ? naturalSize.w * 2 : naturalSize.w;
+  const coordH = viewingOriginalOfUpscaled ? naturalSize.h * 2 : naturalSize.h;
+  return {
+    left: `${(bubble.x / coordW) * 100}%`,
+    top: `${(bubble.y / coordH) * 100}%`,
+    width: `${(bubble.w / coordW) * 100}%`,
+    height: `${(bubble.h / coordH) * 100}%`,
+  };
+}
+
+export interface SinglePageUpscaleNoticeInput {
+  status: "upscaled" | "skipped" | "error";
+  elapsedMs?: number;
+  skippedReason?: string;
+  downgradedFrom?: string;
+  error?: string;
+}
+
+export function formatSinglePageUpscaleNotice(
+  input: SinglePageUpscaleNoticeInput,
+  locale: ReturnType<typeof currentStudioLocale> = currentStudioLocale(),
+): BannerNotice {
+  if (input.status === "error") {
+    return {
+      kind: "error",
+      text: studioT(
+        "singleUpscaleFailed",
+        { message: input.error || "" },
+        locale,
+      ),
+    };
+  }
+  const downgradeSuffix = input.downgradedFrom
+    ? ` · ${studioT("upscaleDowngradedHint", {}, locale)}`
+    : "";
+  if (input.status === "skipped") {
+    return {
+      kind: "info",
+      text: `${studioT(
+        "singleUpscaleSkipped",
+        { reason: formatUpscaleSkipReason(input.skippedReason, locale) },
+        locale,
+      )}${downgradeSuffix}`,
+    };
+  }
+  const baseText =
+    typeof input.elapsedMs === "number"
+      ? studioT("singleUpscaleDone", { ms: input.elapsedMs }, locale)
+      : studioT("singleUpscaleDoneShort", {}, locale);
+  return {
+    kind: "success",
+    text: `${baseText}${downgradeSuffix}`,
   };
 }
 
@@ -220,6 +330,10 @@ function PageThumbnailItem({
     switch (state.status) {
       case "translating":
         return studioT("statusTranslating", {}, locale);
+      case "upscaling":
+        return studioT("statusUpscaling", {}, locale);
+      case "upscaled":
+        return studioT("statusUpscaled", {}, locale);
       case "translated":
         return studioT(
           "statusTranslated",
@@ -227,7 +341,11 @@ function PageThumbnailItem({
           locale,
         );
       case "wordless":
-        return studioT("statusWordless", {}, locale);
+        return studioT(
+          state.upscaled ? "statusWordlessUpscaled" : "statusWordless",
+          {},
+          locale,
+        );
       case "error":
         return studioT("statusError", {}, locale);
       default:
@@ -293,7 +411,7 @@ function PageThumbnailItem({
 }
 
 export function MangaStudioApp(): preact.JSX.Element {
-  const { config } = useConfig();
+  const { config, updateConfig } = useConfig();
   const [book, setBook] = useState<StudioBook | null>(null);
   const bookRef = useRef<StudioBook | null>(null);
   const [pageStates, setPageStates] = useState<Map<number, StudioPageState>>(
@@ -301,6 +419,34 @@ export function MangaStudioApp(): preact.JSX.Element {
   );
   const pageStatesRef = useRef(pageStates);
   pageStatesRef.current = pageStates;
+
+  const [upscaleModel, setUpscaleModel] = useState<MangaUpscaleModel>("off");
+  const upscaleModelRef = useRef<MangaUpscaleModel>("off");
+  useEffect(() => {
+    if (config?.manga?.upscaleModel) {
+      upscaleModelRef.current = config.manga.upscaleModel;
+      setUpscaleModel(config.manga.upscaleModel);
+    }
+  }, [config?.manga?.upscaleModel]);
+
+  const handleUpscaleModelChange = useCallback(
+    (nextModel: MangaUpscaleModel) => {
+      upscaleModelRef.current = nextModel;
+      setUpscaleModel(nextModel);
+      if (config) {
+        void updateConfig((current) => ({
+          manga: { ...current.manga, upscaleModel: nextModel },
+        })).catch(console.error);
+      }
+    },
+    [config, updateConfig],
+  );
+
+  const resolveActiveUpscaleModel = useCallback((): MangaUpscaleModel => {
+    if (upscaleModelRef.current !== "off") return upscaleModelRef.current;
+    handleUpscaleModelChange("artcnn-c4f32");
+    return "artcnn-c4f32";
+  }, [handleUpscaleModelChange]);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const activeIndexRef = useRef(0);
@@ -327,13 +473,17 @@ export function MangaStudioApp(): preact.JSX.Element {
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
 
-  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchMode, setBatchMode] = useState<"idle" | "translate" | "upscale">(
+    "idle",
+  );
+  const batchRunning = batchMode !== "idle";
   const [batchProgress, setBatchProgress] = useState<{
     done: number;
     total: number;
   }>({ done: 0, total: 0 });
   const batchAbortRef = useRef<AbortController | null>(null);
   const singlePageAbortsRef = useRef<Set<AbortController>>(new Set());
+  const inFlightPagesRef = useRef<Set<number>>(new Set());
 
   const [rerendering, setRerendering] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -347,6 +497,7 @@ export function MangaStudioApp(): preact.JSX.Element {
       ctrl.abort();
     }
     singlePageAbortsRef.current.clear();
+    inFlightPagesRef.current.clear();
   }, []);
 
   if (config) {
@@ -392,7 +543,7 @@ export function MangaStudioApp(): preact.JSX.Element {
       setLoadingBook(true);
       setNotice({ kind: "info", text: studioT("loadingBook", {}, locale) });
       abortAllTranslations();
-      setBatchRunning(false);
+      setBatchMode("idle");
 
       try {
         const nextBook = await loadStudioBookFromFiles(inputs);
@@ -484,13 +635,23 @@ export function MangaStudioApp(): preact.JSX.Element {
     const total = book?.pages.length ?? 0;
     let translated = 0;
     let wordless = 0;
+    let upscaled = 0;
     let failed = 0;
     for (const st of pageStates.values()) {
       if (st.status === "translated") translated += 1;
       else if (st.status === "wordless") wordless += 1;
+      else if (st.status === "upscaled") upscaled += 1;
       else if (st.status === "error") failed += 1;
     }
-    return { total, translated, wordless, failed, done: translated + wordless };
+    return {
+      total,
+      translated,
+      wordless,
+      upscaled,
+      failed,
+      done: translated + wordless,
+      processed: translated + wordless + upscaled,
+    };
   }, [book, pageStates]);
 
   const filteredPages = useMemo(() => {
@@ -499,7 +660,11 @@ export function MangaStudioApp(): preact.JSX.Element {
     return book.pages.filter((page) => {
       const st = pageStates.get(page.index);
       if (filter === "translated") {
-        return st?.status === "translated" || st?.status === "wordless";
+        return (
+          st?.status === "translated" ||
+          st?.status === "wordless" ||
+          st?.status === "upscaled"
+        );
       }
       if (filter === "failed") {
         return st?.status === "error";
@@ -514,17 +679,33 @@ export function MangaStudioApp(): preact.JSX.Element {
       options: { bypassCache?: boolean; singlePage?: boolean } = {},
     ) => {
       const currentBook = bookRef.current;
-      if (!currentBook || !indices.length) return;
-      if (!options.singlePage && batchAbortRef.current) return;
+      const uniqueIndices = Array.from(new Set(indices));
+      if (!currentBook || !uniqueIndices.length) return;
+      if (options.singlePage) {
+        if (
+          batchAbortRef.current !== null ||
+          uniqueIndices.some((idx) => inFlightPagesRef.current.has(idx))
+        ) {
+          return;
+        }
+      } else if (
+        batchAbortRef.current !== null ||
+        inFlightPagesRef.current.size > 0
+      ) {
+        return;
+      }
 
       const targetBookId = currentBook.bookId;
       const controller = new AbortController();
+      for (const idx of uniqueIndices) {
+        inFlightPagesRef.current.add(idx);
+      }
       if (options.singlePage) {
         singlePageAbortsRef.current.add(controller);
       } else {
         batchAbortRef.current = controller;
-        setBatchRunning(true);
-        setBatchProgress({ done: 0, total: indices.length });
+        setBatchMode("translate");
+        setBatchProgress({ done: 0, total: uniqueIndices.length });
       }
 
       const configuredConcurrency = config?.manga?.concurrency ?? 3;
@@ -536,9 +717,10 @@ export function MangaStudioApp(): preact.JSX.Element {
       try {
         const result = await runBatchPageTranslation({
           book: currentBook,
-          pageIndices: indices,
+          pageIndices: uniqueIndices,
           concurrency,
           bypassCache: Boolean(options.bypassCache),
+          upscaleModel: upscaleModelRef.current,
           signal: controller.signal,
           onPageStart: (idx) => {
             if (
@@ -565,11 +747,15 @@ export function MangaStudioApp(): preact.JSX.Element {
                 status: outcome.status,
                 bypassCache: Boolean(options.bypassCache),
                 translatedCount: outcome.translatedCount,
+                upscaled: outcome.upscaled,
+                upscaleDowngradedFrom: outcome.upscaleDowngradedFrom,
               };
             }
             updatePageState(idx, () => ({
               status: outcome.status,
               translatedDataUrl: outcome.dataUrl,
+              upscaledBaseDataUrl: outcome.upscaledBaseDataUrl,
+              upscaled: Boolean(outcome.upscaled),
               translatedCount: outcome.translatedCount,
               editableBoxes: cloneEditableBoxes(outcome.editableBoxes),
               initialEditableBoxes: cloneEditableBoxes(outcome.editableBoxes),
@@ -623,6 +809,9 @@ export function MangaStudioApp(): preact.JSX.Element {
           bookRef.current?.bookId === targetBookId &&
           batchAbortRef.current === controller
         ) {
+          const downgradeSuffix = result.downgradedFrom
+            ? ` · ${studioT("upscaleDowngradedHint", {}, locale)}`
+            : "";
           if (result.cancelled) {
             setNotice({
               kind: "info",
@@ -631,7 +820,7 @@ export function MangaStudioApp(): preact.JSX.Element {
           } else if (result.failed > 0) {
             setNotice({
               kind: "error",
-              text: studioT(
+              text: `${studioT(
                 "batchCompleteWithErrors",
                 {
                   translated: result.translated,
@@ -639,41 +828,262 @@ export function MangaStudioApp(): preact.JSX.Element {
                   failed: result.failed,
                 },
                 locale,
-              ),
+              )}${downgradeSuffix}`,
             });
           } else {
             setNotice({
               kind: "success",
-              text: studioT(
+              text: `${studioT(
                 "batchCompleteNotice",
                 {
                   translated: result.translated,
                   wordless: result.wordless,
                 },
                 locale,
-              ),
+              )}${downgradeSuffix}`,
             });
           }
         }
       } finally {
         if (options.singlePage) {
-          singlePageAbortsRef.current.delete(controller);
+          if (singlePageAbortsRef.current.has(controller)) {
+            for (const idx of uniqueIndices) {
+              inFlightPagesRef.current.delete(idx);
+            }
+            singlePageAbortsRef.current.delete(controller);
+          }
         } else if (batchAbortRef.current === controller) {
+          for (const idx of uniqueIndices) {
+            inFlightPagesRef.current.delete(idx);
+          }
           batchAbortRef.current = null;
-          setBatchRunning(false);
+          setBatchMode("idle");
         }
       }
     },
     [config?.manga?.concurrency, locale, updatePageState],
   );
 
+  const runUpscaleIndices = useCallback(
+    async (indices: number[], options: { singlePage?: boolean } = {}) => {
+      const currentBook = bookRef.current;
+      const uniqueIndices = Array.from(new Set(indices));
+      if (!currentBook || !uniqueIndices.length) return;
+      if (options.singlePage) {
+        if (
+          batchAbortRef.current !== null ||
+          uniqueIndices.some((idx) => inFlightPagesRef.current.has(idx))
+        ) {
+          return;
+        }
+      } else if (
+        batchAbortRef.current !== null ||
+        inFlightPagesRef.current.size > 0
+      ) {
+        return;
+      }
+
+      const model = resolveActiveUpscaleModel();
+      const targetBookId = currentBook.bookId;
+      const controller = new AbortController();
+      const priorStates = new Map<number, StudioPageState>();
+      for (const idx of uniqueIndices) {
+        inFlightPagesRef.current.add(idx);
+        const prev = pageStatesRef.current.get(idx);
+        if (prev) priorStates.set(idx, { ...prev });
+      }
+
+      if (options.singlePage) {
+        singlePageAbortsRef.current.add(controller);
+      } else {
+        batchAbortRef.current = controller;
+        setBatchMode("upscale");
+        setBatchProgress({ done: 0, total: uniqueIndices.length });
+      }
+
+      let singlePageOutcome: SinglePageUpscaleNoticeInput | null = null;
+
+      try {
+        const result = await runBatchPageUpscale({
+          book: currentBook,
+          pageIndices: uniqueIndices,
+          upscaleModel: model,
+          ignoreResolutionCap: false,
+          concurrency: 1,
+          signal: controller.signal,
+          onPageStart: (idx) => {
+            if (
+              controller.signal.aborted ||
+              bookRef.current?.bookId !== targetBookId
+            ) {
+              return;
+            }
+            updatePageState(idx, (prev) => ({
+              ...prev,
+              status: "upscaling",
+              error: undefined,
+            }));
+          },
+          onPageDone: (idx, outcome) => {
+            if (
+              controller.signal.aborted ||
+              bookRef.current?.bookId !== targetBookId
+            ) {
+              return;
+            }
+            if (outcome.upscaled) {
+              if (options.singlePage) {
+                singlePageOutcome = {
+                  status: "upscaled",
+                  elapsedMs: outcome.elapsedMs,
+                  downgradedFrom: outcome.downgradedFrom,
+                };
+              }
+              updatePageState(idx, () => ({
+                status: "upscaled",
+                translatedDataUrl: outcome.dataUrl,
+                upscaledBaseDataUrl: outcome.dataUrl,
+                upscaled: true,
+                translatedCount: 0,
+                editableBoxes: [],
+                initialEditableBoxes: [],
+                dirty: false,
+                error: undefined,
+              }));
+            } else {
+              if (options.singlePage) {
+                singlePageOutcome = {
+                  status: "skipped",
+                  skippedReason: outcome.skippedReason,
+                  downgradedFrom: outcome.downgradedFrom,
+                };
+              }
+              const prior = priorStates.get(idx);
+              updatePageState(idx, () =>
+                prior && prior.status !== "upscaling"
+                  ? prior
+                  : createInitialPageState(),
+              );
+            }
+          },
+          onPageError: (idx, error) => {
+            if (
+              controller.signal.aborted ||
+              bookRef.current?.bookId !== targetBookId
+            ) {
+              return;
+            }
+            if (options.singlePage) {
+              singlePageOutcome = {
+                status: "error",
+                error,
+              };
+            }
+            updatePageState(idx, (prev) => ({
+              ...prev,
+              status: "error",
+              error,
+            }));
+          },
+          onProgress: (prog) => {
+            if (
+              controller.signal.aborted ||
+              bookRef.current?.bookId !== targetBookId
+            ) {
+              return;
+            }
+            if (!options.singlePage && batchAbortRef.current === controller) {
+              setBatchProgress({ done: prog.done, total: prog.total });
+            }
+          },
+        });
+
+        if (
+          options.singlePage &&
+          !controller.signal.aborted &&
+          !result.cancelled &&
+          bookRef.current?.bookId === targetBookId &&
+          singlePageOutcome
+        ) {
+          setNotice(formatSinglePageUpscaleNotice(singlePageOutcome, locale));
+        } else if (
+          !options.singlePage &&
+          bookRef.current?.bookId === targetBookId &&
+          batchAbortRef.current === controller
+        ) {
+          const downgradeSuffix = result.downgradedFrom
+            ? ` · ${studioT("upscaleDowngradedHint", {}, locale)}`
+            : "";
+          if (result.cancelled) {
+            setNotice({
+              kind: "info",
+              text: studioT("batchUpscaleCancelNotice", {}, locale),
+            });
+          } else if (result.failed > 0) {
+            setNotice({
+              kind: "error",
+              text: `${studioT(
+                "batchUpscaleCompleteWithErrors",
+                {
+                  upscaled: result.upscaled,
+                  skipped: result.skipped,
+                  failed: result.failed,
+                },
+                locale,
+              )}${downgradeSuffix}`,
+            });
+          } else {
+            setNotice({
+              kind: "success",
+              text: `${studioT(
+                "batchUpscaleCompleteNotice",
+                {
+                  upscaled: result.upscaled,
+                  skipped: result.skipped,
+                },
+                locale,
+              )}${downgradeSuffix}`,
+            });
+          }
+        }
+      } finally {
+        if (options.singlePage) {
+          if (singlePageAbortsRef.current.has(controller)) {
+            for (const idx of uniqueIndices) {
+              inFlightPagesRef.current.delete(idx);
+            }
+            singlePageAbortsRef.current.delete(controller);
+          }
+        } else if (batchAbortRef.current === controller) {
+          for (const idx of uniqueIndices) {
+            inFlightPagesRef.current.delete(idx);
+          }
+          batchAbortRef.current = null;
+          setBatchMode("idle");
+        }
+      }
+    },
+    [locale, resolveActiveUpscaleModel, updatePageState],
+  );
+
   const handleTranslateAll = useCallback(() => {
-    if (!book) return;
+    if (
+      !book ||
+      batchAbortRef.current !== null ||
+      inFlightPagesRef.current.size > 0
+    ) {
+      return;
+    }
     const pendingIndices = book.pages
       .map((p) => p.index)
       .filter((idx) => {
         const st = pageStatesRef.current.get(idx);
-        return !st || st.status === "idle" || st.status === "error";
+        return (
+          !st ||
+          st.status === "idle" ||
+          st.status === "error" ||
+          st.status === "upscaled"
+        );
       });
     if (!pendingIndices.length) {
       setNotice({
@@ -686,8 +1096,39 @@ export function MangaStudioApp(): preact.JSX.Element {
     void runTranslationIndices(pendingIndices, { bypassCache: false });
   }, [book, locale, runTranslationIndices]);
 
+  const handleUpscaleAll = useCallback(() => {
+    if (
+      !book ||
+      batchAbortRef.current !== null ||
+      inFlightPagesRef.current.size > 0
+    ) {
+      return;
+    }
+    const pendingIndices = book.pages
+      .map((p) => p.index)
+      .filter((idx) => {
+        const st = pageStatesRef.current.get(idx);
+        return !st || (st.status !== "translated" && st.status !== "upscaled");
+      });
+    if (!pendingIndices.length) {
+      setNotice({
+        kind: "info",
+        text: studioT("noPagesToUpscale", {}, locale),
+      });
+      return;
+    }
+    setNotice(null);
+    void runUpscaleIndices(pendingIndices, { singlePage: false });
+  }, [book, locale, runUpscaleIndices]);
+
   const handleRetryFailed = useCallback(() => {
-    if (!book) return;
+    if (
+      !book ||
+      batchAbortRef.current !== null ||
+      inFlightPagesRef.current.size > 0
+    ) {
+      return;
+    }
     const failedIndices = book.pages
       .map((p) => p.index)
       .filter((idx) => pageStatesRef.current.get(idx)?.status === "error");
@@ -698,28 +1139,48 @@ export function MangaStudioApp(): preact.JSX.Element {
 
   const handleCancelBatch = useCallback(() => {
     const activeBatch = batchAbortRef.current;
+    const prevMode = batchMode;
     batchAbortRef.current = null;
+    inFlightPagesRef.current.clear();
     activeBatch?.abort();
-    setBatchRunning(false);
-    // Reset any still-translating entries back to idle or previous translated state
+    setBatchMode("idle");
+    // Reset any still-in-flight entries back to idle or previous processed state
     setPageStates((current) => {
       const next = new Map(current);
       for (const [idx, st] of next.entries()) {
-        if (st.status === "translating") {
+        if (st.status === "translating" || st.status === "upscaling") {
           next.set(idx, {
             ...st,
-            status: st.translatedDataUrl ? "translated" : "idle",
+            status:
+              st.translatedCount > 0 && st.translatedDataUrl
+                ? "translated"
+                : st.upscaled && st.translatedDataUrl
+                  ? "upscaled"
+                  : "idle",
           });
         }
       }
       return next;
     });
-    setNotice({ kind: "info", text: studioT("cancelNotice", {}, locale) });
-  }, [locale]);
+    setNotice({
+      kind: "info",
+      text: studioT(
+        prevMode === "upscale" ? "batchUpscaleCancelNotice" : "cancelNotice",
+        {},
+        locale,
+      ),
+    });
+  }, [batchMode, locale]);
 
   const handleSinglePageTranslate = useCallback(
     (bypassCache: boolean) => {
-      if (!book) return;
+      if (
+        !book ||
+        batchAbortRef.current !== null ||
+        inFlightPagesRef.current.has(activeIndex)
+      ) {
+        return;
+      }
       setNotice(null);
       setViewMode("translated");
       void runTranslationIndices([activeIndex], {
@@ -729,6 +1190,19 @@ export function MangaStudioApp(): preact.JSX.Element {
     },
     [activeIndex, book, runTranslationIndices],
   );
+
+  const handleSinglePageUpscale = useCallback(() => {
+    if (
+      !book ||
+      batchAbortRef.current !== null ||
+      inFlightPagesRef.current.has(activeIndex)
+    ) {
+      return;
+    }
+    setNotice(null);
+    setViewMode("translated");
+    void runUpscaleIndices([activeIndex], { singlePage: true });
+  }, [activeIndex, book, runUpscaleIndices]);
 
   const handleBubblePatch = useCallback(
     (
@@ -755,7 +1229,14 @@ export function MangaStudioApp(): preact.JSX.Element {
   const handleLocalRerender = useCallback(async () => {
     const targetBook = bookRef.current;
     const targetIndex = activeIndex;
-    if (!targetBook || rerendering) return;
+    if (
+      !targetBook ||
+      rerendering ||
+      batchAbortRef.current !== null ||
+      inFlightPagesRef.current.has(targetIndex)
+    ) {
+      return;
+    }
     const state = pageStatesRef.current.get(targetIndex);
     if (!state || !state.editableBoxes.length) return;
     const targetBookId = targetBook.bookId;
@@ -763,18 +1244,22 @@ export function MangaStudioApp(): preact.JSX.Element {
 
     setRerendering(true);
     try {
-      // Always fetch the exact original image for targetIndex to prevent cross-page mashups
-      const origDataUrl = await targetBook.loadPageDataUrl(targetIndex);
+      // Prefer the pristine 2x upscaled base image when present so 2x bubble coordinates stay aligned;
+      // otherwise fetch the exact original image for targetIndex to prevent cross-page mashups.
+      const baseDataUrl =
+        state.upscaledBaseDataUrl ||
+        (await targetBook.loadPageDataUrl(targetIndex));
       if (bookRef.current?.bookId !== targetBookId) return;
 
       const result = await rerenderPageWithBubbles(
-        origDataUrl,
+        baseDataUrl,
         boxesSnapshot,
         {
           dir: config?.manga?.direction ?? "vertical",
           fontFamily: config?.manga?.fontFamily ?? "default",
           customFont: config?.manga?.customFont ?? "",
           fontScale: config?.manga?.fontScale ?? 1.0,
+          upscaledBaseDataUrl: state.upscaledBaseDataUrl,
         },
       );
       if (bookRef.current?.bookId !== targetBookId) return;
@@ -946,13 +1431,20 @@ export function MangaStudioApp(): preact.JSX.Element {
       return Math.min(100, (batchProgress.done / batchProgress.total) * 100);
     }
     if (summaryStats.total > 0) {
-      return Math.min(100, (summaryStats.done / summaryStats.total) * 100);
+      return Math.min(100, (summaryStats.processed / summaryStats.total) * 100);
     }
     return 0;
   }, [batchProgress, batchRunning, summaryStats]);
 
   const progressLabel = useMemo(() => {
-    if (batchRunning) {
+    if (batchMode === "upscale") {
+      return studioT(
+        "progressUpscaling",
+        { done: batchProgress.done, total: batchProgress.total },
+        locale,
+      );
+    }
+    if (batchMode === "translate") {
       return studioT(
         "progressRunning",
         { done: batchProgress.done, total: batchProgress.total },
@@ -963,9 +1455,27 @@ export function MangaStudioApp(): preact.JSX.Element {
       return studioT(
         "progressWithErrors",
         {
-          translated: summaryStats.done,
+          translated: summaryStats.processed,
           total: summaryStats.total,
           failed: summaryStats.failed,
+        },
+        locale,
+      );
+    }
+    if (summaryStats.done === 0 && summaryStats.upscaled > 0) {
+      return studioT(
+        "progressUpscaledSummary",
+        { upscaled: summaryStats.upscaled, total: summaryStats.total },
+        locale,
+      );
+    }
+    if (summaryStats.done > 0 && summaryStats.upscaled > 0) {
+      return studioT(
+        "progressSummaryWithUpscaled",
+        {
+          translated: summaryStats.done,
+          upscaled: summaryStats.upscaled,
+          total: summaryStats.total,
         },
         locale,
       );
@@ -975,7 +1485,12 @@ export function MangaStudioApp(): preact.JSX.Element {
       { translated: summaryStats.done, total: summaryStats.total },
       locale,
     );
-  }, [batchProgress, batchRunning, locale, summaryStats]);
+  }, [batchMode, batchProgress, locale, summaryStats]);
+
+  const activePageBusy =
+    batchRunning ||
+    activeState.status === "translating" ||
+    activeState.status === "upscaling";
 
   const highlightedBubble = useMemo(
     () =>
@@ -1150,23 +1665,62 @@ export function MangaStudioApp(): preact.JSX.Element {
         </div>
 
         <div class="studio-toolbar-right">
+          <select
+            id="studio-upscale-select"
+            class="studio-upscale-select"
+            aria-label={studioT("upscaleModelAria", {}, locale)}
+            title={studioT("upscaleLabel", {}, locale)}
+            value={upscaleModel}
+            disabled={batchRunning}
+            onChange={(e) =>
+              handleUpscaleModelChange(
+                e.currentTarget.value as MangaUpscaleModel,
+              )
+            }
+          >
+            <option value="off">{studioT("upscaleOff", {}, locale)}</option>
+            <option value="artcnn-c4f32">
+              {studioT("upscaleArtcnn", {}, locale)}
+            </option>
+            <option value="waifu2x-upconv7">
+              {studioT("upscaleWaifu2x", {}, locale)}
+            </option>
+            <option value="span-ludvae">
+              {studioT("upscaleSpan", {}, locale)}
+            </option>
+          </select>
+
           {batchRunning ? (
             <button
               type="button"
               class="ui-button ui-button-danger"
               onClick={handleCancelBatch}
             >
-              {studioT("cancelTranslate", {}, locale)}
+              {batchMode === "upscale"
+                ? studioT("cancelUpscale", {}, locale)
+                : studioT("cancelTranslate", {}, locale)}
             </button>
           ) : (
-            <button
-              type="button"
-              class="ui-button ui-button-primary"
-              disabled={!book || loadingBook}
-              onClick={handleTranslateAll}
-            >
-              {studioT("translateAll", {}, locale)}
-            </button>
+            <>
+              <button
+                type="button"
+                class="ui-button ui-button-primary"
+                disabled={!book || loadingBook}
+                onClick={handleTranslateAll}
+              >
+                {studioT("translateAll", {}, locale)}
+              </button>
+              <button
+                id="studio-upscale-all"
+                type="button"
+                class="ui-button ui-button-secondary"
+                disabled={!book || loadingBook}
+                title={studioT("upscaleAll", {}, locale)}
+                onClick={handleUpscaleAll}
+              >
+                {studioT("upscaleAllShort", {}, locale)}
+              </button>
+            </>
           )}
 
           {!batchRunning && summaryStats.failed > 0 && (
@@ -1438,7 +1992,9 @@ export function MangaStudioApp(): preact.JSX.Element {
                     disabled={!activeState.translatedDataUrl}
                     onClick={() => setViewMode("translated")}
                   >
-                    {studioT("viewTranslated", {}, locale)}
+                    {activeState.status === "upscaled"
+                      ? studioT("viewUpscaled", {}, locale)
+                      : studioT("viewTranslated", {}, locale)}
                   </button>
                   <button
                     type="button"
@@ -1499,18 +2055,32 @@ export function MangaStudioApp(): preact.JSX.Element {
                 <button
                   type="button"
                   class="ui-button ui-button-secondary"
-                  disabled={activeState.status === "translating"}
+                  disabled={activePageBusy}
                   onClick={() =>
                     handleSinglePageTranslate(
-                      activeState.status !== "idle",
+                      activeState.status !== "idle" &&
+                        activeState.status !== "upscaled",
                     )
                   }
                 >
                   {activeState.status === "translating"
                     ? studioT("retranslating", {}, locale)
-                    : activeState.status === "idle"
+                    : activeState.status === "idle" ||
+                        activeState.status === "upscaled"
                       ? studioT("translatePage", {}, locale)
                       : studioT("forceRetranslate", {}, locale)}
+                </button>
+
+                <button
+                  id="studio-upscale-page"
+                  type="button"
+                  class="ui-button ui-button-secondary studio-upscale-page-btn"
+                  disabled={activePageBusy}
+                  onClick={handleSinglePageUpscale}
+                >
+                  {activeState.status === "upscaling"
+                    ? studioT("upscalingPage", {}, locale)
+                    : studioT("upscalePage", {}, locale)}
                 </button>
               </div>
             </div>
@@ -1525,6 +2095,7 @@ export function MangaStudioApp(): preact.JSX.Element {
                   <button
                     type="button"
                     class="ui-button ui-button-danger"
+                    disabled={activePageBusy}
                     onClick={() => handleSinglePageTranslate(true)}
                   >
                     {studioT("forceRetranslate", {}, locale)}
@@ -1575,12 +2146,13 @@ export function MangaStudioApp(): preact.JSX.Element {
                         <div class="studio-bubble-overlay-layer">
                           <div
                             class="studio-bubble-highlight"
-                            style={{
-                              left: `${(highlightedBubble.x / naturalSize.w) * 100}%`,
-                              top: `${(highlightedBubble.y / naturalSize.h) * 100}%`,
-                              width: `${(highlightedBubble.w / naturalSize.w) * 100}%`,
-                              height: `${(highlightedBubble.h / naturalSize.h) * 100}%`,
-                            }}
+                            style={computeBubbleHighlightStyle(
+                              highlightedBubble,
+                              naturalSize,
+                              Boolean(
+                                activeState.upscaled && effectiveShowOriginal,
+                              ),
+                            )}
                           >
                             <span class="studio-bubble-highlight-tag">
                               #
@@ -1635,7 +2207,7 @@ export function MangaStudioApp(): preact.JSX.Element {
                     <button
                       type="button"
                       class="ui-button ui-button-primary"
-                      disabled={rerendering}
+                      disabled={rerendering || activePageBusy}
                       onClick={() => void handleLocalRerender()}
                     >
                       {rerendering
@@ -1645,7 +2217,7 @@ export function MangaStudioApp(): preact.JSX.Element {
                     <button
                       type="button"
                       class="ui-button ui-button-secondary"
-                      disabled={rerendering}
+                      disabled={rerendering || activePageBusy}
                       onClick={handleResetBubbles}
                     >
                       {studioT("resetEdits", {}, locale)}
@@ -1751,12 +2323,25 @@ export function MangaStudioApp(): preact.JSX.Element {
                   <div class="studio-inspector-empty">
                     {activeState.status === "wordless" ? (
                       <p>{studioT("bubbleWordlessPrompt", {}, locale)}</p>
+                    ) : activeState.status === "upscaled" ? (
+                      <>
+                        <p>{studioT("bubbleUpscaledPrompt", {}, locale)}</p>
+                        <button
+                          type="button"
+                          class="ui-button ui-button-primary"
+                          disabled={activePageBusy}
+                          onClick={() => handleSinglePageTranslate(false)}
+                        >
+                          {studioT("translatePage", {}, locale)}
+                        </button>
+                      </>
                     ) : activeState.status === "translated" ? (
                       <>
                         <p>{studioT("bubbleNoDataPrompt", {}, locale)}</p>
                         <button
                           type="button"
                           class="ui-button ui-button-secondary"
+                          disabled={activePageBusy}
                           onClick={() => handleSinglePageTranslate(true)}
                         >
                           {studioT("forceRetranslate", {}, locale)}
@@ -1768,7 +2353,7 @@ export function MangaStudioApp(): preact.JSX.Element {
                         <button
                           type="button"
                           class="ui-button ui-button-primary"
-                          disabled={activeState.status === "translating"}
+                          disabled={activePageBusy}
                           onClick={() => handleSinglePageTranslate(false)}
                         >
                           {studioT("translatePage", {}, locale)}

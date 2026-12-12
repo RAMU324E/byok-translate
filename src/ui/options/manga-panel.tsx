@@ -6,7 +6,7 @@ import {
   subscribeNativeMessagingPermission,
 } from "../../shared/byok-debug";
 import type { KConfig } from "../../shared/k-types";
-import type { MangaConfig } from "../../shared/types";
+import type { MangaConfig, MangaUpscaleModel } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { serviceName, t } from "../shared/i18n";
 import type { KConfigUpdater } from "../shared/k-config";
@@ -48,6 +48,9 @@ export function MangaPanel({
     kind: "info" | "success" | "error";
   } | null>(null);
   const [copyStatus, setCopyStatus] = useState<string>("");
+  const [upscaleRuntime, setUpscaleRuntime] = useState<
+    "probing" | "webgpu" | "wasm" | null
+  >("probing");
 
   const updateManga = (patch: Partial<MangaConfig>): void => {
     void onPatch((current) => ({
@@ -97,13 +100,40 @@ export function MangaPanel({
   };
 
   useEffect(() => {
+    let alive = true;
     void loadDebugLogs();
-    return subscribeNativeMessagingPermission((granted) => {
+    void (async () => {
+      try {
+        const res = (await browser.runtime.sendMessage({
+          type: "byok_probe_upscale_runtime",
+        })) as { ok?: boolean; webgpuAvailable?: boolean } | undefined;
+        if (!alive) return;
+        if (res?.ok) {
+          setUpscaleRuntime(res.webgpuAvailable ? "webgpu" : "wasm");
+        } else {
+          setUpscaleRuntime(null);
+        }
+      } catch {
+        if (alive) setUpscaleRuntime(null);
+      }
+    })();
+    const unsubscribe = subscribeNativeMessagingPermission((granted) => {
       if (!granted) {
         setFileSinkEnabled(false);
       }
     });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
   }, []);
+
+  const upscaleModelOptions = [
+    { value: "off", label: t("manga.upscaleOff") },
+    { value: "artcnn-c4f32", label: t("manga.upscaleArtcnn") },
+    { value: "waifu2x-upconv7", label: t("manga.upscaleWaifu2x") },
+    { value: "span-ludvae", label: t("manga.upscaleSpan") },
+  ];
 
   const fontPresetOptions = [
     { value: "default", label: t("manga.fontDefault") },
@@ -399,6 +429,46 @@ export function MangaPanel({
               />
             </div>
           </div>
+        </div>
+        <div
+          class="form-stack"
+          style={{
+            marginTop: "10px",
+            paddingTop: "12px",
+            borderTop: "1px solid var(--ui-border)",
+          }}
+        >
+          <Field
+            label={t("manga.upscaleModel")}
+            htmlFor="manga-upscale-model"
+            hint={t("manga.upscaleHint")}
+          >
+            <Select
+              id="manga-upscale-model"
+              value={manga.upscaleModel ?? "off"}
+              options={upscaleModelOptions}
+              onChange={(upscaleModel) =>
+                updateManga({
+                  upscaleModel: upscaleModel as MangaUpscaleModel,
+                })
+              }
+            />
+          </Field>
+          {upscaleRuntime === "probing" && (
+            <p role="status" class="ui-status">
+              {t("manga.upscaleProbing")}
+            </p>
+          )}
+          {upscaleRuntime === "webgpu" && (
+            <p role="status" class="ui-status ui-status-success">
+              {t("manga.upscaleWebgpuReady")}
+            </p>
+          )}
+          {upscaleRuntime === "wasm" && (
+            <p role="status" class="ui-status">
+              {t("manga.upscaleWasmFallback")}
+            </p>
+          )}
         </div>
       </Card>
 

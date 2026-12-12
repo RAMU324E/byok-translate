@@ -12,6 +12,13 @@ import {
   isPageAlreadyTargetLanguage,
   type SameLangTextBox,
 } from "../manga/same-lang";
+import {
+  probeUpscaleRuntime,
+  scaleMangaBoxes,
+  upscaleCanvas2x,
+  type UpscaleResult,
+} from "../manga/upscaler";
+import type { MangaUpscaleModel } from "../shared/types";
 
 interface VisionCfg {
   providerKind: "openai-compatible" | "openai-responses" | "claude" | "gemini";
@@ -28,6 +35,7 @@ interface RenderOptions {
   fontFamily: string;
   customFont: string;
   fontScale: number;
+  upscaleModel?: MangaUpscaleModel;
 }
 
 interface TranslateMangaRequest {
@@ -48,6 +56,17 @@ interface TranslateMangaRequest {
 interface PurgeMangaCacheRequest {
   type: "byok_offscreen_purge_manga_cache";
   maxAgeMs?: number;
+}
+
+interface ProbeUpscaleRequest {
+  type: "byok_offscreen_probe_upscale";
+}
+
+interface UpscaleMangaRequest {
+  type: "byok_offscreen_upscale_manga";
+  imageDataUrl: string;
+  upscaleModel: MangaUpscaleModel;
+  ignoreResolutionCap?: boolean;
 }
 
 interface MangaVisionGlobal {
@@ -294,10 +313,25 @@ async function decodeImageToCanvas(
   return { canvas, ctx };
 }
 
+function encodeCanvasToDataUrl(canvas: HTMLCanvasElement): string {
+  // Use WebP (0.92) for smaller transfer payload with lossless-like text crispness; fallback to JPEG
+  let dataUrl = "";
+  try {
+    dataUrl = canvas.toDataURL("image/webp", 0.92);
+  } catch {
+    dataUrl = "";
+  }
+  if (!dataUrl || !dataUrl.startsWith("data:image/webp")) {
+    dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  }
+  return dataUrl;
+}
+
 async function handleTranslateManga(req: TranslateMangaRequest) {
   const t0 = performance.now();
   const releaseJob = await acquireOffscreenJobSlot();
   let canvas: HTMLCanvasElement | null = null;
+  let upscaledCanvas: HTMLCanvasElement | null = null;
   try {
     const decoded = await decodeImageToCanvas(req.imageDataUrl);
     canvas = decoded.canvas;
@@ -314,11 +348,38 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
     }
 
     const bypassCache = Boolean(req.bypassCache || req.meta?.bypassCache);
-    const ocrRes = await vision.runMangaOcrPipeline(ctx, boxes, calcIoU, {
+    const requestedUpscale: MangaUpscaleModel = req.renderOpts.upscaleModel || "off";
+    const ocrPromise = vision.runMangaOcrPipeline(ctx, boxes, calcIoU, {
       ...(req.meta ?? {}),
       ...(bypassCache ? { bypassCache: true } : {}),
       visionCfg: req.visionCfg,
     });
+    const upscalePromise: Promise<UpscaleResult | null> =
+      requestedUpscale !== "off"
+        ? upscaleCanvas2x(canvas, requestedUpscale).catch((err: unknown) => ({
+            canvas: canvas!,
+            upscaled: false,
+            scale: 1 as const,
+            effectiveModel: "off" as const,
+            backend: "none" as const,
+            elapsedMs: 0,
+            error: err instanceof Error ? err.message : String(err),
+          }))
+        : Promise.resolve(null);
+
+    const [ocrSettled, upscaleSettled] = await Promise.allSettled([
+      ocrPromise,
+      upscalePromise,
+    ]);
+    const upscaleRes =
+      upscaleSettled.status === "fulfilled" ? upscaleSettled.value : null;
+    if (upscaleRes?.upscaled && upscaleRes.canvas !== canvas) {
+      upscaledCanvas = upscaleRes.canvas;
+    }
+    if (ocrSettled.status === "rejected") {
+      throw ocrSettled.reason;
+    }
+    const ocrRes = ocrSettled.value;
 
     const boxesWithText = ocrRes.boxesWithText || [];
     if (ocrRes.error && boxesWithText.length === 0) {
@@ -353,11 +414,29 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       };
     }
 
+    const isUpscaled = Boolean(upscaleRes?.upscaled && upscaledCanvas);
+    const targetCanvas = isUpscaled ? upscaledCanvas! : canvas;
+    const targetCtx = isUpscaled
+      ? targetCanvas.getContext("2d", { willReadFrequently: true })
+      : ctx;
+    if (!targetCtx) {
+      throw new Error("Target canvas 2D context unavailable");
+    }
+    const scaleFactor = isUpscaled ? 2 : 1;
+
+    const workingBoxes =
+      scaleFactor === 2 ? scaleMangaBoxes(boxesWithText, 2) : boxesWithText;
+
+    let upscaledBaseDataUrl: string | undefined;
+    if (req.includeEditableData && scaleFactor === 2) {
+      upscaledBaseDataUrl = encodeCanvasToDataUrl(targetCanvas);
+    }
+
     // Snapshot editable box metadata & pristine colors BEFORE renderPageBoxes mutates canvas pixels
     let editableBoxes: Array<Record<string, unknown>> | undefined;
     if (req.includeEditableData) {
       const defaultScale = req.renderOpts.fontScale || 1.0;
-      editableBoxes = boxesWithText.map((rawBox) => {
+      editableBoxes = workingBoxes.map((rawBox) => {
         const b = rawBox as {
           bounding?: [number, number, number, number];
           translatedText?: string;
@@ -367,7 +446,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
           label?: number;
         };
         const bounding = Array.isArray(b.bounding) ? b.bounding : [0, 0, 0, 0];
-        const colors = analyzeBoxColors(ctx, {
+        const colors = analyzeBoxColors(targetCtx, {
           bounding: bounding as [number, number, number, number],
         });
         return {
@@ -394,8 +473,8 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
     }
 
     const boxesToRender = req.includeEditableData
-      ? boxesWithText
-      : boxesWithText.filter((rawBox) => {
+      ? workingBoxes
+      : workingBoxes.filter((rawBox) => {
           const b = rawBox as {
             originalText?: unknown;
             translatedText?: unknown;
@@ -407,9 +486,9 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
 
     if (boxesToRender.length > 0) {
       renderer.renderPageBoxes(
-        ctx,
+        targetCtx,
         boxesToRender,
-        (b) => analyzeBoxColors(ctx, b),
+        (b) => analyzeBoxColors(targetCtx, b),
         {
           dir: req.renderOpts.dir || "vertical",
           fontFamily: req.renderOpts.fontFamily || "default",
@@ -421,16 +500,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       );
     }
 
-    // Use WebP (0.92) for smaller transfer payload with lossless-like text crispness; fallback to JPEG
-    let renderedDataUrl = "";
-    try {
-      renderedDataUrl = canvas.toDataURL("image/webp", 0.92);
-    } catch {
-      renderedDataUrl = "";
-    }
-    if (!renderedDataUrl || !renderedDataUrl.startsWith("data:image/webp")) {
-      renderedDataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    }
+    const renderedDataUrl = encodeCanvasToDataUrl(targetCanvas);
 
     return {
       ok: true,
@@ -438,11 +508,61 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       boxCount: boxes.length,
       translatedCount: boxesToRender.length,
       elapsedMs: Math.round(performance.now() - t0),
+      upscaled: scaleFactor === 2,
+      ...(upscaleRes ? { upscaleModelUsed: upscaleRes.effectiveModel } : {}),
+      ...(upscaleRes ? { upscaleBackend: upscaleRes.backend } : {}),
+      ...(upscaleRes?.downgradedFrom
+        ? { upscaleDowngradedFrom: upscaleRes.downgradedFrom }
+        : {}),
+      ...(upscaledBaseDataUrl ? { upscaledBaseDataUrl } : {}),
       ...(editableBoxes ? { editableBoxes } : {}),
       ...(ocrRes.usage ? { usage: ocrRes.usage } : {}),
       ...(ocrRes.fromCache ? { fromCache: true } : {}),
     };
   } finally {
+    if (upscaledCanvas && upscaledCanvas !== canvas) {
+      upscaledCanvas.width = 0;
+      upscaledCanvas.height = 0;
+    }
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    releaseJob();
+  }
+}
+
+async function handleUpscaleMangaOnly(req: UpscaleMangaRequest) {
+  const t0 = performance.now();
+  const releaseJob = await acquireOffscreenJobSlot();
+  let canvas: HTMLCanvasElement | null = null;
+  let upscaledCanvas: HTMLCanvasElement | null = null;
+  try {
+    const decoded = await decodeImageToCanvas(req.imageDataUrl);
+    canvas = decoded.canvas;
+    const res = await upscaleCanvas2x(canvas, req.upscaleModel || "off", {
+      ignoreResolutionCap: req.ignoreResolutionCap,
+    });
+    if (res.canvas !== canvas) {
+      upscaledCanvas = res.canvas;
+    }
+    const dataUrl = res.upscaled ? encodeCanvasToDataUrl(res.canvas) : "";
+    return {
+      ok: true,
+      dataUrl,
+      upscaled: res.upscaled,
+      scale: res.scale,
+      effectiveModel: res.effectiveModel,
+      backend: res.backend,
+      ...(res.downgradedFrom ? { downgradedFrom: res.downgradedFrom } : {}),
+      ...(res.skippedReason ? { skippedReason: res.skippedReason } : {}),
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  } finally {
+    if (upscaledCanvas && upscaledCanvas !== canvas) {
+      upscaledCanvas.width = 0;
+      upscaledCanvas.height = 0;
+    }
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
@@ -454,10 +574,39 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
   chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
     if (!msg || typeof msg !== "object") return false;
-    const typed = msg as TranslateMangaRequest | PurgeMangaCacheRequest;
+    const typed = msg as
+      | TranslateMangaRequest
+      | PurgeMangaCacheRequest
+      | ProbeUpscaleRequest
+      | UpscaleMangaRequest;
 
     if (typed.type === "byok_offscreen_translate_manga") {
       void handleTranslateManga(typed)
+        .then((res) => sendResponse(res))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
+    if (typed.type === "byok_offscreen_probe_upscale") {
+      void probeUpscaleRuntime()
+        .then((res) => sendResponse({ ok: true, ...res }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            webgpuAvailable: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      return true;
+    }
+
+    if (typed.type === "byok_offscreen_upscale_manga") {
+      void handleUpscaleMangaOnly(typed)
         .then((res) => sendResponse(res))
         .catch((err: unknown) =>
           sendResponse({

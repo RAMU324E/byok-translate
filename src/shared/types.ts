@@ -154,6 +154,13 @@ export type ReasoningEffort =
   | "high"
   | "max";
 
+/** Local 2x manga super-resolution model tier. */
+export type MangaUpscaleModel =
+  | "off"
+  | "artcnn-c4f32"
+  | "waifu2x-upconv7"
+  | "span-ludvae";
+
 /** Persisted settings for the BYOK manga / image visual translation engine. */
 export interface MangaConfig {
   enabled: boolean;
@@ -167,6 +174,7 @@ export interface MangaConfig {
   glossary: string;
   customSites: string;
   debugFileLog: boolean;
+  upscaleModel: MangaUpscaleModel;
 }
 
 /** Contract implemented by every translation service adapter. */

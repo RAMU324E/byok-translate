@@ -3423,4 +3423,306 @@ describe("manga pipeline P0/P1 fixes", () => {
       window.history.replaceState({}, "", origHref);
     }
   });
+
+  it("applies upscaled wordless chapter pages preserving origSrc and Alt-peek without incrementing foreignTranslatedCount", async () => {
+    const resolvers = new Map<string, () => void>();
+    const sendMessage = vi.fn(
+      (msg: { imageUrl?: string }) =>
+        new Promise<{
+          ok: boolean;
+          dataUrl: string;
+          translatedCount: number;
+          upscaled?: boolean;
+          sameLanguage?: boolean;
+        }>((resolve) => {
+          const url = msg.imageUrl ?? "";
+          if (url.includes("wordless-up.jpg")) {
+            resolve({
+              ok: true,
+              dataUrl: "data:image/webp;base64,UPSCALED_WORDLESS_PAGE",
+              translatedCount: 0,
+              upscaled: true,
+            });
+            return;
+          }
+          resolvers.set(url, () =>
+            resolve({
+              ok: true,
+              dataUrl: "",
+              translatedCount: 0,
+              sameLanguage: true,
+            }),
+          );
+        }),
+    );
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img0 = makeImg("https://upscale-wordless.test/wordless-up.jpg", 0);
+    const img1 = makeImg("https://upscale-wordless.test/same-1.jpg", 1220);
+    const img2 = makeImg("https://upscale-wordless.test/same-2.jpg", 2440);
+    wrap.append(img0, img1, img2);
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "artcnn-c4f32";
+    const dispose = initManga(ctx);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+
+      await vi.waitFor(() => {
+        expect(img0.src).toBe("data:image/webp;base64,UPSCALED_WORDLESS_PAGE");
+        expect(img0.dataset.byokTranslated).toBe("1");
+      });
+
+      // Alt-peek should temporarily restore original URL and revert to upscaled URL on keyup
+      document.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: 250, clientY: 250 }),
+      );
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt" }));
+      expect(img0.src).toBe("https://upscale-wordless.test/wordless-up.jpg");
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+      expect(img0.src).toBe("data:image/webp;base64,UPSCALED_WORDLESS_PAGE");
+
+      // Resolving 2 sameLanguage pages must still trip the 0-foreign-page breaker and restore img0!
+      await vi.waitFor(() => {
+        expect(resolvers.size).toBe(2);
+      });
+      for (const resolve of resolvers.values()) resolve();
+
+      await vi.waitFor(() => {
+        const toast = document.querySelector<HTMLElement>(
+          '[data-byok="manga-toast"]',
+        );
+        expect(toast?.textContent).toBe("检测到本章已是目标语言，已自动停止翻译");
+      });
+      expect(img0.src).toBe("https://upscale-wordless.test/wordless-up.jpg");
+      expect(img0.dataset.byokTranslated).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("never applies sameLanguage pages even when upscaled is true and still trips the circuit breaker", async () => {
+    const sendMessage = vi.fn(async () => ({
+      ok: true,
+      dataUrl: "data:image/webp;base64,SHOULD_NOT_BE_APPLIED",
+      translatedCount: 0,
+      sameLanguage: true,
+      upscaled: true,
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const imgs: HTMLImageElement[] = [];
+    for (let i = 0; i < 2; i++) {
+      const img = document.createElement("img");
+      img.src = `https://same-lang-upscale.test/p${i}.jpg`;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top: i * 1220, width: 800, height: 1200 });
+      wrap.append(img);
+      imgs.push(img);
+    }
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "artcnn-c4f32";
+    const dispose = initManga(ctx);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        const toast = document.querySelector<HTMLElement>(
+          '[data-byok="manga-toast"]',
+        );
+        expect(toast?.textContent).toBe("检测到本章已是目标语言，已自动停止翻译");
+      });
+      expect(imgs[0]!.src).toBe("https://same-lang-upscale.test/p0.jpg");
+      expect(imgs[1]!.src).toBe("https://same-lang-upscale.test/p1.jpg");
+      expect(imgs[0]!.dataset.byokTranslated).toBeUndefined();
+      expect(imgs[1]!.dataset.byokTranslated).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("shows upscaleDowngradedFrom toast at most once per session and resets after upscaleModel changes via refresh", async () => {
+    let secondPageResolver: (() => void) | undefined;
+    let callSeq = 0;
+    const sendMessage = vi.fn(
+      (msg: { imageUrl?: string }) =>
+        new Promise<{
+          ok: boolean;
+          dataUrl: string;
+          translatedCount: number;
+          upscaleDowngradedFrom: string;
+        }>((resolve) => {
+          const seq = ++callSeq;
+          const url = msg.imageUrl ?? "";
+          if (url.includes("p2.jpg")) {
+            secondPageResolver = () =>
+              resolve({
+                ok: true,
+                dataUrl: `data:image/webp;base64,DOWNGRADE_${seq}`,
+                translatedCount: 1,
+                upscaleDowngradedFrom: "waifu2x-upconv7",
+              });
+            return;
+          }
+          resolve({
+            ok: true,
+            dataUrl: `data:image/webp;base64,DOWNGRADE_${seq}`,
+            translatedCount: 1,
+            upscaleDowngradedFrom: url.includes("p3.jpg")
+              ? "span-ludvae"
+              : "waifu2x-upconv7",
+          });
+        }),
+    );
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img1 = makeImg("https://downgrade-once.test/p1.jpg", 0);
+    const img2 = makeImg("https://downgrade-once.test/p2.jpg", 1220);
+    wrap.append(img1, img2);
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "waifu2x-upconv7";
+    const dispose = initManga(ctx);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        const toast = document.querySelector<HTMLElement>(
+          '[data-byok="manga-toast"]',
+        );
+        expect(toast?.textContent).toContain("WebGPU");
+      });
+
+      // Remove first toast and resolve second page -> must NOT re-toast
+      document.querySelector('[data-byok="manga-toast"]')?.remove();
+      await vi.waitFor(() => expect(secondPageResolver).toBeDefined());
+      secondPageResolver!();
+      await vi.waitFor(() => expect(img2.dataset.byokTranslated).toBe("1"));
+      expect(document.querySelector('[data-byok="manga-toast"]')).toBeNull();
+
+      // Switch upscaleModel via refresh() -> resets notification guard so next downgrade notifies once
+      ctx.config = {
+        ...ctx.config,
+        manga: { ...ctx.config.manga, upscaleModel: "span-ludvae" },
+      };
+      dispose.refresh?.();
+
+      // Stop chapter, replace with a new page, and restart
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      wrap.replaceChildren(makeImg("https://downgrade-once.test/p3.jpg", 0));
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+
+      await vi.waitFor(() => {
+        const toast = document.querySelector<HTMLElement>(
+          '[data-byok="manga-toast"]',
+        );
+        expect(toast?.textContent).toContain("WebGPU");
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("invalidates in-page pageUrlCache and cacheGeneration when upscaleModel changes via refresh", async () => {
+    let callCount = 0;
+    const sendMessage = vi.fn(async () => {
+      callCount += 1;
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,RUN_${callCount}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://upscale-cache-invalidation.test/p1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 100, top: 0, width: 800, height: 1200 });
+    document.body.append(img);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      // Run 1: populates pageUrlCache + imageRecords at current cacheGeneration
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(img.src).toBe("data:image/webp;base64,RUN_1");
+      });
+      expect(callCount).toBe(1);
+
+      // Toggle off then on without changing upscaleModel -> hits in-page cache (still 1 call)
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      expect(img.src).toBe("https://upscale-cache-invalidation.test/p1.jpg");
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      expect(img.src).toBe("data:image/webp;base64,RUN_1");
+      expect(callCount).toBe(1);
+
+      // Toggle off, change upscaleModel, and call dispose.refresh() -> drops in-page cache
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      expect(img.src).toBe("https://upscale-cache-invalidation.test/p1.jpg");
+      ctx.config = {
+        ...ctx.config,
+        manga: { ...ctx.config.manga, upscaleModel: "artcnn-c4f32" },
+      };
+      dispose.refresh?.();
+
+      // Restart chapter -> must re-request background and apply fresh RUN_2 image
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(callCount).toBe(2);
+        expect(img.src).toBe("data:image/webp;base64,RUN_2");
+      });
+    } finally {
+      dispose();
+    }
+  });
 });

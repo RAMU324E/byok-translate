@@ -93,6 +93,7 @@ interface ImageRecord {
   translatedUrl: string;
   cacheGen: number;
   active: boolean;
+  wordless?: boolean;
 }
 
 const DEFAULT_LAZY_SRC_ATTRS = [
@@ -709,6 +710,7 @@ function applyTranslatedImage(
   translatedUrl: string,
   realOrigUrl?: string,
   currentCacheGen = cacheGeneration,
+  wordless = false,
 ): void {
   const existing = imageRecords.get(img);
   const origSrc = existing?.origSrc ?? img.getAttribute("src") ?? img.src ?? "";
@@ -765,6 +767,7 @@ function applyTranslatedImage(
     translatedUrl,
     cacheGen: currentCacheGen,
     active: true,
+    ...(wordless ? { wordless: true } : {}),
   });
   img.dataset.byokTranslated = "1";
   if (origSrcset) img.removeAttribute("srcset");
@@ -797,7 +800,17 @@ function restoreOriginalImage(img: HTMLImageElement): boolean {
   return true;
 }
 
-export function initManga(ctx: FeatureContext): () => void {
+export type MangaDisposer = (() => void) & { refresh?: () => void };
+
+function normalizeMangaUpscaleModel(value: unknown): string {
+  return value === "artcnn-c4f32" ||
+    value === "waifu2x-upconv7" ||
+    value === "span-ludvae"
+    ? value
+    : "off";
+}
+
+export function initManga(ctx: FeatureContext): MangaDisposer {
   setUiLocaleOverride(ctx.config.uiLanguage);
   if (!ctx.config.manga?.enabled) return () => undefined;
 
@@ -807,6 +820,10 @@ export function initManga(ctx: FeatureContext): () => void {
   let chapterStartHref = "";
   let chapterStartSeriesKey = "";
   let chapterErrorShownForRun = -1;
+  let upscaleDowngradeNotified = false;
+  let lastUpscaleModel = normalizeMangaUpscaleModel(
+    ctx.config.manga?.upscaleModel,
+  );
   let chapterScope = "all";
   let activeCount = 0;
   let doneCount = 0;
@@ -1178,12 +1195,26 @@ export function initManga(ctx: FeatureContext): () => void {
     return existing;
   };
 
+  const syncUpscaleConfigChange = (): void => {
+    if (disposed) return;
+    const nextUpscaleModel = normalizeMangaUpscaleModel(
+      ctx.config.manga?.upscaleModel,
+    );
+    if (nextUpscaleModel === lastUpscaleModel) return;
+    lastUpscaleModel = nextUpscaleModel;
+    cacheGeneration += 1;
+    clearPageUrlCache();
+    prefetchedImageUrls.clear();
+    upscaleDowngradeNotified = false;
+  };
+
   const translateSingleImage = async (
     img: HTMLImageElement,
     options: { pageOrder: number; isPriority: boolean; bypassCache?: boolean },
   ): Promise<boolean> => {
     if (disposed || !img.isConnected) return false;
     if (inFlightImgs.has(img)) return false;
+    syncUpscaleConfigChange();
 
     const bypassCache = Boolean(options.bypassCache);
     const currentUrl = getRealImageUrl(img);
@@ -1200,6 +1231,7 @@ export function initManga(ctx: FeatureContext): () => void {
           img,
           existing.translatedUrl,
           existing.realOrigSrc || realUrl,
+          existing.wordless ? { wordless: true } : undefined,
         );
         updateButtonUi();
       }
@@ -1262,10 +1294,24 @@ export function initManga(ctx: FeatureContext): () => void {
         clCachedRec && !clCachedRec.wordless ? clCachedRec.dataUrl : undefined;
       const cachedUrl = validExistingUrl || getPageUrlCache(realUrl) || clCachedUrl;
       if (cachedUrl) {
-        applyTranslatedImage(img, cachedUrl, realUrl, cacheGeneration);
-        recordExportableTranslation(img, cachedUrl, realUrl);
+        const cachedWordless = Boolean(validExistingUrl && existing?.wordless);
+        applyTranslatedImage(
+          img,
+          cachedUrl,
+          realUrl,
+          cacheGeneration,
+          cachedWordless,
+        );
+        recordExportableTranslation(
+          img,
+          cachedUrl,
+          realUrl,
+          cachedWordless ? { wordless: true } : undefined,
+        );
         if (!options.isPriority && chapterActive && runId === chapterRunId) {
-          foreignTranslatedCount++;
+          if (!cachedWordless) {
+            foreignTranslatedCount++;
+          }
           doneCount = Math.min(totalCount, doneCount + 1);
         }
         updateButtonUi();
@@ -1370,6 +1416,8 @@ export function initManga(ctx: FeatureContext): () => void {
             error?: string;
             translatedCount?: number;
             sameLanguage?: boolean;
+            upscaled?: boolean;
+            upscaleDowngradedFrom?: string;
           }
         | undefined;
 
@@ -1410,12 +1458,33 @@ export function initManga(ctx: FeatureContext): () => void {
         return false;
       }
 
+      if (
+        typeof res.upscaleDowngradedFrom === "string" &&
+        res.upscaleDowngradedFrom &&
+        !upscaleDowngradeNotified
+      ) {
+        upscaleDowngradeNotified = true;
+        showToast(
+          t("manga.upscaleDowngraded", { from: res.upscaleDowngradedFrom }),
+        );
+      }
+
       if (res.translatedCount && res.translatedCount > 0) {
         if (!options.isPriority && chapterActive && runId === chapterRunId) {
           foreignTranslatedCount++;
         }
         applyTranslatedImage(img, res.dataUrl, realUrl, reqGen);
         recordExportableTranslation(img, res.dataUrl, realUrl);
+      } else if (res.upscaled) {
+        const isWordlessChapter =
+          !options.isPriority && chapterActive && runId === chapterRunId;
+        applyTranslatedImage(img, res.dataUrl, realUrl, reqGen, true);
+        recordExportableTranslation(
+          img,
+          res.dataUrl,
+          realUrl,
+          isWordlessChapter ? { wordless: true } : undefined,
+        );
       } else if (options.isPriority) {
         showToast(t("mangaPage.noTextFound"));
       } else if (chapterActive && runId === chapterRunId) {
@@ -1904,7 +1973,14 @@ export function initManga(ctx: FeatureContext): () => void {
         pageOrder,
         skipSameLanguage: true,
       })) as
-        | { ok?: boolean; dataUrl?: string; translatedCount?: number; sameLanguage?: boolean }
+        | {
+            ok?: boolean;
+            dataUrl?: string;
+            translatedCount?: number;
+            sameLanguage?: boolean;
+            upscaled?: boolean;
+            upscaleDowngradedFrom?: string;
+          }
         | undefined;
       if (!res?.ok) {
         prefetchedImageUrls.delete(imageUrl);
@@ -1915,6 +1991,19 @@ export function initManga(ctx: FeatureContext): () => void {
           rememberSameLanguageUrl(imageUrl);
         }
         return "same_language";
+      }
+      if (
+        !disposed &&
+        chapterActive &&
+        runId === chapterRunId &&
+        typeof res.upscaleDowngradedFrom === "string" &&
+        res.upscaleDowngradedFrom &&
+        !upscaleDowngradeNotified
+      ) {
+        upscaleDowngradeNotified = true;
+        showToast(
+          t("manga.upscaleDowngraded", { from: res.upscaleDowngradedFrom }),
+        );
       }
       if (
         !disposed &&
@@ -2130,6 +2219,7 @@ export function initManga(ctx: FeatureContext): () => void {
     silent?: boolean;
     initialSeq?: number;
   }): boolean => {
+    syncUpscaleConfigChange();
     const helper = getHelper();
     const clBigOpen = Boolean(helper?.isComicLoomsBigViewerOpen?.());
     const { images, skippedCoverGrid } = discoverChapterImages();
@@ -3343,8 +3433,19 @@ export function initManga(ctx: FeatureContext): () => void {
         removeExportableTranslation(img);
         updateButtonUi();
       } else if (rec.translatedUrl) {
-        applyTranslatedImage(img, rec.translatedUrl, rec.realOrigSrc, rec.cacheGen);
-        recordExportableTranslation(img, rec.translatedUrl, rec.realOrigSrc);
+        applyTranslatedImage(
+          img,
+          rec.translatedUrl,
+          rec.realOrigSrc,
+          rec.cacheGen,
+          Boolean(rec.wordless),
+        );
+        recordExportableTranslation(
+          img,
+          rec.translatedUrl,
+          rec.realOrigSrc,
+          rec.wordless ? { wordless: true } : undefined,
+        );
         updateButtonUi();
       }
       return;
@@ -3403,7 +3504,12 @@ export function initManga(ctx: FeatureContext): () => void {
     for (const img of existingTranslatedImgs) {
       const rec = imageRecords.get(img);
       if (rec?.active && rec.translatedUrl) {
-        recordExportableTranslation(img, rec.translatedUrl, rec.realOrigSrc);
+        recordExportableTranslation(
+          img,
+          rec.translatedUrl,
+          rec.realOrigSrc,
+          rec.wordless ? { wordless: true } : undefined,
+        );
       }
     }
   }
@@ -3417,7 +3523,7 @@ export function initManga(ctx: FeatureContext): () => void {
   window.addEventListener("blur", restorePeek);
   window.addEventListener("imt:spa-url-changed", handleSpaUrlChanged);
 
-  return () => {
+  const dispose: MangaDisposer = () => {
     disposed = true;
     stopImagePicker();
     restorePeek();
@@ -3474,4 +3580,6 @@ export function initManga(ctx: FeatureContext): () => void {
     );
     window.removeEventListener(FLOAT_DOCK_READY_EVENT, onFloatDockReady);
   };
+  dispose.refresh = syncUpscaleConfigChange;
+  return dispose;
 }
