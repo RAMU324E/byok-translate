@@ -66,7 +66,7 @@ export function Toggle({
 }: ToggleProps): JSX.Element {
   return (
     <label class="ui-toggle">
-      {!hideLabel && <span>{label}</span>}
+      {!hideLabel && <span class="ui-toggle-label">{label}</span>}
       <span class="ui-toggle-control">
         <input
           type="checkbox"

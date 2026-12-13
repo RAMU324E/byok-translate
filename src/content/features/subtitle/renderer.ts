@@ -169,6 +169,7 @@ export class SubtitleRenderer {
       .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 92%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; }
       .caption[hidden] { display: none; }
       .source, .translation { display: block; }
+      .source[hidden], .translation[hidden] { display: none; }
       .badge { position: absolute; right: 6px; top: -20px; border-radius: 3px; padding: 1px 4px; background: #b45309; color: white; font: 10px/1.4 system-ui, sans-serif; }
       .badge[hidden] { display: none; }
       .close-btn { position: absolute; top: -10px; right: -10px; width: 20px; height: 20px; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 999px; padding: 0; background: rgba(20, 20, 20, 0.85); color: #fff; font: 600 13px/18px system-ui, sans-serif; text-align: center; cursor: pointer; opacity: 0; transition: opacity 150ms ease, background 150ms ease; pointer-events: auto; }

@@ -63,6 +63,7 @@ import {
   clearPageContextCache,
   handleAnalyzePageContext,
   handleDetectLanguage,
+  redactConfigForContent,
 } from "../../src/background/index";
 import { t, type UiLocale } from "../../src/ui/shared/i18n";
 
@@ -356,5 +357,40 @@ describe("background detectLanguage & analyzePageContext handlers", () => {
     }
     expect(t("floatBall.retryFailed", {}, "zh-CN")).toBe("重试失败段");
     expect(t("floatBall.retryFailed", {}, "en")).toBe("Retry failed");
+  });
+
+  it("redactConfigForContent strips subtitle.asrApiKey while populating non-secret subtitle.asrConfigured", () => {
+    const configured = redactConfigForContent({
+      ...DEFAULT_CONFIG,
+      subtitle: {
+        ...DEFAULT_CONFIG.subtitle,
+        asrApiUrl: "https://api.groq.com/openai/v1/audio/transcriptions",
+        asrApiKey: "gsk-secret-key",
+      },
+    });
+    expect(configured.subtitle.asrApiKey).toBe("");
+    expect(configured.subtitle.asrConfigured).toBe(true);
+
+    const missingKey = redactConfigForContent({
+      ...DEFAULT_CONFIG,
+      subtitle: {
+        ...DEFAULT_CONFIG.subtitle,
+        asrApiUrl: "https://api.groq.com/openai/v1/audio/transcriptions",
+        asrApiKey: "   ",
+      },
+    });
+    expect(missingKey.subtitle.asrApiKey).toBe("");
+    expect(missingKey.subtitle.asrConfigured).toBe(false);
+
+    const missingUrl = redactConfigForContent({
+      ...DEFAULT_CONFIG,
+      subtitle: {
+        ...DEFAULT_CONFIG.subtitle,
+        asrApiUrl: "",
+        asrApiKey: "gsk-secret-key",
+      },
+    });
+    expect(missingUrl.subtitle.asrApiKey).toBe("");
+    expect(missingUrl.subtitle.asrConfigured).toBe(false);
   });
 });

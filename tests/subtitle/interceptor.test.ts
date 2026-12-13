@@ -131,4 +131,116 @@ describe("MAIN-world subtitle interceptor", () => {
     delete ytWin.ytInitialPlayerResponse;
     window.fetch = originalFetch;
   });
+
+  it("queues a different videoId probe while another probe is in flight and runs it immediately in finally", async () => {
+    const body1 = JSON.stringify({
+      events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: "First video" }] }],
+    });
+    const body2 = JSON.stringify({
+      events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: "Second video" }] }],
+    });
+    let resolveFirstFetch!: (resp: Response) => void;
+    const firstFetchPromise = new Promise<Response>((resolve) => {
+      resolveFirstFetch = resolve;
+    });
+    const fetchMock = vi.fn((url: string) => {
+      if (url.includes("probeQueue1")) return firstFetchPromise;
+      return Promise.resolve(new Response(body2, { status: 200 }));
+    });
+    const originalFetch = window.fetch;
+    window.fetch = fetchMock as unknown as typeof window.fetch;
+
+    const ytWin = window as unknown as {
+      ytInitialPlayerResponse?: unknown;
+    };
+    ytWin.ytInitialPlayerResponse = {
+      videoDetails: { videoId: "probeQueue1" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            {
+              baseUrl: "https://www.youtube.com/api/timedtext?v=probeQueue1&lang=en",
+              languageCode: "en",
+              vssId: ".en",
+            },
+          ],
+        },
+      },
+    };
+    const postMessage = vi.spyOn(window, "postMessage");
+
+    vi.resetModules();
+    await import("../../src/content/features/subtitle/main-world");
+
+    // Start probe 1 (remains in flight)
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window,
+        data: {
+          source: "imt-subtitle-content",
+          type: "probe-youtube-captions",
+          videoId: "probeQueue1",
+        },
+      }),
+    );
+
+    // Switch player metadata to video 2 and request probe 2 while probe 1 is still in flight
+    ytWin.ytInitialPlayerResponse = {
+      videoDetails: { videoId: "probeQueue2" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            {
+              baseUrl: "https://www.youtube.com/api/timedtext?v=probeQueue2&lang=en",
+              languageCode: "en",
+              vssId: ".en",
+            },
+          ],
+        },
+      },
+    };
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window,
+        data: {
+          source: "imt-subtitle-content",
+          type: "probe-youtube-captions",
+          videoId: "probeQueue2",
+        },
+      }),
+    );
+
+    // Complete probe 1; queued probe 2 must run immediately in finally
+    resolveFirstFetch(new Response(body1, { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "imt-subtitle-main",
+        type: "probe-youtube-captions-result",
+        videoId: "probeQueue1",
+        found: true,
+      }),
+      "*",
+    );
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "imt-subtitle-main",
+        type: "probe-youtube-captions-result",
+        videoId: "probeQueue2",
+        found: true,
+      }),
+      "*",
+    );
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window,
+        data: { source: "imt-subtitle-content", type: "dispose" },
+      }),
+    );
+    delete ytWin.ytInitialPlayerResponse;
+    window.fetch = originalFetch;
+  });
 });

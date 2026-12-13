@@ -221,6 +221,9 @@ installMainWorldInterceptor(pageWindow);
 if (!pageWindow[PROBE_DISPOSE_KEY]) {
   let disposed = false;
   let probeInFlight = false;
+  let inFlightVideoId: string | undefined;
+  let hasPendingProbe = false;
+  let pendingProbeVideoId: string | undefined;
   let activeBridgeId: string | undefined;
 
   const fetchCaptionText = async (url: string): Promise<string | null> => {
@@ -236,10 +239,19 @@ if (!pageWindow[PROBE_DISPOSE_KEY]) {
   };
 
   const runProbe = async (requestedVideoId?: string): Promise<void> => {
-    if (disposed || probeInFlight || !nativeFetch) return;
+    if (disposed || !nativeFetch) return;
+    const videoId = requestedVideoId || currentYouTubeVideoId(pageWindow);
+    if (probeInFlight) {
+      if (videoId !== inFlightVideoId) {
+        hasPendingProbe = true;
+        pendingProbeVideoId = videoId;
+      }
+      return;
+    }
     probeInFlight = true;
+    inFlightVideoId = videoId;
+    let found = false;
     try {
-      const videoId = requestedVideoId || currentYouTubeVideoId(pageWindow);
       const urls: string[] = [];
       const recentUrl = findRecentTimedtextUrl(pageWindow, videoId);
       if (recentUrl) urls.push(recentUrl);
@@ -250,6 +262,7 @@ if (!pageWindow[PROBE_DISPOSE_KEY]) {
         if (disposed) return;
         const body = await fetchCaptionText(url);
         if (!body || disposed) continue;
+        found = true;
         pageWindow.postMessage(
           {
             source: MAIN_SOURCE,
@@ -263,10 +276,31 @@ if (!pageWindow[PROBE_DISPOSE_KEY]) {
           },
           "*",
         );
-        return;
+        break;
       }
     } finally {
       probeInFlight = false;
+      inFlightVideoId = undefined;
+      if (!disposed) {
+        pageWindow.postMessage(
+          {
+            source: MAIN_SOURCE,
+            type: "probe-youtube-captions-result",
+            videoId,
+            found,
+          },
+          "*",
+        );
+        if (hasPendingProbe) {
+          const nextVideoId = pendingProbeVideoId;
+          hasPendingProbe = false;
+          pendingProbeVideoId = undefined;
+          void runProbe(nextVideoId);
+        }
+      } else {
+        hasPendingProbe = false;
+        pendingProbeVideoId = undefined;
+      }
     }
   };
 
@@ -311,6 +345,8 @@ if (!pageWindow[PROBE_DISPOSE_KEY]) {
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    hasPendingProbe = false;
+    pendingProbeVideoId = undefined;
     pageWindow.removeEventListener("message", onMessage);
     delete pageWindow[PROBE_DISPOSE_KEY];
   };

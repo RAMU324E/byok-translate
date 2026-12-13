@@ -163,6 +163,7 @@ export class SubtitleEngine {
   private activeWorkers = 0;
   private activeRunPromise: Promise<void> | null = null;
   private completedSinceEmit = 0;
+  private hasEmittedTranslation = false;
   private preTranslation: boolean;
   private readonly rollingWindowSeconds: number;
 
@@ -196,6 +197,7 @@ export class SubtitleEngine {
     const generation = ++this.generation;
     this.nextCueId = 1;
     this.completedSinceEmit = 0;
+    this.hasEmittedTranslation = false;
     this.cues = batchCueSentences(input).map((cue) => ({
       ...cue,
       id: cue.id ?? `subtitle-${this.nextCueId++}`,
@@ -261,6 +263,7 @@ export class SubtitleEngine {
   dispose(): void {
     this.generation += 1;
     this.completedSinceEmit = 0;
+    this.hasEmittedTranslation = false;
     this.listeners.clear();
     this.cues = [];
   }
@@ -387,7 +390,15 @@ export class SubtitleEngine {
             if (generation === this.generation && this.cues.includes(cue)) {
               cue.translation = translation;
               this.completedSinceEmit += 1;
-              if (this.completedSinceEmit >= PROGRESSIVE_EMIT_BATCH_SIZE) {
+              const isNearPlayhead =
+                cue.end >= this.currentPlayheadSec - 1 &&
+                cue.start <= this.currentPlayheadSec + 3;
+              if (
+                !this.hasEmittedTranslation ||
+                isNearPlayhead ||
+                this.completedSinceEmit >= PROGRESSIVE_EMIT_BATCH_SIZE
+              ) {
+                this.hasEmittedTranslation = true;
                 this.completedSinceEmit = 0;
                 this.emit();
               }

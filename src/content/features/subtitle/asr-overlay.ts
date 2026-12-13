@@ -1,13 +1,20 @@
 /**
  * Universal HTML5 Video Whisper ASR Overlay & Subtitle Utilities.
- * - Detects playable <video> elements on any site (YouTube, Bilibili, Hanime1, Iwara, NicoNico, Twitch, etc.)
- * - Uses curated video-site mount selectors & fullscreen tracking so the "AI 字幕" pill stays visible
+ * - Detects playable <video> elements on any site (YouTube, Bilibili, Udemy, Twitch, Vimeo, etc.)
+ * - Embeds natively into recognized player bottom control bars (zero video obstruction, follows fullscreen & autohide)
+ * - Falls back to a compact bottom-right auto-hiding pill on generic HTML5 videos (hidden unless pointer moves over player)
+ * - Hides completely when Whisper ASR is not configured and no native subtitle session is active
+ * - Builds Shadow DOM via DOM APIs (TrustedHTML-safe on YouTube and strict CSP pages)
  * - Invokes `byok-asr-req` background port -> Native Host -> Whisper ASR -> feeds bilingual cues into SubtitleEngine
- * - Clicking "AI 字幕 ✓" toggles visibility; Shift+Click forces fresh re-transcription
+ * - Clicking toggles bilingual subtitles when active; Shift+Click forces fresh re-transcription
  */
 
 import "./byok-video.js";
-import type { SubtitleCue } from "../../../shared/subtitle-types";
+import type {
+  SubtitleConfig,
+  SubtitleCue,
+  SubtitleDisplayMode,
+} from "../../../shared/subtitle-types";
 import { t } from "../../../ui/shared/i18n";
 import { getCuratedVideoSiteMount } from "./adapters";
 import { isDescendantThroughShadow } from "./renderer";
@@ -43,6 +50,126 @@ const COMMON_PLAYER_CONTAINER_SELECTOR = [
   "#video_player",
   ".fp-player",
 ].join(", ");
+
+const FLOATING_AUTO_HIDE_MS = 2500;
+const MENU_CLOSE_DELAY_MS = 180;
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
+const FONT_SIZE_MIN = 12;
+const FONT_SIZE_MAX = 48;
+const FONT_SIZE_STEP = 2;
+const DEFAULT_MENU_FONT_SIZE = 24;
+
+function clampFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_MENU_FONT_SIZE;
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(size)));
+}
+
+type ControlBarTheme =
+  | "youtube"
+  | "bilibili"
+  | "vjs"
+  | "twitch"
+  | "vimeo"
+  | "plyr"
+  | "jw";
+
+interface ControlBarMount {
+  container: HTMLElement;
+  insertBefore: Element | null;
+  preferPrepend: boolean;
+  theme: ControlBarTheme;
+}
+
+interface ControlBarRule {
+  theme: ControlBarTheme;
+  rootSelector: string;
+  barSelectors: readonly string[];
+  insertBeforeSelectors?: readonly string[];
+  /** When true, anchor directly in the parent of the matched insertBefore element (handles nested YouTube control groups). */
+  useInsertBeforeParent?: boolean;
+  preferPrepend?: boolean;
+}
+
+const PLAYER_CONTROL_BAR_RULES: readonly ControlBarRule[] = [
+  {
+    theme: "youtube",
+    rootSelector: "#movie_player, .html5-video-player",
+    barSelectors: [".ytp-right-controls-left", ".ytp-right-controls"],
+    insertBeforeSelectors: [".ytp-subtitles-button", ".ytp-settings-button"],
+    useInsertBeforeParent: true,
+    preferPrepend: true,
+  },
+  {
+    theme: "bilibili",
+    rootSelector:
+      "#bilibili-player, .bpx-player-container, .bpx-player-video-area, .bilibili-player",
+    barSelectors: [
+      ".bpx-player-control-bottom-right",
+      ".bilibili-player-video-control-bottom-right",
+    ],
+    insertBeforeSelectors: [
+      ".bpx-player-ctrl-subtitle",
+      ".bpx-player-ctrl-quality",
+    ],
+    preferPrepend: true,
+  },
+  {
+    theme: "vjs",
+    rootSelector: ".video-js, video-js",
+    barSelectors: [".vjs-control-bar"],
+    insertBeforeSelectors: [
+      ".vjs-subs-caps-button",
+      ".vjs-captions-button",
+      ".vjs-fullscreen-control",
+    ],
+    preferPrepend: false,
+  },
+  {
+    theme: "twitch",
+    rootSelector:
+      '.video-player__container, .video-player, [data-a-target="video-player"]',
+    barSelectors: [".player-controls__right-control-group"],
+    preferPrepend: true,
+  },
+  {
+    theme: "vimeo",
+    rootSelector: ".vp-player-layout, .player, #player, [data-player]",
+    barSelectors: [
+      '[class*="PlayBar_module_rightControls"]',
+      '[class*="ControlBar_module_right"]',
+      ".vp-controls .vp-controls-wrapper",
+      ".vp-controls",
+    ],
+    preferPrepend: true,
+  },
+  {
+    theme: "plyr",
+    rootSelector: ".plyr--video, .plyr",
+    barSelectors: [".plyr__controls"],
+    insertBeforeSelectors: [
+      '[data-plyr="captions"]',
+      '[data-plyr="settings"]',
+      '[data-plyr="fullscreen"]',
+    ],
+    preferPrepend: false,
+  },
+  {
+    theme: "jw",
+    rootSelector: ".jw-wrapper, .jwplayer",
+    barSelectors: [".jw-controlbar .jw-button-container"],
+    insertBeforeSelectors: [
+      ".jw-icon-cc",
+      ".jw-icon-settings",
+      ".jw-icon-fullscreen",
+    ],
+    preferPrepend: false,
+  },
+];
+
+const ALL_CONTROL_BAR_SELECTOR = PLAYER_CONTROL_BAR_RULES.flatMap(
+  (rule) => rule.barSelectors,
+).join(", ");
 
 function getFullscreenElement(): Element | null {
   return (
@@ -108,7 +235,92 @@ function isValidMountContainer(
   );
 }
 
-function resolveMountContainer(video: HTMLVideoElement): HTMLElement | null {
+function resolveControlBarMount(
+  video: HTMLVideoElement,
+): ControlBarMount | null {
+  const fullscreen = getFullscreenElement();
+  const fullscreenCoversVideo =
+    fullscreen instanceof HTMLElement &&
+    isDescendantThroughShadow(fullscreen, video);
+
+  for (const rule of PLAYER_CONTROL_BAR_RULES) {
+    let root: Element | null = null;
+    try {
+      root = video.closest(rule.rootSelector);
+    } catch {
+      continue;
+    }
+    if (!root) continue;
+
+    // On YouTube Shorts or mini-players without a standard bottom control bar, skip.
+    let bar: HTMLElement | null = null;
+    for (const barSelector of rule.barSelectors) {
+      try {
+        const candidate = root.querySelector<HTMLElement>(barSelector);
+        if (isValidMountContainer(candidate, video)) {
+          bar = candidate;
+          break;
+        }
+      } catch {
+        // Ignore selector errors.
+      }
+    }
+    if (!bar) continue;
+
+    let container: HTMLElement = bar;
+    let insertBefore: Element | null = null;
+
+    if (rule.insertBeforeSelectors) {
+      for (const anchorSelector of rule.insertBeforeSelectors) {
+        try {
+          const anchor: Element | null =
+            bar.querySelector(anchorSelector) ??
+            (rule.useInsertBeforeParent
+              ? root.querySelector(anchorSelector)
+              : null);
+          if (!anchor) continue;
+          if (
+            rule.useInsertBeforeParent &&
+            anchor.parentElement instanceof HTMLElement &&
+            isValidMountContainer(anchor.parentElement, video) &&
+            (anchor.parentElement === bar ||
+              Boolean(anchor.closest(".ytp-right-controls")))
+          ) {
+            container = anchor.parentElement;
+            insertBefore = anchor;
+            break;
+          }
+          if (anchor.parentElement === bar) {
+            insertBefore = anchor;
+            break;
+          }
+        } catch {
+          // Ignore selector errors.
+        }
+      }
+    }
+
+    if (
+      fullscreenCoversVideo &&
+      fullscreen &&
+      !isDescendantThroughShadow(fullscreen, container)
+    ) {
+      return null;
+    }
+
+    return {
+      container,
+      insertBefore,
+      preferPrepend: Boolean(rule.preferPrepend),
+      theme: rule.theme,
+    };
+  }
+  return null;
+}
+
+function resolveFloatingMountContainer(
+  video: HTMLVideoElement,
+): HTMLElement | null {
   const fullscreen = getFullscreenElement();
   if (
     isValidMountContainer(fullscreen, video) &&
@@ -188,22 +400,65 @@ function releasePositionedContainer(container: HTMLElement | undefined): void {
 
 export interface AsrOverlayOptions {
   enabled: boolean;
+  /** Whether Whisper ASR API credentials are configured; defaults to true when omitted. */
+  hasAsrConfigured?: boolean;
   onTrackReady(media: HTMLMediaElement, cues: SubtitleCue[]): void;
   onToggleVisibility?: (media: HTMLMediaElement, visible: boolean) => boolean;
   hasNativeSession?: (media: HTMLMediaElement) => boolean;
   isSessionVisible?: (media: HTMLMediaElement) => boolean;
+  /** Whether this video currently exposes native captions that can be activated without Whisper ASR. */
+  canActivateNativeSubtitles?: (media: HTMLMediaElement) => boolean;
+  /** Attempt to capture/activate existing native CC tracks before falling back to Whisper ASR. */
+  tryActivateNativeSubtitles?: (
+    media: HTMLMediaElement,
+  ) => Promise<boolean> | boolean;
   getCurrentCues?: (
     media: HTMLMediaElement,
   ) => readonly (SubtitleCue & { translation?: string })[];
+  getSubtitleStyle?: () => { mode: SubtitleDisplayMode; fontSize: number };
+  onStylePatch?: (
+    patch: Partial<Pick<SubtitleConfig, "mode" | "fontSize">>,
+  ) => void;
+  onExportSrt?: (media: HTMLMediaElement) => boolean;
+}
+
+export type AsrOverlayDisposer = (() => void) & {
+  syncVideo?: (media: HTMLMediaElement) => void;
+  syncAll?: () => void;
+  setHasAsrConfigured?: (configured: boolean) => void;
+};
+
+interface ShadowMenuRefs {
+  menu: HTMLDivElement;
+  modeHeadingEl: HTMLDivElement;
+  modeButtons: Record<SubtitleDisplayMode, HTMLButtonElement>;
+  fontLabelEl: HTMLSpanElement;
+  fontDecBtn: HTMLButtonElement;
+  fontValueEl: HTMLSpanElement;
+  fontIncBtn: HTMLButtonElement;
+  toggleActionBtn: HTMLButtonElement;
+  exportSrtBtn: HTMLButtonElement;
+  forceAsrBtn: HTMLButtonElement;
 }
 
 interface MountedAsrState {
   host: HTMLDivElement;
   btn: HTMLButtonElement;
+  labelEl: HTMLSpanElement;
+  menuRefs: ShadowMenuRefs;
+  menuOpen: boolean;
+  menuOpenSource: "hover" | "explicit" | null;
+  localMode: SubtitleDisplayMode;
+  localFontSize: number;
   baseCues: SubtitleCue[];
   status: "idle" | "busy" | "active" | "hidden";
   mediaKey: string;
+  dockMode: "control-bar" | "floating";
   positionedContainer?: HTMLElement;
+  hoverContainer?: HTMLElement;
+  cleanupHover?: () => void;
+  onMenuClosed?: () => void;
+  closeMenu(): void;
   activePort?: { disconnect(): void };
   cleanupListeners(): void;
 }
@@ -249,19 +504,1030 @@ function nodeContainsVideo(node: Node): boolean {
   return false;
 }
 
-export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
+function nodeContainsControlBar(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  try {
+    if (el.matches(ALL_CONTROL_BAR_SELECTOR)) return true;
+    return el.childElementCount > 0 && Boolean(el.querySelector(ALL_CONTROL_BAR_SELECTOR));
+  } catch {
+    return false;
+  }
+}
+
+const SHADOW_STYLES = `
+:host {
+  all: initial;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: system-ui, "PingFang SC", -apple-system, sans-serif;
+}
+
+.asr-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  font: 600 12px/1.2 system-ui, "PingFang SC", sans-serif;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  box-sizing: border-box;
+  transition: opacity 150ms ease, transform 120ms ease, background 150ms ease, border-color 150ms ease;
+}
+
+.asr-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.asr-spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  flex-shrink: 0;
+  animation: byok-asr-spin 0.8s linear infinite;
+}
+
+.asr-pill[data-busy="1"] .asr-icon {
+  display: none;
+}
+
+.asr-pill[data-busy="1"] .asr-spinner {
+  display: block;
+}
+
+@keyframes byok-asr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Native player bottom control bar mode (zero video obstruction) */
+:host([data-dock="control-bar"]) {
+  width: 100%;
+  height: 100%;
+}
+
+:host([data-dock="control-bar"]) .asr-pill {
+  width: 100%;
+  height: 100%;
+  min-width: 34px;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.92);
+  background: transparent;
+  opacity: 0.9;
+}
+
+:host([data-dock="control-bar"]) .asr-label {
+  display: none;
+}
+
+:host([data-dock="control-bar"]) .asr-icon {
+  width: 22px;
+  height: 22px;
+}
+
+:host([data-dock="control-bar"][data-player-theme="bilibili"]) .asr-icon,
+:host([data-dock="control-bar"][data-player-theme="vjs"]) .asr-icon,
+:host([data-dock="control-bar"][data-player-theme="plyr"]) .asr-icon {
+  width: 18px;
+  height: 18px;
+}
+
+:host([data-dock="control-bar"]) .asr-pill:hover,
+:host([data-dock="control-bar"]) .asr-pill:focus-visible {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+:host([data-dock="control-bar"]) .asr-pill:active {
+  transform: scale(0.94);
+}
+
+:host([data-dock="control-bar"]) .asr-pill[data-state="active"] {
+  opacity: 1;
+  color: #ffffff;
+}
+
+:host([data-dock="control-bar"]) .asr-pill[data-state="active"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: #e06b50;
+}
+
+:host([data-dock="control-bar"]) .asr-pill[data-state="hidden"] {
+  opacity: 0.56;
+}
+
+:host([data-dock="control-bar"]) .asr-pill[data-state="hidden"]:hover {
+  opacity: 0.92;
+}
+
+:host([data-dock="control-bar"]) .asr-pill:disabled {
+  cursor: wait;
+  opacity: 1;
+}
+
+/* Generic HTML5 video fallback: compact bottom-right pill, auto-hidden until pointer interacts */
+:host([data-dock="floating"]) .asr-pill {
+  padding: 4px 10px;
+  border: 1px solid rgba(212, 132, 106, 0.45);
+  border-radius: 999px;
+  color: #faf4ee;
+  background: rgba(30, 26, 23, 0.84);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(18, 12, 8, 0.34);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+:host([data-dock="floating"]) .asr-icon {
+  width: 15px;
+  height: 15px;
+}
+
+:host([data-dock="floating"][data-revealed="1"]) .asr-pill,
+:host([data-dock="floating"]) .asr-pill[data-busy="1"],
+:host([data-dock="floating"]) .asr-pill:focus-visible {
+  opacity: 0.92;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+:host([data-dock="floating"][data-revealed="1"]) .asr-pill:hover {
+  opacity: 1;
+  border-color: rgba(212, 132, 106, 0.82);
+}
+
+:host([data-dock="floating"]) .asr-pill[data-state="active"] {
+  background: linear-gradient(135deg, rgba(181, 73, 53, 0.94), rgba(212, 132, 106, 0.9));
+  border-color: rgba(255, 239, 230, 0.38);
+  color: #fffaf6;
+}
+
+:host([data-dock="floating"]) .asr-pill[data-state="hidden"] {
+  background: rgba(30, 26, 23, 0.72);
+  border-style: dashed;
+  border-color: rgba(212, 132, 106, 0.62);
+  color: #e6d8cc;
+}
+
+:host([data-dock="floating"]) .asr-pill:active {
+  transform: scale(0.96);
+}
+
+:host([data-dock="floating"]) .asr-pill:disabled {
+  cursor: wait;
+  opacity: 0.95;
+}
+
+@media (prefers-color-scheme: light) {
+  :host([data-dock="floating"]) .asr-pill[data-state="idle"] {
+    background: rgba(250, 246, 240, 0.9);
+    color: #241e1a;
+    border-color: rgba(181, 73, 53, 0.38);
+    box-shadow: 0 4px 14px rgba(42, 26, 18, 0.18);
+  }
+}
+
+/* Quick-control popover menu (Warm Charcoal + Terracotta accent) */
+.asr-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: -8px;
+  z-index: 2147483647;
+  min-width: 228px;
+  width: max-content;
+  max-width: 280px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 244, 236, 0.14);
+  background: rgba(24, 21, 19, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  color: #f7efe8;
+  font: 500 12px/1.35 system-ui, "PingFang SC", -apple-system, sans-serif;
+  text-align: left;
+  cursor: default;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.asr-menu[hidden] {
+  display: none;
+}
+
+/* Transparent hover bridge between icon button and popover */
+.asr-menu::after {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 100%;
+  height: 14px;
+  background: transparent;
+}
+
+:host([data-dock="floating"]) .asr-menu {
+  right: 0;
+}
+
+.asr-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.asr-menu-heading {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(247, 239, 232, 0.62);
+  letter-spacing: 0.02em;
+}
+
+.asr-mode-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(max-content, 1fr));
+  gap: 4px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 244, 236, 0.06);
+  border: 1px solid rgba(255, 244, 236, 0.08);
+}
+
+.asr-mode-btn {
+  margin: 0;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(247, 239, 232, 0.78);
+  font: 500 11.5px/1.2 system-ui, "PingFang SC", -apple-system, sans-serif;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.asr-mode-btn:hover {
+  color: #fffaf6;
+  background: rgba(255, 244, 236, 0.08);
+}
+
+.asr-mode-btn[data-active="1"] {
+  background: rgba(212, 132, 106, 0.24);
+  border-color: #c96146;
+  color: #fff6ef;
+  font-weight: 600;
+}
+
+.asr-mode-btn:focus-visible,
+.asr-font-btn:focus-visible,
+.asr-action-btn:focus-visible {
+  outline: 1.5px solid #d4846a;
+  outline-offset: 1px;
+}
+
+.asr-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.asr-menu-label {
+  font-size: 12px;
+  color: rgba(247, 239, 232, 0.84);
+}
+
+.asr-font-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.asr-font-btn {
+  width: 24px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 244, 236, 0.14);
+  background: rgba(255, 244, 236, 0.06);
+  color: #f7efe8;
+  font: 600 13px/1 system-ui, -apple-system, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.asr-font-btn:hover:not(:disabled) {
+  background: rgba(212, 132, 106, 0.22);
+  border-color: rgba(212, 132, 106, 0.65);
+}
+
+.asr-font-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.asr-font-value {
+  min-width: 36px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #fffaf6;
+}
+
+.asr-menu-divider {
+  height: 1px;
+  background: rgba(255, 244, 236, 0.1);
+  margin: 0 -2px;
+}
+
+.asr-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.asr-action-btn {
+  width: 100%;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #f7efe8;
+  font: 500 12px/1.3 system-ui, "PingFang SC", -apple-system, sans-serif;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.asr-action-btn[hidden] {
+  display: none;
+}
+
+.asr-action-btn:hover:not(:disabled) {
+  background: rgba(212, 132, 106, 0.18);
+  color: #fffaf6;
+}
+
+.asr-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+`;
+
+function createSubtitleIconSvg(): SVGSVGElement {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "asr-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  // Rounded caption frame
+  const rect = document.createElementNS(NS, "rect");
+  rect.setAttribute("x", "2.5");
+  rect.setAttribute("y", "4.5");
+  rect.setAttribute("width", "19");
+  rect.setAttribute("height", "15");
+  rect.setAttribute("rx", "2.6");
+  rect.setAttribute("stroke", "currentColor");
+  rect.setAttribute("stroke-width", "1.7");
+  svg.append(rect);
+
+  // Bilingual caption bars (source + translation lines)
+  const line1 = document.createElementNS(NS, "path");
+  line1.setAttribute("d", "M6.5 11.2h6.5M14.8 11.2h2.7M6.5 14.8h3.8M12 14.8h5.5");
+  line1.setAttribute("stroke", "currentColor");
+  line1.setAttribute("stroke-width", "1.65");
+  line1.setAttribute("stroke-linecap", "round");
+  svg.append(line1);
+
+  // Small AI sparkle dot at top-right inside frame
+  const spark = document.createElementNS(NS, "path");
+  spark.setAttribute(
+    "d",
+    "M17.2 7.1l.45 1.15 1.15.45-1.15.45-.45 1.15-.45-1.15-1.15-.45 1.15-.45.45-1.15Z",
+  );
+  spark.setAttribute("fill", "currentColor");
+  svg.append(spark);
+
+  return svg;
+}
+
+function buildShadowUi(host: HTMLDivElement): {
+  btn: HTMLButtonElement;
+  labelEl: HTMLSpanElement;
+  menuRefs: ShadowMenuRefs;
+} {
+  const shadow = host.attachShadow({ mode: "open" });
+
+  const style = document.createElement("style");
+  style.textContent = SHADOW_STYLES;
+
+  const btn = document.createElement("button");
+  btn.className = "asr-pill";
+  btn.type = "button";
+  btn.dataset.state = "idle";
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("aria-expanded", "false");
+
+  const icon = createSubtitleIconSvg();
+  const spinner = document.createElement("span");
+  spinner.className = "asr-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "asr-label";
+  labelEl.textContent = "AI 字幕";
+
+  btn.append(icon, spinner, labelEl);
+
+  const menu = document.createElement("div");
+  menu.className = "asr-menu";
+  menu.setAttribute("role", "menu");
+  menu.hidden = true;
+  menu.dataset.open = "0";
+
+  // Section 1: Display mode segmented row
+  const modeSection = document.createElement("div");
+  modeSection.className = "asr-menu-section";
+
+  const modeHeadingEl = document.createElement("div");
+  modeHeadingEl.className = "asr-menu-heading";
+  modeHeadingEl.textContent = t("subtitle.menuMode");
+
+  const modeGroup = document.createElement("div");
+  modeGroup.className = "asr-mode-group";
+  modeGroup.setAttribute("role", "group");
+
+  const createModeButton = (
+    mode: SubtitleDisplayMode,
+    text: string,
+  ): HTMLButtonElement => {
+    const modeBtn = document.createElement("button");
+    modeBtn.className = "asr-mode-btn";
+    modeBtn.type = "button";
+    modeBtn.dataset.mode = mode;
+    modeBtn.dataset.active = mode === "dual" ? "1" : "0";
+    modeBtn.setAttribute("aria-pressed", mode === "dual" ? "true" : "false");
+    modeBtn.textContent = text;
+    return modeBtn;
+  };
+
+  const modeButtons: Record<SubtitleDisplayMode, HTMLButtonElement> = {
+    dual: createModeButton("dual", t("subtitle.menuDual")),
+    "translation-only": createModeButton(
+      "translation-only",
+      t("subtitle.menuTranslationOnly"),
+    ),
+    "source-only": createModeButton("source-only", t("subtitle.menuSourceOnly")),
+  };
+  modeGroup.append(
+    modeButtons.dual,
+    modeButtons["translation-only"],
+    modeButtons["source-only"],
+  );
+  modeSection.append(modeHeadingEl, modeGroup);
+
+  // Section 2: Font size row
+  const fontRow = document.createElement("div");
+  fontRow.className = "asr-font-row";
+
+  const fontLabelEl = document.createElement("span");
+  fontLabelEl.className = "asr-menu-label";
+  fontLabelEl.textContent = t("subtitle.menuFontSize");
+
+  const fontControls = document.createElement("div");
+  fontControls.className = "asr-font-controls";
+
+  const fontDecBtn = document.createElement("button");
+  fontDecBtn.className = "asr-font-btn";
+  fontDecBtn.type = "button";
+  fontDecBtn.dataset.fontAction = "decrease";
+  fontDecBtn.textContent = "−";
+  fontDecBtn.title = t("subtitle.menuFontDecrease");
+  fontDecBtn.setAttribute("aria-label", t("subtitle.menuFontDecrease"));
+
+  const fontValueEl = document.createElement("span");
+  fontValueEl.className = "asr-font-value";
+  fontValueEl.textContent = `${DEFAULT_MENU_FONT_SIZE}px`;
+
+  const fontIncBtn = document.createElement("button");
+  fontIncBtn.className = "asr-font-btn";
+  fontIncBtn.type = "button";
+  fontIncBtn.dataset.fontAction = "increase";
+  fontIncBtn.textContent = "+";
+  fontIncBtn.title = t("subtitle.menuFontIncrease");
+  fontIncBtn.setAttribute("aria-label", t("subtitle.menuFontIncrease"));
+
+  fontControls.append(fontDecBtn, fontValueEl, fontIncBtn);
+  fontRow.append(fontLabelEl, fontControls);
+
+  const divider = document.createElement("div");
+  divider.className = "asr-menu-divider";
+
+  // Section 3: Quick actions
+  const actionsWrap = document.createElement("div");
+  actionsWrap.className = "asr-menu-actions";
+
+  const createActionButton = (
+    action: string,
+    text: string,
+  ): HTMLButtonElement => {
+    const actionBtn = document.createElement("button");
+    actionBtn.className = "asr-action-btn";
+    actionBtn.type = "button";
+    actionBtn.setAttribute("role", "menuitem");
+    actionBtn.dataset.action = action;
+    actionBtn.textContent = text;
+    return actionBtn;
+  };
+
+  const toggleActionBtn = createActionButton(
+    "toggle",
+    t("subtitle.menuEnable"),
+  );
+  const exportSrtBtn = createActionButton(
+    "export-srt",
+    t("subtitle.menuExportSrt"),
+  );
+  const forceAsrBtn = createActionButton(
+    "force-asr",
+    t("subtitle.menuForceAsr"),
+  );
+
+  actionsWrap.append(toggleActionBtn, exportSrtBtn, forceAsrBtn);
+  menu.append(modeSection, fontRow, divider, actionsWrap);
+
+  shadow.append(style, btn, menu);
+  return {
+    btn,
+    labelEl,
+    menuRefs: {
+      menu,
+      modeHeadingEl,
+      modeButtons,
+      fontLabelEl,
+      fontDecBtn,
+      fontValueEl,
+      fontIncBtn,
+      toggleActionBtn,
+      exportSrtBtn,
+      forceAsrBtn,
+    },
+  };
+}
+
+function isEventInsideHost(host: HTMLElement, event: Event): boolean {
+  if (typeof event.composedPath === "function") {
+    const path = event.composedPath();
+    if (path.includes(host)) return true;
+    if (host.shadowRoot && path.includes(host.shadowRoot)) return true;
+  }
+  const target = event.target;
+  return (
+    target instanceof Node &&
+    (host.contains(target) || (host.shadowRoot?.contains(target) ?? false))
+  );
+}
+
+function clampMenuToViewport(menu: HTMLDivElement): void {
+  menu.style.left = "";
+  menu.style.right = "";
+  const rect = menu.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  if (rect.left < 8) {
+    menu.style.right = "auto";
+    menu.style.left = "0";
+    const afterRect = menu.getBoundingClientRect();
+    if (vw > 0 && afterRect.right > vw - 8) {
+      const overflowRight = afterRect.right - (vw - 8);
+      menu.style.left = `${Math.round(-overflowRight)}px`;
+    }
+  } else if (vw > 0 && rect.right > vw - 8) {
+    menu.style.left = "auto";
+    menu.style.right = "0";
+  }
+}
+
+function applyHostDockStyle(
+  host: HTMLDivElement,
+  dockMode: "control-bar" | "floating",
+  theme?: ControlBarTheme,
+): void {
+  host.dataset.dock = dockMode;
+  if (dockMode === "control-bar") {
+    if (theme) {
+      host.dataset.playerTheme = theme;
+    } else {
+      delete host.dataset.playerTheme;
+    }
+    delete host.dataset.revealed;
+    const isYouTube = theme === "youtube";
+    host.style.cssText = [
+      "position:relative",
+      "overflow:visible",
+      "display:inline-flex",
+      "align-items:center",
+      "justify-content:center",
+      isYouTube ? "vertical-align:top" : "vertical-align:middle",
+      "height:100%",
+      isYouTube ? "width:44px" : "width:36px",
+      isYouTube ? "min-width:40px" : "min-width:32px",
+      "padding:0",
+      isYouTube ? "margin:0" : "margin:0 2px",
+      "border:0",
+      "background-color:transparent",
+      "pointer-events:auto",
+      "flex:0 0 auto",
+      "z-index:auto",
+    ].join(";");
+  } else {
+    delete host.dataset.playerTheme;
+    host.dataset.revealed = host.dataset.revealed === "1" ? "1" : "0";
+    host.style.cssText = [
+      "position:absolute",
+      "bottom:48px",
+      "right:12px",
+      "overflow:visible",
+      "z-index:2147483640",
+      host.dataset.revealed === "1" ? "pointer-events:auto" : "pointer-events:none",
+    ].join(";");
+  }
+}
+
+export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer {
   if (!opts.enabled) return () => undefined;
 
+  let hasAsrConfigured = opts.hasAsrConfigured ?? true;
   const mounted = new Map<HTMLVideoElement, MountedAsrState>();
   const activePorts = new Set<{ disconnect(): void }>();
   let disposed = false;
+
+  const applyButtonVisual = (
+    state: MountedAsrState,
+    status: MountedAsrState["status"],
+    retranscribing = false,
+  ): void => {
+    const { btn, labelEl } = state;
+    btn.dataset.state = status;
+    btn.dataset.busy = status === "busy" ? "1" : "0";
+    btn.disabled = status === "busy";
+    let labelText: string;
+    let titleText: string;
+    if (status === "busy") {
+      labelText = retranscribing
+        ? t("subtitle.asrRetranscribing")
+        : t("subtitle.asrTranscribing");
+      titleText = t("subtitle.asrBusyTitle");
+    } else if (status === "active") {
+      labelText = t("subtitle.asrActive");
+      titleText = t("subtitle.asrActiveTitle");
+    } else if (status === "hidden") {
+      labelText = t("subtitle.asrHidden");
+      titleText = t("subtitle.asrHiddenTitle");
+    } else {
+      labelText = t("subtitle.asrIdle");
+      titleText = t("subtitle.asrIdleTitle");
+    }
+    labelEl.textContent = labelText;
+    btn.title = titleText;
+    btn.setAttribute("aria-label", labelText);
+    if (state.dockMode === "floating" && status === "busy") {
+      state.host.dataset.revealed = "1";
+      state.host.style.pointerEvents = "auto";
+    }
+  };
+
+  const getEffectiveStyle = (
+    state: MountedAsrState,
+  ): { mode: SubtitleDisplayMode; fontSize: number } => {
+    const provided = opts.getSubtitleStyle?.();
+    if (provided) {
+      return {
+        mode: provided.mode,
+        fontSize: clampFontSize(provided.fontSize),
+      };
+    }
+    return {
+      mode: state.localMode,
+      fontSize: clampFontSize(state.localFontSize),
+    };
+  };
+
+  const syncMenuUi = (
+    video: HTMLVideoElement,
+    state: MountedAsrState,
+  ): void => {
+    const {
+      modeHeadingEl,
+      modeButtons,
+      fontLabelEl,
+      fontDecBtn,
+      fontValueEl,
+      fontIncBtn,
+      toggleActionBtn,
+      exportSrtBtn,
+      forceAsrBtn,
+    } = state.menuRefs;
+
+    const { mode, fontSize } = getEffectiveStyle(state);
+    state.localMode = mode;
+    state.localFontSize = fontSize;
+
+    modeHeadingEl.textContent = t("subtitle.menuMode");
+    modeButtons.dual.textContent = t("subtitle.menuDual");
+    modeButtons["translation-only"].textContent = t(
+      "subtitle.menuTranslationOnly",
+    );
+    modeButtons["source-only"].textContent = t("subtitle.menuSourceOnly");
+    for (const [btnMode, modeBtn] of Object.entries(modeButtons) as Array<
+      [SubtitleDisplayMode, HTMLButtonElement]
+    >) {
+      const active = btnMode === mode;
+      modeBtn.dataset.active = active ? "1" : "0";
+      modeBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+
+    fontLabelEl.textContent = t("subtitle.menuFontSize");
+    fontValueEl.textContent = `${fontSize}px`;
+    const decLabel = t("subtitle.menuFontDecrease");
+    const incLabel = t("subtitle.menuFontIncrease");
+    fontDecBtn.title = decLabel;
+    fontDecBtn.setAttribute("aria-label", decLabel);
+    fontIncBtn.title = incLabel;
+    fontIncBtn.setAttribute("aria-label", incLabel);
+    fontDecBtn.disabled = fontSize <= FONT_SIZE_MIN;
+    fontIncBtn.disabled = fontSize >= FONT_SIZE_MAX;
+
+    if (state.status === "busy") {
+      toggleActionBtn.textContent = t("subtitle.asrTranscribing");
+      toggleActionBtn.disabled = true;
+    } else if (state.status === "active") {
+      toggleActionBtn.textContent = t("subtitle.menuHide");
+      toggleActionBtn.disabled = false;
+    } else if (state.status === "hidden") {
+      toggleActionBtn.textContent = t("subtitle.menuShow");
+      toggleActionBtn.disabled = false;
+    } else {
+      toggleActionBtn.textContent = t("subtitle.menuEnable");
+      toggleActionBtn.disabled = false;
+    }
+
+    const cues = opts.getCurrentCues?.(video) ?? state.baseCues;
+    const hasCues = cues.length > 0;
+    exportSrtBtn.textContent = t("subtitle.menuExportSrt");
+    exportSrtBtn.disabled = !hasCues;
+    exportSrtBtn.dataset.disabled = hasCues ? "0" : "1";
+
+    forceAsrBtn.textContent = t("subtitle.menuForceAsr");
+    forceAsrBtn.hidden = !hasAsrConfigured;
+    forceAsrBtn.disabled = !hasAsrConfigured || state.status === "busy";
+
+    state.btn.setAttribute("aria-expanded", state.menuOpen ? "true" : "false");
+  };
+
+  const syncHostVisibility = (
+    video: HTMLVideoElement,
+    state: MountedAsrState,
+  ): void => {
+    const hasNative = Boolean(opts.hasNativeSession?.(video));
+    if (state.status !== "busy") {
+      if (hasNative) {
+        const visible = opts.isSessionVisible?.(video) ?? true;
+        const nextStatus = visible ? "active" : "hidden";
+        if (state.status !== nextStatus) {
+          state.status = nextStatus;
+          applyButtonVisual(state, nextStatus);
+        }
+      } else if (state.baseCues.length === 0 && state.status !== "idle") {
+        state.status = "idle";
+        applyButtonVisual(state, "idle");
+      }
+    }
+
+    const shouldShow =
+      hasAsrConfigured ||
+      hasNative ||
+      Boolean(opts.canActivateNativeSubtitles?.(video)) ||
+      state.baseCues.length > 0 ||
+      state.status === "busy";
+
+    if (!shouldShow && state.menuOpen) {
+      state.closeMenu();
+    }
+
+    const nextVisible = shouldShow ? "1" : "0";
+    if (state.host.dataset.visible !== nextVisible) {
+      state.host.dataset.visible = nextVisible;
+    }
+    const nextDisplay = !shouldShow
+      ? "none"
+      : state.dockMode === "control-bar"
+        ? "inline-flex"
+        : "block";
+    if (state.host.style.display !== nextDisplay) {
+      state.host.style.display = nextDisplay;
+    }
+    syncMenuUi(video, state);
+  };
+
+  const attachFloatingHover = (
+    container: HTMLElement,
+    state: MountedAsrState,
+  ): void => {
+    if (state.hoverContainer === container && state.cleanupHover) return;
+    state.cleanupHover?.();
+    state.hoverContainer = container;
+
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let pointerOverHost = false;
+    let pointerOverContainer = false;
+
+    const clearHideTimer = (): void => {
+      if (hideTimer !== undefined) {
+        clearTimeout(hideTimer);
+        hideTimer = undefined;
+      }
+    };
+
+    const setRevealed = (revealed: boolean): void => {
+      if (state.dockMode !== "floating") return;
+      const keep =
+        revealed ||
+        state.status === "busy" ||
+        pointerOverHost ||
+        state.menuOpen;
+      state.host.dataset.revealed = keep ? "1" : "0";
+      state.host.style.pointerEvents = keep ? "auto" : "none";
+    };
+
+    const revealTemporarily = (): void => {
+      setRevealed(true);
+      clearHideTimer();
+      if (!pointerOverHost && state.status !== "busy" && !state.menuOpen) {
+        hideTimer = setTimeout(() => {
+          hideTimer = undefined;
+          setRevealed(false);
+        }, FLOATING_AUTO_HIDE_MS);
+      }
+    };
+
+    const onContainerPointerMove = (): void => {
+      pointerOverContainer = true;
+      revealTemporarily();
+    };
+    const onContainerMouseEnter = (): void => {
+      pointerOverContainer = true;
+      revealTemporarily();
+    };
+    const onContainerMouseLeave = (): void => {
+      pointerOverContainer = false;
+      clearHideTimer();
+      pointerOverHost = false;
+      setRevealed(false);
+    };
+    const onHostMouseEnter = (): void => {
+      pointerOverHost = true;
+      clearHideTimer();
+      setRevealed(true);
+    };
+    const onHostMouseLeave = (): void => {
+      pointerOverHost = false;
+      revealTemporarily();
+    };
+
+    state.onMenuClosed = () => {
+      if (state.dockMode !== "floating") return;
+      if (!pointerOverContainer && !pointerOverHost) {
+        clearHideTimer();
+        setRevealed(false);
+      } else {
+        revealTemporarily();
+      }
+    };
+
+    container.addEventListener("pointermove", onContainerPointerMove, {
+      passive: true,
+    });
+    container.addEventListener("mouseenter", onContainerMouseEnter);
+    container.addEventListener("mouseleave", onContainerMouseLeave);
+    state.host.addEventListener("mouseenter", onHostMouseEnter);
+    state.host.addEventListener("mouseleave", onHostMouseLeave);
+    setRevealed(false);
+
+    state.cleanupHover = () => {
+      clearHideTimer();
+      container.removeEventListener("pointermove", onContainerPointerMove);
+      container.removeEventListener("mouseenter", onContainerMouseEnter);
+      container.removeEventListener("mouseleave", onContainerMouseLeave);
+      state.host.removeEventListener("mouseenter", onHostMouseEnter);
+      state.host.removeEventListener("mouseleave", onHostMouseLeave);
+      state.hoverContainer = undefined;
+      state.onMenuClosed = undefined;
+      state.cleanupHover = undefined;
+    };
+  };
+
+  const placeHostInControlBar = (
+    host: HTMLDivElement,
+    mount: ControlBarMount,
+  ): void => {
+    const { container, insertBefore, preferPrepend } = mount;
+    if (insertBefore && insertBefore.parentElement === container) {
+      if (host.parentElement === container && host.nextSibling === insertBefore) {
+        return;
+      }
+      container.insertBefore(host, insertBefore);
+      return;
+    }
+    if (host.parentElement === container) return;
+    if (preferPrepend && container.firstChild) {
+      container.insertBefore(host, container.firstChild);
+    } else {
+      container.append(host);
+    }
+  };
 
   const syncMountContainer = (
     video: HTMLVideoElement,
     state: MountedAsrState,
   ): void => {
-    const container = resolveMountContainer(video);
+    const controlBar = resolveControlBarMount(video);
+    if (controlBar) {
+      if (state.dockMode !== "control-bar") {
+        state.closeMenu();
+      }
+      state.cleanupHover?.();
+      releasePositionedContainer(state.positionedContainer);
+      state.positionedContainer = undefined;
+      const needsDockStyle =
+        state.dockMode !== "control-bar" ||
+        state.host.dataset.playerTheme !== controlBar.theme;
+      state.dockMode = "control-bar";
+      if (needsDockStyle) {
+        applyHostDockStyle(state.host, "control-bar", controlBar.theme);
+      }
+      placeHostInControlBar(state.host, controlBar);
+      syncHostVisibility(video, state);
+      return;
+    }
+
+    const container = resolveFloatingMountContainer(video);
     if (!container) return;
+    const dockChanged = state.dockMode !== "floating";
+    if (dockChanged) {
+      state.closeMenu();
+    }
+    state.dockMode = "floating";
+    if (dockChanged) {
+      applyHostDockStyle(state.host, "floating");
+    }
     if (state.host.parentElement !== container) {
       releasePositionedContainer(state.positionedContainer);
       state.positionedContainer = acquirePositionedContainer(container)
@@ -269,37 +1535,16 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         : undefined;
       container.append(state.host);
     }
-  };
-
-  const applyButtonVisual = (
-    btn: HTMLButtonElement,
-    status: MountedAsrState["status"],
-    retranscribing = false,
-  ): void => {
-    btn.dataset.state = status;
-    btn.dataset.busy = status === "busy" ? "1" : "0";
-    btn.disabled = status === "busy";
-    if (status === "busy") {
-      btn.textContent = retranscribing
-        ? t("subtitle.asrRetranscribing")
-        : t("subtitle.asrTranscribing");
-      btn.title = t("subtitle.asrBusyTitle");
-    } else if (status === "active") {
-      btn.textContent = t("subtitle.asrActive");
-      btn.title = t("subtitle.asrActiveTitle");
-    } else if (status === "hidden") {
-      btn.textContent = t("subtitle.asrHidden");
-      btn.title = t("subtitle.asrHiddenTitle");
-    } else {
-      btn.textContent = t("subtitle.asrIdle");
-      btn.title = t("subtitle.asrIdleTitle");
-    }
+    attachFloatingHover(container, state);
+    syncHostVisibility(video, state);
   };
 
   const unmountVideo = (
     video: HTMLVideoElement,
     state: MountedAsrState,
   ): void => {
+    state.closeMenu();
+    state.cleanupHover?.();
     state.cleanupListeners();
     if (state.activePort) {
       activePorts.delete(state.activePort);
@@ -322,6 +1567,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
   ): void => {
     const nextKey = getVideoSourceKey(video);
     if (nextKey === state.mediaKey) return;
+    state.closeMenu();
     state.mediaKey = nextKey;
     if (state.activePort) {
       activePorts.delete(state.activePort);
@@ -335,105 +1581,162 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
     if (state.baseCues.length || state.status !== "idle") {
       state.baseCues = [];
       state.status = "idle";
-      applyButtonVisual(state.btn, "idle");
+      applyButtonVisual(state, "idle");
     }
+    syncHostVisibility(video, state);
   };
 
   const mountButtonOnVideo = (video: HTMLVideoElement): void => {
     if (disposed || mounted.has(video) || isDecorativeLoopVideo(video)) return;
-    const container = resolveMountContainer(video);
-    if (!container) return;
-    const positionedContainer = acquirePositionedContainer(container)
-      ? container
-      : undefined;
+    const controlBar = resolveControlBarMount(video);
+    const floatingContainer = controlBar
+      ? null
+      : resolveFloatingMountContainer(video);
+    if (!controlBar && !floatingContainer) return;
 
     const host = document.createElement("div");
     host.dataset.byok = "video-asr-btn";
-    host.style.cssText = [
-      "position:absolute",
-      "top:12px",
-      "right:12px",
-      "z-index:2147483640",
-      "pointer-events:auto",
-    ].join(";");
+    const { btn, labelEl, menuRefs } = buildShadowUi(host);
 
-    const shadow = host.attachShadow({ mode: "open" });
-    shadow.innerHTML = `
-      <style>
-        .asr-pill {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 5px 12px;
-          border: 1px solid rgba(212, 132, 106, 0.45);
-          border-radius: 999px;
-          color: #faf4ee;
-          background: rgba(30, 26, 23, 0.84);
-          backdrop-filter: blur(8px);
-          font: 600 12px/1.2 system-ui, "PingFang SC", sans-serif;
-          letter-spacing: 0.01em;
-          cursor: pointer;
-          opacity: 0.56;
-          transition: opacity 160ms ease, transform 120ms ease, background 160ms ease, border-color 160ms ease;
-          box-shadow: 0 4px 14px rgba(18, 12, 8, 0.34);
-        }
-        .asr-pill::before {
-          content: "";
-          width: 6px;
-          height: 6px;
-          border-radius: 999px;
-          background: #d4846a;
-          flex-shrink: 0;
-        }
-        .asr-pill:hover,
-        .asr-pill[data-busy="1"],
-        .asr-pill[data-state="active"] {
-          opacity: 1;
-        }
-        .asr-pill:hover {
-          border-color: rgba(212, 132, 106, 0.82);
-        }
-        .asr-pill[data-state="active"] {
-          background: linear-gradient(135deg, rgba(181, 73, 53, 0.94), rgba(212, 132, 106, 0.9));
-          border-color: rgba(255, 239, 230, 0.38);
-          color: #fffaf6;
-        }
-        .asr-pill[data-state="active"]::before {
-          background: #fff4ec;
-        }
-        .asr-pill[data-state="hidden"] {
-          background: rgba(30, 26, 23, 0.7);
-          border-style: dashed;
-          border-color: rgba(212, 132, 106, 0.62);
-          color: #e6d8cc;
-          opacity: 0.72;
-        }
-        .asr-pill[data-state="hidden"]::before {
-          background: rgba(212, 132, 106, 0.5);
-        }
-        .asr-pill:active {
-          transform: scale(0.96);
-        }
-        .asr-pill:disabled {
-          cursor: wait;
-          opacity: 0.92;
-        }
-        @media (prefers-color-scheme: light) {
-          .asr-pill[data-state="idle"] {
-            background: rgba(250, 246, 240, 0.88);
-            color: #241e1a;
-            border-color: rgba(181, 73, 53, 0.38);
-            box-shadow: 0 4px 14px rgba(42, 26, 18, 0.18);
-          }
-          .asr-pill[data-state="idle"]::before {
-            background: #b54935;
-          }
-        }
-      </style>
-      <button class="asr-pill" type="button" data-state="idle">AI 字幕</button>
-    `;
+    const dockMode: "control-bar" | "floating" = controlBar
+      ? "control-bar"
+      : "floating";
+    applyHostDockStyle(host, dockMode, controlBar?.theme);
 
-    const btn = shadow.querySelector<HTMLButtonElement>(".asr-pill")!;
+    const positionedContainer =
+      !controlBar && floatingContainer && acquirePositionedContainer(floatingContainer)
+        ? floatingContainer
+        : undefined;
+
+    const initialStyle = opts.getSubtitleStyle?.();
+    let closeMenuTimer: ReturnType<typeof setTimeout> | undefined;
+    let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+    let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
+    let suppressNextClick = false;
+    let suppressNextContextMenu = false;
+    let longPressOrigin: { x: number; y: number } | null = null;
+    let outsideListenersAttached = false;
+
+    const clearCloseMenuTimer = (): void => {
+      if (closeMenuTimer !== undefined) {
+        clearTimeout(closeMenuTimer);
+        closeMenuTimer = undefined;
+      }
+    };
+
+    const clearLongPressTimer = (): void => {
+      if (longPressTimer !== undefined) {
+        clearTimeout(longPressTimer);
+        longPressTimer = undefined;
+      }
+      longPressOrigin = null;
+    };
+
+    const clearSuppressClickTimer = (): void => {
+      if (suppressClickTimer !== undefined) {
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = undefined;
+      }
+    };
+
+    const onDocumentOutsidePointerDown = (e: Event): void => {
+      if (!state.menuOpen) return;
+      if (!isEventInsideHost(host, e)) {
+        closeMenu();
+      }
+    };
+
+    const onDocumentOutsideClick = (e: Event): void => {
+      if (!state.menuOpen) return;
+      if (!isEventInsideHost(host, e)) {
+        closeMenu();
+      }
+    };
+
+    const onDocumentKeyDown = (e: KeyboardEvent): void => {
+      if (!state.menuOpen) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+      }
+    };
+
+    const detachOutsideListeners = (): void => {
+      if (!outsideListenersAttached) return;
+      outsideListenersAttached = false;
+      document.removeEventListener(
+        "pointerdown",
+        onDocumentOutsidePointerDown,
+        true,
+      );
+      document.removeEventListener("click", onDocumentOutsideClick, true);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
+    };
+
+    const attachOutsideListeners = (): void => {
+      if (outsideListenersAttached) return;
+      outsideListenersAttached = true;
+      document.addEventListener(
+        "pointerdown",
+        onDocumentOutsidePointerDown,
+        true,
+      );
+      document.addEventListener("click", onDocumentOutsideClick, true);
+      document.addEventListener("keydown", onDocumentKeyDown, true);
+    };
+
+    const closeMenu = (): void => {
+      clearCloseMenuTimer();
+      detachOutsideListeners();
+      if (!state.menuOpen && menuRefs.menu.hidden) return;
+      state.menuOpen = false;
+      state.menuOpenSource = null;
+      menuRefs.menu.hidden = true;
+      menuRefs.menu.dataset.open = "0";
+      menuRefs.menu.style.left = "";
+      menuRefs.menu.style.right = "";
+      btn.setAttribute("aria-expanded", "false");
+      if (state.dockMode === "floating") {
+        host.style.zIndex = "2147483640";
+        state.onMenuClosed?.();
+      }
+    };
+
+    const openMenu = (source: "hover" | "explicit"): void => {
+      if (disposed || host.dataset.visible === "0") return;
+      clearCloseMenuTimer();
+      for (const [, other] of mounted) {
+        if (other !== state && other.menuOpen) {
+          other.closeMenu();
+        }
+      }
+      state.menuOpen = true;
+      state.menuOpenSource =
+        state.menuOpenSource === "explicit" ? "explicit" : source;
+      if (state.dockMode === "floating") {
+        host.dataset.revealed = "1";
+        host.style.pointerEvents = "auto";
+        host.style.zIndex = "2147483647";
+      }
+      syncMenuUi(video, state);
+      menuRefs.menu.hidden = false;
+      menuRefs.menu.dataset.open = "1";
+      clampMenuToViewport(menuRefs.menu);
+      attachOutsideListeners();
+    };
+
+    const scheduleHoverClose = (): void => {
+      if (!state.menuOpen || state.menuOpenSource !== "hover") return;
+      clearCloseMenuTimer();
+      closeMenuTimer = setTimeout(() => {
+        closeMenuTimer = undefined;
+        if (state.menuOpen && state.menuOpenSource === "hover") {
+          closeMenu();
+        }
+      }, MENU_CLOSE_DELAY_MS);
+    };
+
     const onSourceChange = (): void => {
       if (disposed) return;
       if (isDecorativeLoopVideo(video)) {
@@ -444,27 +1747,64 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
     };
     video.addEventListener("emptied", onSourceChange);
     video.addEventListener("loadstart", onSourceChange);
+
+    const onHostMenuMouseEnter = (): void => {
+      clearCloseMenuTimer();
+      if (!state.menuOpen) {
+        openMenu("hover");
+      }
+    };
+    const onHostMenuMouseLeave = (): void => {
+      scheduleHoverClose();
+    };
+    const onMenuMouseEnter = (): void => {
+      clearCloseMenuTimer();
+    };
+
+    host.addEventListener("mouseenter", onHostMenuMouseEnter);
+    host.addEventListener("mouseleave", onHostMenuMouseLeave);
+    menuRefs.menu.addEventListener("mouseenter", onMenuMouseEnter);
+
     const state: MountedAsrState = {
       host,
       btn,
+      labelEl,
+      menuRefs,
+      menuOpen: false,
+      menuOpenSource: null,
+      localMode: initialStyle?.mode ?? "dual",
+      localFontSize: clampFontSize(
+        initialStyle?.fontSize ?? DEFAULT_MENU_FONT_SIZE,
+      ),
       baseCues: [],
       status: "idle",
       mediaKey: getVideoSourceKey(video),
+      dockMode,
       positionedContainer,
+      closeMenu,
       cleanupListeners: () => {
+        clearCloseMenuTimer();
+        clearLongPressTimer();
+        clearSuppressClickTimer();
+        detachOutsideListeners();
+        host.removeEventListener("mouseenter", onHostMenuMouseEnter);
+        host.removeEventListener("mouseleave", onHostMenuMouseLeave);
+        menuRefs.menu.removeEventListener("mouseenter", onMenuMouseEnter);
         video.removeEventListener("emptied", onSourceChange);
         video.removeEventListener("loadstart", onSourceChange);
       },
     };
-    applyButtonVisual(btn, "idle");
+    applyButtonVisual(state, "idle");
     mounted.set(video, state);
 
     const requestAsr = (force: boolean): void => {
+      if (disposed || mounted.get(video) !== state || !video.isConnected) return;
       const requestMediaKey = getVideoSourceKey(video);
       state.mediaKey = requestMediaKey;
       const previousStatus = state.baseCues.length ? state.status : "idle";
       state.status = "busy";
-      applyButtonVisual(btn, "busy", force);
+      applyButtonVisual(state, "busy", force);
+      syncHostVisibility(video, state);
 
       const helper = getByokVideo();
       const mediaInfo = helper?.extractVideoMediaInfo?.(video) ?? {
@@ -492,7 +1832,16 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
 
         port.onMessage.addListener((raw: unknown) => {
           finish();
-          if (disposed || state.mediaKey !== requestMediaKey) return;
+          if (disposed || mounted.get(video) !== state || !video.isConnected) {
+            return;
+          }
+          if (
+            state.mediaKey !== requestMediaKey ||
+            getVideoSourceKey(video) !== requestMediaKey
+          ) {
+            resetVideoStateIfSourceChanged(video, state);
+            return;
+          }
           const res = raw as
             | {
                 ok?: boolean;
@@ -511,7 +1860,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
             !res.subtitleItems.length
           ) {
             state.status = previousStatus === "busy" ? "idle" : previousStatus;
-            applyButtonVisual(btn, state.status);
+            applyButtonVisual(state, state.status);
+            syncHostVisibility(video, state);
             showSubtitleNotice(
               res?.error || t("subtitle.asrFailed"),
               true,
@@ -526,7 +1876,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
           }));
           opts.onTrackReady(video, state.baseCues);
           state.status = "active";
-          applyButtonVisual(btn, "active");
+          applyButtonVisual(state, "active");
+          syncHostVisibility(video, state);
           showSubtitleNotice(
             t("subtitle.asrLoaded", {
               count: String(state.baseCues.length),
@@ -538,9 +1889,19 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         port.onDisconnect.addListener(() => {
           if (!settled) {
             finish();
-            if (disposed || state.mediaKey !== requestMediaKey) return;
+            if (disposed || mounted.get(video) !== state || !video.isConnected) {
+              return;
+            }
+            if (
+              state.mediaKey !== requestMediaKey ||
+              getVideoSourceKey(video) !== requestMediaKey
+            ) {
+              resetVideoStateIfSourceChanged(video, state);
+              return;
+            }
             state.status = previousStatus === "busy" ? "idle" : previousStatus;
-            applyButtonVisual(btn, state.status);
+            applyButtonVisual(state, state.status);
+            syncHostVisibility(video, state);
           }
         });
 
@@ -553,7 +1914,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         });
       } catch (err) {
         state.status = previousStatus === "busy" ? "idle" : previousStatus;
-        applyButtonVisual(btn, state.status);
+        applyButtonVisual(state, state.status);
+        syncHostVisibility(video, state);
         showSubtitleNotice(
           err instanceof Error ? err.message : t("subtitle.asrDisconnected"),
           true,
@@ -561,13 +1923,11 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       }
     };
 
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      e.preventDefault();
+    const runPrimaryButtonAction = (forceAsr: boolean): void => {
       resetVideoStateIfSourceChanged(video, state);
       if (state.status === "busy") return;
 
-      if (e.shiftKey) {
+      if (forceAsr) {
         requestAsr(true);
         return;
       }
@@ -578,7 +1938,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         );
         if (opts.onToggleVisibility?.(video, nextVisible)) {
           state.status = nextVisible ? "active" : "hidden";
-          applyButtonVisual(btn, state.status);
+          applyButtonVisual(state, state.status);
+          syncHostVisibility(video, state);
           showSubtitleNotice(
             nextVisible
               ? t("subtitle.asrRestoredNotice")
@@ -591,7 +1952,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       if (state.status === "active" && state.baseCues.length) {
         opts.onToggleVisibility?.(video, false);
         state.status = "hidden";
-        applyButtonVisual(btn, "hidden");
+        applyButtonVisual(state, "hidden");
+        syncHostVisibility(video, state);
         showSubtitleNotice(t("subtitle.asrHiddenNotice"));
         return;
       }
@@ -602,7 +1964,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
           opts.onTrackReady(video, state.baseCues);
         }
         state.status = "active";
-        applyButtonVisual(btn, "active");
+        applyButtonVisual(state, "active");
+        syncHostVisibility(video, state);
         showSubtitleNotice(t("subtitle.asrRestoredNotice"));
         return;
       }
@@ -611,7 +1974,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         const nextVisible = state.status === "hidden";
         if (opts.onToggleVisibility(video, nextVisible)) {
           state.status = nextVisible ? "active" : "hidden";
-          applyButtonVisual(btn, state.status);
+          applyButtonVisual(state, state.status);
+          syncHostVisibility(video, state);
           showSubtitleNotice(
             nextVisible
               ? t("subtitle.asrRestoredNotice")
@@ -621,15 +1985,273 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         }
       }
 
-      requestAsr(false);
+      if (opts.tryActivateNativeSubtitles) {
+        const probeResult = opts.tryActivateNativeSubtitles(video);
+        if (typeof probeResult === "boolean") {
+          if (opts.hasNativeSession?.(video)) {
+            const visible = opts.isSessionVisible?.(video) ?? true;
+            state.status = visible ? "active" : "hidden";
+            applyButtonVisual(state, state.status);
+            syncHostVisibility(video, state);
+            return;
+          }
+          if (probeResult) {
+            return;
+          }
+          if (hasAsrConfigured) {
+            requestAsr(false);
+          }
+          return;
+        }
+
+        const requestMediaKey = getVideoSourceKey(video);
+        state.mediaKey = requestMediaKey;
+        const previousStatus = state.baseCues.length ? state.status : "idle";
+        state.status = "busy";
+        applyButtonVisual(state, "busy", false);
+        syncHostVisibility(video, state);
+
+        void probeResult
+          .then((activated) => {
+            if (disposed || mounted.get(video) !== state || !video.isConnected) {
+              return;
+            }
+            if (
+              state.mediaKey !== requestMediaKey ||
+              getVideoSourceKey(video) !== requestMediaKey
+            ) {
+              resetVideoStateIfSourceChanged(video, state);
+              return;
+            }
+            if (opts.hasNativeSession?.(video)) {
+              const visible = opts.isSessionVisible?.(video) ?? true;
+              state.status = visible ? "active" : "hidden";
+              applyButtonVisual(state, state.status);
+              syncHostVisibility(video, state);
+              return;
+            }
+            if (activated) {
+              state.status = previousStatus;
+              applyButtonVisual(state, state.status);
+              syncHostVisibility(video, state);
+              return;
+            }
+            state.status = previousStatus;
+            if (hasAsrConfigured) {
+              requestAsr(false);
+            } else {
+              applyButtonVisual(state, state.status);
+              syncHostVisibility(video, state);
+            }
+          })
+          .catch(() => {
+            if (disposed || mounted.get(video) !== state || !video.isConnected) {
+              return;
+            }
+            if (
+              state.mediaKey !== requestMediaKey ||
+              getVideoSourceKey(video) !== requestMediaKey
+            ) {
+              resetVideoStateIfSourceChanged(video, state);
+              return;
+            }
+            state.status = previousStatus;
+            if (hasAsrConfigured) {
+              requestAsr(false);
+            } else {
+              applyButtonVisual(state, state.status);
+              syncHostVisibility(video, state);
+            }
+          });
+        return;
+      }
+
+      if (hasAsrConfigured) {
+        requestAsr(false);
+      }
+    };
+
+    // Single click on icon button keeps exact existing behavior
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        if (!suppressNextContextMenu) clearSuppressClickTimer();
+        return;
+      }
+      runPrimaryButtonAction(e.shiftKey);
     });
 
-    container.append(host);
+    // Right-click on icon button opens/toggles quick popover cleanly
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearLongPressTimer();
+      if (suppressNextContextMenu) {
+        suppressNextContextMenu = false;
+        if (!suppressNextClick) clearSuppressClickTimer();
+        return;
+      }
+      if (state.menuOpen && state.menuOpenSource === "explicit") {
+        closeMenu();
+      } else {
+        openMenu("explicit");
+      }
+    });
+
+    // Touch long-press (~450ms) on icon button opens/toggles quick popover
+    const startLongPress = (clientX: number, clientY: number): void => {
+      if (longPressTimer !== undefined) return;
+      longPressOrigin = { x: clientX, y: clientY };
+      longPressTimer = setTimeout(() => {
+        longPressTimer = undefined;
+        longPressOrigin = null;
+        suppressNextClick = true;
+        suppressNextContextMenu = true;
+        clearSuppressClickTimer();
+        suppressClickTimer = setTimeout(() => {
+          suppressClickTimer = undefined;
+          suppressNextClick = false;
+          suppressNextContextMenu = false;
+        }, 500);
+        if (state.menuOpen && state.menuOpenSource === "explicit") {
+          closeMenu();
+        } else {
+          openMenu("explicit");
+        }
+      }, LONG_PRESS_MS);
+    };
+
+    const checkLongPressMove = (clientX: number, clientY: number): void => {
+      if (!longPressOrigin) return;
+      if (
+        Math.hypot(clientX - longPressOrigin.x, clientY - longPressOrigin.y) >
+        LONG_PRESS_MOVE_TOLERANCE_PX
+      ) {
+        clearLongPressTimer();
+      }
+    };
+
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") {
+        startLongPress(e.clientX, e.clientY);
+      }
+    });
+    btn.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") {
+        checkLongPressMove(e.clientX, e.clientY);
+      }
+    });
+    btn.addEventListener("pointerup", clearLongPressTimer);
+    btn.addEventListener("pointercancel", clearLongPressTimer);
+    btn.addEventListener(
+      "touchstart",
+      (e) => {
+        const touch = e.touches[0];
+        if (e.touches.length === 1 && touch) {
+          startLongPress(touch.clientX, touch.clientY);
+        } else {
+          clearLongPressTimer();
+        }
+      },
+      { passive: true },
+    );
+    btn.addEventListener(
+      "touchmove",
+      (e) => {
+        const touch = e.touches[0];
+        if (touch) checkLongPressMove(touch.clientX, touch.clientY);
+      },
+      { passive: true },
+    );
+    btn.addEventListener("touchend", clearLongPressTimer);
+    btn.addEventListener("touchcancel", clearLongPressTimer);
+
+    // Event isolation inside popover so player hotkeys/click/fullscreen never trigger
+    for (const evtName of [
+      "click",
+      "dblclick",
+      "mousedown",
+      "pointerdown",
+      "mouseup",
+      "pointerup",
+      "keydown",
+      "keyup",
+      "contextmenu",
+    ] as const) {
+      menuRefs.menu.addEventListener(evtName, (e) => {
+        e.stopPropagation();
+        if (evtName === "keydown" && (e as KeyboardEvent).key === "Escape") {
+          e.preventDefault();
+          closeMenu();
+        }
+      });
+    }
+
+    // Section 1: Display mode segmented buttons
+    for (const [modeKey, modeBtn] of Object.entries(
+      menuRefs.modeButtons,
+    ) as Array<[SubtitleDisplayMode, HTMLButtonElement]>) {
+      modeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        state.localMode = modeKey;
+        opts.onStylePatch?.({ mode: modeKey });
+        syncMenuUi(video, state);
+      });
+    }
+
+    // Section 2: Font size - / +
+    const adjustFontSize = (delta: number): void => {
+      const current = getEffectiveStyle(state).fontSize;
+      const next = clampFontSize(current + delta);
+      if (next === current) return;
+      state.localFontSize = next;
+      opts.onStylePatch?.({ fontSize: next });
+      syncMenuUi(video, state);
+    };
+
+    menuRefs.fontDecBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustFontSize(-FONT_SIZE_STEP);
+    });
+    menuRefs.fontIncBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustFontSize(FONT_SIZE_STEP);
+    });
+
+    // Section 3: Quick action buttons
+    menuRefs.toggleActionBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      closeMenu();
+      runPrimaryButtonAction(false);
+    });
+    menuRefs.exportSrtBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (menuRefs.exportSrtBtn.disabled) return;
+      closeMenu();
+      opts.onExportSrt?.(video);
+    });
+    menuRefs.forceAsrBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (!hasAsrConfigured || state.status === "busy") return;
+      closeMenu();
+      requestAsr(true);
+    });
+
+    if (controlBar) {
+      placeHostInControlBar(host, controlBar);
+    } else if (floatingContainer) {
+      floatingContainer.append(host);
+      attachFloatingHover(floatingContainer, state);
+    }
+    syncHostVisibility(video, state);
   };
 
   const onFullscreenChange = (): void => {
     if (disposed) return;
     for (const [video, state] of mounted) {
+      state.closeMenu();
       if (!video.isConnected) {
         unmountVideo(video, state);
         continue;
@@ -645,6 +2267,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         unmountVideo(video, state);
       } else {
         resetVideoStateIfSourceChanged(video, state);
+        syncMountContainer(video, state);
       }
     }
 
@@ -704,6 +2327,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
 
   const onRouteChange = (): void => {
     for (const [video, state] of mounted) {
+      state.closeMenu();
       resetVideoStateIfSourceChanged(video, state);
     }
     if (mounted.size > 0 || document.getElementsByTagName("video").length > 0) {
@@ -715,13 +2339,23 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
   if (typeof MutationObserver !== "undefined" && document.documentElement) {
     observer = new MutationObserver((records) => {
       if (disposed) return;
+      let hasFloatingVideo = false;
+      for (const state of mounted.values()) {
+        if (state.dockMode === "floating") {
+          hasFloatingVideo = true;
+          break;
+        }
+      }
       for (const record of records) {
         if (mounted.size > 0 && record.removedNodes.length > 0) {
           scheduleScan();
           return;
         }
         for (const node of record.addedNodes) {
-          if (nodeContainsVideo(node)) {
+          if (
+            nodeContainsVideo(node) ||
+            (hasFloatingVideo && nodeContainsControlBar(node))
+          ) {
             scheduleScan();
             return;
           }
@@ -743,7 +2377,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
   window.addEventListener("yt-navigate-finish", onRouteChange);
   scanVideos();
 
-  return () => {
+  const dispose: AsrOverlayDisposer = () => {
     disposed = true;
     if (scanTimer !== undefined) {
       clearTimeout(scanTimer);
@@ -769,4 +2403,33 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       unmountVideo(video, state);
     }
   };
+
+  dispose.syncVideo = (media: HTMLMediaElement) => {
+    if (disposed || !(media instanceof HTMLVideoElement)) return;
+    const state = mounted.get(media);
+    if (state) {
+      resetVideoStateIfSourceChanged(media, state);
+      syncHostVisibility(media, state);
+    } else if (media.isConnected) {
+      scheduleScan();
+    }
+  };
+
+  dispose.syncAll = () => {
+    if (disposed) return;
+    for (const [video, state] of mounted) {
+      resetVideoStateIfSourceChanged(video, state);
+      syncHostVisibility(video, state);
+    }
+  };
+
+  dispose.setHasAsrConfigured = (configured: boolean) => {
+    if (disposed || hasAsrConfigured === configured) return;
+    hasAsrConfigured = configured;
+    for (const [video, state] of mounted) {
+      syncHostVisibility(video, state);
+    }
+  };
+
+  return dispose;
 }

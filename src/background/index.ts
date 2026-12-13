@@ -185,12 +185,16 @@ export function redactConfigForContent(config: Config): Config {
         : {}),
     };
   }
+  const asrConfigured = Boolean(
+    config.subtitle.asrApiUrl?.trim() && config.subtitle.asrApiKey?.trim(),
+  );
   return {
     ...config,
     services,
     subtitle: {
       ...config.subtitle,
       asrApiKey: "",
+      asrConfigured,
     },
   };
 }
@@ -234,9 +238,10 @@ async function saveConfigForContent(patch: ConfigPatch): Promise<Config> {
         "Content scripts are not allowed to modify subtitle.asrApiUrl.",
       );
     }
+    const { asrConfigured: _omittedAsrConfigured, ...subRest } = sub;
     sanitized.subtitle = {
       ...current.subtitle,
-      ...sub,
+      ...subRest,
       asrApiUrl: current.subtitle.asrApiUrl,
       asrApiKey: current.subtitle.asrApiKey,
     };

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   cleanup,
   fireEvent,
@@ -984,5 +986,48 @@ describe("Options", () => {
       expect(menuButtonToggle.disabled).toBe(true);
       expect(upscaleButtonToggle.disabled).toBe(true);
     });
+  });
+
+  it("keeps compact Toggle controls visible and unmatched by sr-only CSS rules across Options tabs", async () => {
+    const optionsCss = readFileSync(
+      resolve(process.cwd(), "src/ui/options/options.css"),
+      "utf8",
+    );
+    expect(optionsCss).not.toMatch(
+      /\.setting-row-control-compact\s+\.ui-toggle\s*>\s*span:first-child/,
+    );
+    expect(optionsCss).toMatch(
+      /\.setting-row-control-compact\s+\.ui-toggle\s*>\s*\.ui-toggle-label/,
+    );
+
+    const srOnlySelectors = Array.from(
+      optionsCss.matchAll(/([^{}]+)\{[^{}]*clip-path:\s*inset\(50%\)[^{}]*\}/g),
+      (match) => match[1]!.trim(),
+    );
+    expect(srOnlySelectors.length).toBeGreaterThan(0);
+
+    const { container } = render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const assertCompactTogglesVisible = (): number => {
+      const controls = container.querySelectorAll(
+        ".setting-row-control-compact .ui-toggle-control",
+      );
+      for (const control of controls) {
+        expect(control.querySelector('input[type="checkbox"]')).toBeTruthy();
+        expect(control.querySelector(".ui-toggle-track")).toBeTruthy();
+        for (const selector of srOnlySelectors) {
+          expect(control.matches(selector)).toBe(false);
+        }
+      }
+      return controls.length;
+    };
+
+    expect(assertCompactTogglesVisible()).toBeGreaterThanOrEqual(8);
+
+    for (const tabName of ["漫画 / 图片", "视频字幕", "交互与工具", "缓存 / 导入导出"]) {
+      fireEvent.click(screen.getByRole("tab", { name: tabName }));
+      expect(assertCompactTogglesVisible()).toBeGreaterThan(0);
+    }
   });
 });

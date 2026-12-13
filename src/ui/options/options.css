@@ -246,7 +246,7 @@ body {
   gap: 0;
 }
 
-.setting-row-control-compact .ui-toggle > span:first-child {
+.setting-row-control-compact .ui-toggle > .ui-toggle-label {
   position: absolute;
   width: 1px;
   height: 1px;

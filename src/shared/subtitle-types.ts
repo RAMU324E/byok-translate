@@ -34,6 +34,8 @@ export interface SubtitleConfig {
   asrApiKey: string;
   asrModel: string;
   asrLanguage: string;
+  /** Non-secret runtime flag populated by `redactConfigForContent`; never persisted. */
+  asrConfigured?: boolean;
 }
 
 export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {

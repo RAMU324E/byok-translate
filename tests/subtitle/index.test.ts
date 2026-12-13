@@ -1377,7 +1377,13 @@ describe("subtitle feature initialization", () => {
       createPlayableVideo();
       const dispose = initSubtitles({
         config: {
-          subtitle: { enabled: true, youtube: true, preTranslation: true, asrEnabled: true },
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "test-groq-key",
+          },
           sourceLanguage: "auto",
           targetLanguage: "zh-CN",
           translationLanguagePairs: [],
@@ -1531,6 +1537,1148 @@ describe("subtitle feature initialization", () => {
     } finally {
       updateTimeSpy.mockRestore();
       loadSpy.mockRestore();
+      restoreYt();
+    }
+  });
+
+  it("embeds subtitle button into YouTube .ytp-right-controls-left right before .ytp-subtitles-button without mutating control-bar position", async () => {
+    const restoreYt = setTestUrl("https://www.youtube.com/watch?v=dockyt1");
+    try {
+      const player = document.createElement("div");
+      player.id = "movie_player";
+      player.className = "html5-video-player";
+
+      const video = document.createElement("video");
+      video.getBoundingClientRect = () =>
+        ({
+          width: 960,
+          height: 540,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: 540,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
+
+      const rightControls = document.createElement("div");
+      rightControls.className = "ytp-right-controls";
+      const rightControlsLeft = document.createElement("div");
+      rightControlsLeft.className = "ytp-right-controls-left";
+      rightControlsLeft.style.position = "static";
+      const ccBtn = document.createElement("button");
+      ccBtn.className = "ytp-subtitles-button ytp-button";
+      ccBtn.setAttribute("aria-pressed", "true");
+      const settingsBtn = document.createElement("button");
+      settingsBtn.className = "ytp-settings-button ytp-button";
+      rightControlsLeft.append(ccBtn, settingsBtn);
+      rightControls.append(rightControlsLeft);
+      player.append(video, rightControls);
+      document.body.append(player);
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "test-groq-key",
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      const host = document.querySelector<HTMLElement>('[data-byok="video-asr-btn"]');
+      expect(host).not.toBeNull();
+      expect(host!.dataset.dock).toBe("control-bar");
+      expect(host!.dataset.playerTheme).toBe("youtube");
+      expect(host!.parentElement).toBe(rightControlsLeft);
+      expect(host!.nextElementSibling).toBe(ccBtn);
+      // Must NOT mutate control bar's CSS position
+      expect(rightControlsLeft.style.position).toBe("static");
+      // Shadow DOM must include icon SVG + label (constructed via DOM APIs, no innerHTML)
+      expect(host!.shadowRoot!.querySelector("svg.asr-icon")).not.toBeNull();
+      expect(host!.shadowRoot!.querySelector(".asr-pill")).not.toBeNull();
+
+      // Capturing native captions immediately marks the docked button active
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window,
+          data: {
+            source: "imt-subtitle-main",
+            type: "captured",
+            capture: {
+              adapterId: "youtube",
+              format: "auto",
+              url: "https://www.youtube.com/api/timedtext?v=dockyt1&lang=ja&fmt=json3",
+              body: JSON.stringify({
+                events: [
+                  { tStartMs: 0, dDurationMs: 3000, segs: [{ utf8: "テスト字幕" }] },
+                ],
+              }),
+            },
+          },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const pillBtn = host!.shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+      expect(pillBtn.dataset.state).toBe("active");
+
+      dispose();
+      expect(document.querySelector('[data-byok="video-asr-btn"]')).toBeNull();
+    } finally {
+      restoreYt();
+    }
+  });
+
+  it("embeds into Bilibili & Video.js bottom control bars and auto-hides generic HTML5 fallback until pointer moves", async () => {
+    // 1. Video.js player
+    const restoreVjs = setTestUrl("https://www.udemy.com/course/demo-1");
+    try {
+      const vjsRoot = document.createElement("div");
+      vjsRoot.className = "video-js";
+      const vjsVideo = document.createElement("video");
+      vjsVideo.getBoundingClientRect = () =>
+        ({
+          width: 800,
+          height: 450,
+          top: 0,
+          left: 0,
+          right: 800,
+          bottom: 450,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(vjsVideo, "readyState", { configurable: true, value: 2 });
+      const vjsBar = document.createElement("div");
+      vjsBar.className = "vjs-control-bar";
+      const fsBtn = document.createElement("button");
+      fsBtn.className = "vjs-fullscreen-control";
+      vjsBar.append(fsBtn);
+      vjsRoot.append(vjsVideo, vjsBar);
+      document.body.append(vjsRoot);
+
+      // 2. Generic HTML5 <video> with no control bar
+      const genericVideo = createPlayableVideo();
+      const genericContainer = genericVideo.parentElement!;
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "test-groq-key",
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      const vjsHost = vjsBar.querySelector<HTMLElement>('[data-byok="video-asr-btn"]');
+      expect(vjsHost).not.toBeNull();
+      expect(vjsHost!.dataset.dock).toBe("control-bar");
+      expect(vjsHost!.dataset.playerTheme).toBe("vjs");
+      expect(vjsHost!.nextElementSibling).toBe(fsBtn);
+
+      const genericHost = genericContainer.querySelector<HTMLElement>(
+        '[data-byok="video-asr-btn"]',
+      );
+      expect(genericHost).not.toBeNull();
+      expect(genericHost!.dataset.dock).toBe("floating");
+      // Anchored at bottom-right edge (never top: 12px) and hidden by default
+      expect(genericHost!.style.bottom).toBe("48px");
+      expect(genericHost!.style.top).toBe("");
+      expect(genericHost!.dataset.revealed).toBe("0");
+      expect(genericHost!.style.pointerEvents).toBe("none");
+
+      // Pointer movement over video container reveals pill; mouseleave hides immediately
+      genericContainer.dispatchEvent(new Event("pointermove"));
+      expect(genericHost!.dataset.revealed).toBe("1");
+      expect(genericHost!.style.pointerEvents).toBe("auto");
+
+      genericContainer.dispatchEvent(new Event("mouseleave"));
+      expect(genericHost!.dataset.revealed).toBe("0");
+      expect(genericHost!.style.pointerEvents).toBe("none");
+
+      dispose();
+    } finally {
+      restoreVjs();
+    }
+  });
+
+  it("hides subtitle button when Whisper ASR is unconfigured and no native captions exist, then shows on .refresh() with redacted asrConfigured=true and strips asrConfigured on persist", async () => {
+    const restoreUrl = setTestUrl("https://example.com/video-unconfigured");
+    try {
+      const video = createPlayableVideo();
+      const ctx = {
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: false,
+          },
+          sourceLanguage: "en",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext;
+      const dispose = initSubtitles(ctx);
+
+      const host = document.querySelector<HTMLElement>('[data-byok="video-asr-btn"]')!;
+      expect(host).not.toBeNull();
+      expect(video.isConnected).toBe(true);
+      expect(host.style.display).toBe("none");
+      expect(host.dataset.visible).toBe("0");
+
+      // Simulate production redacted config update: asrApiKey stays "" while asrConfigured becomes true
+      ctx.config.subtitle = {
+        ...ctx.config.subtitle,
+        asrApiKey: "",
+        asrConfigured: true,
+      };
+      dispose.refresh?.();
+      expect(host.style.display).not.toBe("none");
+      expect(host.dataset.visible).toBe("1");
+
+      // Persisting a subtitle setting must strip runtime-only asrConfigured from the setConfig patch
+      for (const listener of messageListeners) {
+        listener({ type: TOGGLE_SUBTITLE_PRETRANSLATION_MESSAGE });
+      }
+      expect(browserMock.runtime.sendMessage).toHaveBeenCalledTimes(1);
+      const sent = (
+        browserMock.runtime.sendMessage.mock.calls as unknown[][]
+      )[0]?.[0] as {
+        type: string;
+        patch: { subtitle: Record<string, unknown> };
+      };
+      expect(sent.type).toBe("setConfig");
+      expect("asrConfigured" in sent.patch.subtitle).toBe(false);
+
+      // Refreshing back to asrConfigured: false hides the host again
+      ctx.config.subtitle = {
+        ...ctx.config.subtitle,
+        asrConfigured: false,
+      };
+      dispose.refresh?.();
+      expect(host.style.display).toBe("none");
+      expect(host.dataset.visible).toBe("0");
+
+      dispose();
+    } finally {
+      restoreUrl();
+    }
+  });
+
+  it("activates existing YouTube native CC when off instead of jumping straight into Whisper ASR, and falls back to ASR only when no CC exists", async () => {
+    const restoreYt = setTestUrl("https://www.youtube.com/watch?v=ccfirst1");
+    const mockPort = {
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      runtime: { connect: vi.fn(() => mockPort) },
+    };
+    try {
+      const player = document.createElement("div");
+      player.id = "movie_player";
+      player.className = "html5-video-player";
+      const video = document.createElement("video");
+      video.getBoundingClientRect = () =>
+        ({
+          width: 960,
+          height: 540,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: 540,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
+
+      const rightControls = document.createElement("div");
+      rightControls.className = "ytp-right-controls-left";
+      const ccBtn = document.createElement("button");
+      ccBtn.className = "ytp-subtitles-button ytp-button";
+      ccBtn.setAttribute("aria-pressed", "false");
+      let ccClicked = false;
+      ccBtn.addEventListener("click", () => {
+        ccClicked = true;
+        ccBtn.setAttribute("aria-pressed", "true");
+        // Simulate YouTube player fetching timedtext once CC is clicked
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window,
+            data: {
+              source: "imt-subtitle-main",
+              type: "captured",
+              capture: {
+                adapterId: "youtube",
+                format: "auto",
+                url: "https://www.youtube.com/api/timedtext?v=ccfirst1&lang=ja&fmt=json3",
+                body: JSON.stringify({
+                  events: [
+                    { tStartMs: 0, dDurationMs: 3000, segs: [{ utf8: "原生CC字幕" }] },
+                  ],
+                }),
+              },
+            },
+          }),
+        );
+      });
+      rightControls.append(ccBtn);
+      player.append(video, rightControls);
+      document.body.append(player);
+
+      // Simulate MAIN-world probe reporting empty direct fetch (e.g. PoToken needed)
+      const onProbeReq = (event: MessageEvent<unknown>): void => {
+        const data = event.data as Record<string, unknown> | null;
+        if (
+          data?.source === "imt-subtitle-content" &&
+          data?.type === "probe-youtube-captions"
+        ) {
+          const reqVideoId = typeof data.videoId === "string" ? data.videoId : "";
+          queueMicrotask(() => {
+            window.dispatchEvent(
+              new MessageEvent("message", {
+                source: window,
+                data: {
+                  source: "imt-subtitle-main",
+                  type: "probe-youtube-captions-result",
+                  videoId: reqVideoId,
+                  found: false,
+                },
+              }),
+            );
+          });
+        }
+      };
+      window.addEventListener("message", onProbeReq);
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "test-groq-key",
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      // Flush capture-bridge script load so probe-youtube-captions posts immediately in jsdom
+      document
+        .querySelector('script[data-imt="subtitle-main"]')!
+        .dispatchEvent(new Event("load"));
+
+      try {
+        const pillBtn = document
+          .querySelector('[data-byok="video-asr-btn"]')!
+          .shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+        pillBtn.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        // Must have opened native YouTube CC and NEVER called Whisper ASR!
+        expect(ccClicked).toBe(true);
+        expect(mockPort.postMessage).not.toHaveBeenCalled();
+        expect(pillBtn.dataset.state).toBe("active");
+        expect(document.querySelector('[data-imt="subtitle-overlay"]')).not.toBeNull();
+      } finally {
+        dispose();
+      }
+
+      // Case 2: No native CC exists (CC button disabled + probe returns found: false) -> falls back to Whisper ASR
+      ccBtn.disabled = true;
+      ccBtn.setAttribute("aria-pressed", "false");
+      ccClicked = false;
+      const restoreYt2 = setTestUrl("https://www.youtube.com/watch?v=nocc999");
+      const disposeNoCc = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: true,
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+      document
+        .querySelector('script[data-imt="subtitle-main"]')!
+        .dispatchEvent(new Event("load"));
+
+      try {
+        const pillBtn2 = document
+          .querySelector('[data-byok="video-asr-btn"]')!
+          .shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+        pillBtn2.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        expect(ccClicked).toBe(false);
+        expect(mockPort.postMessage).toHaveBeenCalledTimes(1);
+      } finally {
+        window.removeEventListener("message", onProbeReq);
+        disposeNoCc();
+        restoreYt2();
+      }
+    } finally {
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+      restoreYt();
+    }
+  });
+
+  it("scopes YouTube CC button lookup to the video player container, ignores mismatched probe videoId, and cancels pending waits on SPA navigation", async () => {
+    const restoreYt = setTestUrl("https://www.youtube.com/watch?v=vidScoped1");
+    const mockPort = {
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      runtime: { connect: vi.fn(() => mockPort) },
+    };
+    try {
+      // A hidden/disabled preview player earlier in the DOM must NOT shadow #movie_player's real CC button
+      const previewPlayer = document.createElement("div");
+      previewPlayer.id = "inline-preview-player";
+      const previewCcBtn = document.createElement("button");
+      previewCcBtn.className = "ytp-subtitles-button";
+      previewCcBtn.disabled = true;
+      previewPlayer.append(previewCcBtn);
+      document.body.append(previewPlayer);
+
+      const player = document.createElement("div");
+      player.id = "movie_player";
+      player.className = "html5-video-player";
+      const video = document.createElement("video");
+      video.getBoundingClientRect = () =>
+        ({
+          width: 960,
+          height: 540,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: 540,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
+      const rightControls = document.createElement("div");
+      rightControls.className = "ytp-right-controls-left";
+      const realCcBtn = document.createElement("button");
+      realCcBtn.className = "ytp-subtitles-button ytp-button";
+      realCcBtn.setAttribute("aria-pressed", "false");
+      let realCcClicks = 0;
+      realCcBtn.addEventListener("click", () => {
+        realCcClicks += 1;
+      });
+      rightControls.append(realCcBtn);
+      player.append(video, rightControls);
+      document.body.append(player);
+
+      // Even with ASR unconfigured, button must be visible because #movie_player has a usable CC button
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: false,
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+      document
+        .querySelector('script[data-imt="subtitle-main"]')!
+        .dispatchEvent(new Event("load"));
+
+      const host = document.querySelector<HTMLElement>('[data-byok="video-asr-btn"]')!;
+      expect(host.dataset.visible).toBe("1");
+
+      const pillBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+      pillBtn.click();
+
+      // Send a stale probe-youtube-captions-result for a DIFFERENT videoId -> MUST be ignored (no ccBtn click yet)
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window,
+          data: {
+            source: "imt-subtitle-main",
+            type: "probe-youtube-captions-result",
+            videoId: "staleOtherVid",
+            found: false,
+          },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(realCcClicks).toBe(0);
+
+      // Navigate SPA while probeWait is still pending -> wait is aborted and stale ccBtn is NEVER clicked
+      const restoreYt2 = setTestUrl("https://www.youtube.com/watch?v=vidScoped2");
+      try {
+        window.dispatchEvent(new Event("yt-navigate-finish"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(realCcClicks).toBe(0);
+        expect(mockPort.postMessage).not.toHaveBeenCalled();
+      } finally {
+        restoreYt2();
+        dispose();
+      }
+    } finally {
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+      restoreYt();
+    }
+  });
+
+  it("isolates capturedMedia per video on multi-video pages, activates only the single best disabled HTML5 track, and guards detached video callbacks", async () => {
+    const restoreUrl = setTestUrl("https://example.com/multi-videos");
+    const mockPort = {
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      runtime: { connect: vi.fn(() => mockPort) },
+    };
+    try {
+      const video1 = createPlayableVideo();
+      const v1TrackEl = document.createElement("track");
+      v1TrackEl.kind = "subtitles";
+      Object.defineProperty(v1TrackEl, "track", {
+        configurable: true,
+        value: {
+          kind: "subtitles",
+          language: "en",
+          mode: "showing",
+          cues: {
+            0: { id: "v1c1", startTime: 0, endTime: 3, text: "Video one line." },
+            length: 1,
+          },
+        },
+      });
+      video1.append(v1TrackEl);
+
+      // Second video has 2 disabled tracks: zh-CN (target language) and en (non-target default)
+      const video2 = createPlayableVideo();
+      const zhTrack = {
+        kind: "subtitles",
+        language: "zh-CN",
+        mode: "disabled",
+        cues: { length: 0 },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      const enTrack = {
+        kind: "subtitles",
+        language: "en",
+        mode: "disabled",
+        cues: { length: 0 },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      Object.defineProperty(video2, "textTracks", {
+        configurable: true,
+        value: {
+          0: zhTrack,
+          1: enTrack,
+          length: 2,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: true,
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      // video1 has an active session; clicking video2's button must STILL try native tracks on video2
+      const host2 = video2.parentElement!.querySelector<HTMLElement>(
+        '[data-byok="video-asr-btn"]',
+      )!;
+      const btn2 = host2.shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+      btn2.click();
+
+      // Only the best non-target track (en) was flipped to "hidden"; zh-CN remained "disabled"
+      expect(enTrack.mode).toBe("hidden");
+      expect(zhTrack.mode).toBe("disabled");
+
+      // Detach video2 while tryActivateNativeSubtitles is still awaiting its 300ms settle window
+      // -> must NOT open a Whisper ASR port after unmount/detach!
+      video2.remove();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(mockPort.postMessage).not.toHaveBeenCalled();
+
+      dispose();
+    } finally {
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+      restoreUrl();
+    }
+  });
+
+  it("does not trigger spurious Whisper ASR when SPA pushState (imt:spa-url-changed) aborts a pending native subtitle probe", async () => {
+    const restoreUrl = setTestUrl("https://example.com/spa/video-a");
+    const mockPort = {
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      runtime: { connect: vi.fn(() => mockPort) },
+    };
+    try {
+      const video = createPlayableVideo();
+      const enTrack = {
+        kind: "subtitles",
+        language: "en",
+        mode: "disabled",
+        cues: { length: 0 },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      Object.defineProperty(video, "textTracks", {
+        configurable: true,
+        value: {
+          0: enTrack,
+          length: 1,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: true,
+          },
+          sourceLanguage: "auto",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      const pillBtn = video.parentElement!
+        .querySelector('[data-byok="video-asr-btn"]')!
+        .shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+      pillBtn.click();
+      expect(pillBtn.dataset.busy).toBe("1");
+
+      // Simulate SPA pushState navigation while native subtitle probe is still pending
+      const restoreUrl2 = setTestUrl("https://example.com/spa/video-b");
+      try {
+        window.dispatchEvent(new Event("imt:spa-url-changed"));
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(mockPort.postMessage).not.toHaveBeenCalled();
+        expect(pillBtn.dataset.state).toBe("idle");
+      } finally {
+        restoreUrl2();
+        dispose();
+      }
+    } finally {
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
+      restoreUrl();
+    }
+  });
+
+  it("opens quick-control popover on hover/contextmenu/long-press, closes on Escape/outside/mouseleave delay, clamps viewport overflow, and isolates events from player", () => {
+    vi.useFakeTimers();
+    const restoreYt = setTestUrl("https://www.youtube.com/watch?v=quickmenu1");
+    try {
+      const player = document.createElement("div");
+      player.id = "movie_player";
+      player.className = "html5-video-player";
+      const video = document.createElement("video");
+      video.getBoundingClientRect = () =>
+        ({
+          width: 960,
+          height: 540,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: 540,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
+
+      const rightControls = document.createElement("div");
+      rightControls.className = "ytp-right-controls-left";
+      const ccBtn = document.createElement("button");
+      ccBtn.className = "ytp-subtitles-button ytp-button";
+      rightControls.append(ccBtn);
+      player.append(video, rightControls);
+      document.body.append(player);
+
+      const playerClickSpy = vi.fn();
+      const playerKeySpy = vi.fn();
+      const playerKeyUpSpy = vi.fn();
+      const playerMouseDownSpy = vi.fn();
+      const playerPointerUpSpy = vi.fn();
+      player.addEventListener("click", playerClickSpy);
+      player.addEventListener("keydown", playerKeySpy);
+      player.addEventListener("keyup", playerKeyUpSpy);
+      player.addEventListener("mousedown", playerMouseDownSpy);
+      player.addEventListener("pointerup", playerPointerUpSpy);
+
+      const innerHtmlSetterSpy = vi.fn();
+      const origInnerHtml = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "innerHTML",
+      );
+      Object.defineProperty(Element.prototype, "innerHTML", {
+        configurable: true,
+        get() {
+          return origInnerHtml?.get?.call(this) ?? "";
+        },
+        set(val: string) {
+          innerHtmlSetterSpy(val);
+          origInnerHtml?.set?.call(this, val);
+        },
+      });
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: true,
+          },
+          sourceLanguage: "en",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext);
+
+      try {
+        const host = rightControls.querySelector<HTMLElement>(
+          '[data-byok="video-asr-btn"]',
+        )!;
+        expect(host).not.toBeNull();
+        expect(host.style.position).toBe("relative");
+        expect(host.style.overflow).toBe("visible");
+        const shadow = host.shadowRoot!;
+        const pillBtn = shadow.querySelector<HTMLButtonElement>(".asr-pill")!;
+        const menu = shadow.querySelector<HTMLDivElement>(".asr-menu")!;
+        expect(menu.hidden).toBe(true);
+        expect(innerHtmlSetterSpy).not.toHaveBeenCalled();
+
+        // Viewport left-edge overflow check on open
+        let leftRectCall = 0;
+        menu.getBoundingClientRect = () => {
+          leftRectCall += 1;
+          return (
+            leftRectCall === 1
+              ? { left: -40, right: 172, width: 212, height: 180, top: 100, bottom: 280, x: -40, y: 100, toJSON: () => ({}) }
+              : { left: 12, right: 224, width: 212, height: 180, top: 100, bottom: 280, x: 12, y: 100, toJSON: () => ({}) }
+          ) as DOMRect;
+        };
+
+        // 1. Hover opens menu & aligns left: 0 when overflowing left edge
+        host.dispatchEvent(new MouseEvent("mouseenter"));
+        expect(menu.hidden).toBe(false);
+        expect(menu.dataset.open).toBe("1");
+        expect(menu.style.left).toBe("0px");
+        expect(menu.style.right).toBe("auto");
+
+        // 2. Mouseleave uses ~180ms grace delay; re-entering menu cancels close
+        host.dispatchEvent(new MouseEvent("mouseleave"));
+        vi.advanceTimersByTime(100);
+        expect(menu.hidden).toBe(false);
+        menu.dispatchEvent(new MouseEvent("mouseenter"));
+        vi.advanceTimersByTime(200);
+        expect(menu.hidden).toBe(false);
+
+        // Leaving host without re-entering closes after 180ms
+        host.dispatchEvent(new MouseEvent("mouseleave"));
+        vi.advanceTimersByTime(200);
+        expect(menu.hidden).toBe(true);
+
+        // 3. Right-click (contextmenu) opens menu and prevents default
+        const ctxEvt = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+        });
+        pillBtn.dispatchEvent(ctxEvt);
+        expect(ctxEvt.defaultPrevented).toBe(true);
+        expect(menu.hidden).toBe(false);
+
+        // Clicking/mousedown/pointerup/keydown/keyup inside popover must NOT bubble to player
+        const dualBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-mode="dual"]',
+        )!;
+        dualBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        dualBtn.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+        dualBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        dualBtn.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "k", bubbles: true }),
+        );
+        dualBtn.dispatchEvent(
+          new KeyboardEvent("keyup", { key: "k", bubbles: true }),
+        );
+        expect(playerMouseDownSpy).not.toHaveBeenCalled();
+        expect(playerPointerUpSpy).not.toHaveBeenCalled();
+        expect(playerClickSpy).not.toHaveBeenCalled();
+        expect(playerKeySpy).not.toHaveBeenCalled();
+        expect(playerKeyUpSpy).not.toHaveBeenCalled();
+
+        // 4. Escape closes menu
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+        expect(menu.hidden).toBe(true);
+
+        // 5. Outside pointerdown closes menu
+        pillBtn.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+        );
+        expect(menu.hidden).toBe(false);
+        const outsideEvent =
+          typeof PointerEvent !== "undefined"
+            ? new PointerEvent("pointerdown", { bubbles: true })
+            : new Event("pointerdown", { bubbles: true });
+        document.body.dispatchEvent(outsideEvent);
+        expect(menu.hidden).toBe(true);
+
+        // 6. Touch long-press (~450ms) opens menu and is NOT self-canceled by trailing contextmenu or click
+        const touchStart = new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 10,
+          clientY: 10,
+        });
+        Object.defineProperty(touchStart, "pointerType", { value: "touch" });
+        pillBtn.dispatchEvent(touchStart);
+        vi.advanceTimersByTime(460);
+        expect(menu.hidden).toBe(false);
+        const postLongPressCtx = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+        });
+        pillBtn.dispatchEvent(postLongPressCtx);
+        expect(postLongPressCtx.defaultPrevented).toBe(true);
+        expect(menu.hidden).toBe(false);
+        pillBtn.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+        // Trailing synthetic click after long-press must be ignored (stays idle, does not trigger toggle)
+        pillBtn.click();
+        expect(pillBtn.dataset.state).toBe("idle");
+        expect(menu.hidden).toBe(false);
+
+        // 7. Early browser contextmenu before 450ms cancels pending long-press so menu stays open
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+        expect(menu.hidden).toBe(true);
+        const earlyTouchStart = new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 10,
+          clientY: 10,
+        });
+        Object.defineProperty(earlyTouchStart, "pointerType", { value: "touch" });
+        pillBtn.dispatchEvent(earlyTouchStart);
+        vi.advanceTimersByTime(300);
+        const earlyCtx = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+        });
+        pillBtn.dispatchEvent(earlyCtx);
+        expect(earlyCtx.defaultPrevented).toBe(true);
+        expect(menu.hidden).toBe(false);
+        // Advancing past 450ms must NOT fire the cancelled long-press timer to close the menu
+        vi.advanceTimersByTime(200);
+        expect(menu.hidden).toBe(false);
+
+        // Zero TrustedHTML innerHTML usage across all interactions
+        expect(innerHtmlSetterSpy).not.toHaveBeenCalled();
+      } finally {
+        if (origInnerHtml) {
+          Object.defineProperty(Element.prototype, "innerHTML", origInnerHtml);
+        }
+        dispose();
+      }
+    } finally {
+      restoreYt();
+    }
+  });
+
+  it("live-updates subtitle mode & font size from quick popover, clamps 12-48px, persists without asrConfigured, exports SRT, handles Force ASR, and syncs on .refresh()", async () => {
+    const restoreYt = setTestUrl("https://www.youtube.com/watch?v=quickact1");
+    const mockPort = {
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn() },
+    };
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      runtime: { connect: vi.fn(() => mockPort) },
+    };
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectUrlSpy = vi.fn(() => "blob:mock-srt");
+    const revokeObjectUrlSpy = vi.fn();
+    URL.createObjectURL = createObjectUrlSpy;
+    URL.revokeObjectURL = revokeObjectUrlSpy;
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    try {
+      const video = createPlayableVideo();
+      const genericContainer = video.parentElement!;
+      const ctx = {
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            mode: "dual" as const,
+            fontSize: 24,
+            asrEnabled: true,
+            asrApiKey: "",
+            asrConfigured: true,
+          },
+          sourceLanguage: "en",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(async (text: string) => `ZH:${text}`),
+      } as unknown as FeatureContext;
+
+      const dispose = initSubtitles(ctx);
+      try {
+        const host = genericContainer.querySelector<HTMLElement>(
+          '[data-byok="video-asr-btn"]',
+        )!;
+        const shadow = host.shadowRoot!;
+        const pillBtn = shadow.querySelector<HTMLButtonElement>(".asr-pill")!;
+        const menu = shadow.querySelector<HTMLDivElement>(".asr-menu")!;
+        const exportBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-action="export-srt"]',
+        )!;
+        const forceAsrBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-action="force-asr"]',
+        )!;
+        const transOnlyBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-mode="translation-only"]',
+        )!;
+        const sourceOnlyBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-mode="source-only"]',
+        )!;
+        const fontDecBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-font-action="decrease"]',
+        )!;
+        const fontIncBtn = shadow.querySelector<HTMLButtonElement>(
+          '[data-font-action="increase"]',
+        )!;
+        const fontValueEl = shadow.querySelector<HTMLElement>(".asr-font-value")!;
+
+        // Open menu in floating mode -> keeps floating host revealed even on container mouseleave
+        pillBtn.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+        );
+        expect(menu.hidden).toBe(false);
+        expect(host.dataset.revealed).toBe("1");
+        expect(host.style.pointerEvents).toBe("auto");
+        genericContainer.dispatchEvent(new Event("mouseleave"));
+        expect(host.dataset.revealed).toBe("1");
+        expect(host.style.pointerEvents).toBe("auto");
+
+        // With 0 cues, Export SRT must be disabled; Force ASR is visible when asrConfigured=true
+        expect(exportBtn.disabled).toBe(true);
+        expect(forceAsrBtn.hidden).toBe(false);
+
+        // Deliver a native subtitle track so SubtitleRenderer mounts and cues exist
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window,
+            data: {
+              source: "imt-subtitle-main",
+              type: "captured",
+              capture: {
+                adapterId: "youtube",
+                format: "auto",
+                url: "https://www.youtube.com/api/timedtext?v=quickact1&lang=en&fmt=json3",
+                body: JSON.stringify({
+                  events: [
+                    {
+                      tStartMs: 0,
+                      dDurationMs: 4000,
+                      segs: [{ utf8: "Burned-in test line" }],
+                    },
+                  ],
+                }),
+              },
+            },
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        Object.defineProperty(video, "currentTime", {
+          configurable: true,
+          value: 1,
+        });
+        video.dispatchEvent(new Event("timeupdate"));
+
+        const overlay = document.querySelector<HTMLElement>(
+          '[data-imt="subtitle-overlay"]',
+        )!;
+        const overlayRoot = overlay.shadowRoot!;
+        const sourceEl = overlayRoot.querySelector<HTMLElement>(".source")!;
+        const translationEl =
+          overlayRoot.querySelector<HTMLElement>(".translation")!;
+        const captionEl = overlayRoot.querySelector<HTMLElement>(".caption")!;
+        expect(sourceEl.hidden).toBe(false);
+        expect(translationEl.hidden).toBe(false);
+        expect(exportBtn.disabled).toBe(false);
+
+        // Switch to 仅译文 -> hides .source, keeps .translation visible, persists without asrConfigured
+        browserMock.runtime.sendMessage.mockClear();
+        transOnlyBtn.click();
+        expect(transOnlyBtn.dataset.active).toBe("1");
+        expect(sourceEl.hidden).toBe(true);
+        expect(translationEl.hidden).toBe(false);
+        expect(browserMock.runtime.sendMessage).toHaveBeenCalledTimes(1);
+        const modePatchMsg = (
+          browserMock.runtime.sendMessage.mock.calls as unknown[][]
+        )[0]?.[0] as {
+          type: string;
+          patch: { subtitle: Record<string, unknown> };
+        };
+        expect(modePatchMsg.type).toBe("setConfig");
+        expect(modePatchMsg.patch.subtitle.mode).toBe("translation-only");
+        expect("asrConfigured" in modePatchMsg.patch.subtitle).toBe(false);
+
+        // Adjust font size via + / - and verify live .caption fontSize + clamping (12..48)
+        fontIncBtn.click();
+        expect(fontValueEl.textContent).toBe("26px");
+        expect(captionEl.style.fontSize).toBe("26px");
+        for (let i = 0; i < 15; i += 1) fontIncBtn.click();
+        expect(fontValueEl.textContent).toBe("48px");
+        expect(captionEl.style.fontSize).toBe("48px");
+        expect(fontIncBtn.disabled).toBe(true);
+        for (let i = 0; i < 25; i += 1) fontDecBtn.click();
+        expect(fontValueEl.textContent).toBe("12px");
+        expect(captionEl.style.fontSize).toBe("12px");
+        expect(fontDecBtn.disabled).toBe(true);
+
+        // .refresh() syncs updated mode & fontSize from Options into popover UI
+        ctx.config.subtitle = {
+          ...ctx.config.subtitle,
+          mode: "source-only",
+          fontSize: 32,
+          asrConfigured: false,
+        };
+        dispose.refresh?.();
+        expect(sourceOnlyBtn.dataset.active).toBe("1");
+        expect(fontValueEl.textContent).toBe("32px");
+        expect(captionEl.style.fontSize).toBe("32px");
+        expect(sourceEl.hidden).toBe(false);
+        expect(translationEl.hidden).toBe(true);
+        // When asrConfigured becomes false, Force Whisper ASR button is hidden
+        expect(forceAsrBtn.hidden).toBe(true);
+
+        // Export bilingual SRT triggers Blob download and closes menu
+        exportBtn.click();
+        expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+        expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+        expect(menu.hidden).toBe(true);
+
+        // Re-enable asrConfigured, open menu, and click Force Whisper ASR -> postMessage({ force: true })
+        ctx.config.subtitle = {
+          ...ctx.config.subtitle,
+          asrConfigured: true,
+        };
+        dispose.refresh?.();
+        pillBtn.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+        );
+        expect(forceAsrBtn.hidden).toBe(false);
+        forceAsrBtn.click();
+        expect(menu.hidden).toBe(true);
+        expect(mockPort.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ force: true }),
+        );
+      } finally {
+        dispose();
+      }
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
       restoreYt();
     }
   });

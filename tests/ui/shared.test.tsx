@@ -88,6 +88,50 @@ describe("shared UI primitives", () => {
     expect(onToggle).toHaveBeenCalledWith(true);
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
+
+  it("renders Toggle with explicit label class and preserves control markup when hideLabel is set", () => {
+    const onVisibleToggle = vi.fn();
+    const onHiddenToggle = vi.fn();
+    const { container } = render(
+      <div>
+        <Toggle
+          checked={false}
+          label="Visible Switch"
+          onChange={onVisibleToggle}
+        />
+        <Toggle
+          checked={true}
+          label="Compact Switch"
+          hideLabel
+          onChange={onHiddenToggle}
+        />
+      </div>,
+    );
+
+    const toggles = container.querySelectorAll("label.ui-toggle");
+    expect(toggles).toHaveLength(2);
+
+    const visibleToggle = toggles[0]!;
+    expect(visibleToggle.querySelector(".ui-toggle-label")?.textContent).toBe(
+      "Visible Switch",
+    );
+    expect(visibleToggle.querySelector(".ui-toggle-control")).toBeTruthy();
+    expect(visibleToggle.querySelector(".ui-toggle-track")).toBeTruthy();
+
+    const compactToggle = toggles[1]!;
+    expect(compactToggle.querySelector(".ui-toggle-label")).toBeNull();
+    const control = compactToggle.querySelector(".ui-toggle-control");
+    expect(control).toBeTruthy();
+    expect(control?.classList.contains("ui-toggle-label")).toBe(false);
+    expect(control?.querySelector(".ui-toggle-track")).toBeTruthy();
+
+    const compactInput = screen.getByRole("checkbox", {
+      name: "Compact Switch",
+    }) as HTMLInputElement;
+    expect(compactInput.checked).toBe(true);
+    fireEvent.click(compactInput);
+    expect(onHiddenToggle).toHaveBeenCalledWith(false);
+  });
 });
 
 describe("i18n", () => {
