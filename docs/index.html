@@ -534,7 +534,7 @@
         </div>
 
         <p class="meta-line" data-i18n="hero.meta">
-          429 built-in manga sites · Local ONNX WASM / WebGPU 2× upscale · Auto-detects EN / 中文 / 日本語 UI · 860 unit tests passing
+          434 built-in manga sites · Decoupled 3-tier offline 2× upscale (WebGPU / WASM) · Auto-detects EN / 中文 / 日本語 UI · 1,027 unit tests passing
         </p>
       </div>
 
@@ -643,7 +643,7 @@
                 loading="lazy"
               />
               <figcaption data-i18n-html="cap.video1">
-                <strong>Dual video subtitles &amp; SRT export.</strong> Translates live subtitles on YouTube, Bilibili, and Netflix with optional local ASR fallback and one-click bilingual <code>.srt</code> export.
+                <strong>Native bottom-bar subtitles &amp; quick popover.</strong> Embedded into YouTube, Vimeo, Bilibili, Video.js, Twitch, Plyr, and JW Player control bars (zero video obstruction). Hover or right-click to switch Bilingual / Translation / Original, tune font size, or export bilingual <code>.srt</code>; prefers native CC before falling back to local Whisper ASR.
               </figcaption>
             </figure>
 
@@ -689,9 +689,9 @@
               </p>
             </div>
             <div class="cap">
-              <h3 data-i18n="feat.2.t">Local ONNX detection + multimodal vision</h3>
+              <h3 data-i18n="feat.2.t">Local ONNX detection + decoupled 2× super-resolution</h3>
               <p data-i18n="feat.2.p">
-                Quantized RT-DETR v4-s INT8 locates bubbles and floating text locally in WASM (including sliding-window slicing for long vertical webtoons) before calling your vision model.
+                Quantized RT-DETR v4-s INT8 locates bubbles and floating text locally in WASM (with sliding-window slicing for webtoons), paired with a decoupled 3-tier offline 2× upscaler (WebGPU / WASM) that can also upscale Chinese manga standalone.
               </p>
             </div>
             <div class="cap">
@@ -701,15 +701,15 @@
               </p>
             </div>
             <div class="cap">
-              <h3 data-i18n="feat.4.t">Documents, EPUB, PDF &amp; offline re-rendering</h3>
+              <h3 data-i18n="feat.4.t">Documents, glossaries &amp; offline Studio</h3>
               <p data-i18n="feat.4.p">
-                Includes built-in local PDF, EPUB, and subtitle translators plus a Local Manga Studio where you can adjust bubble copy, orientation, or font scale and re-render instantaneously offline.
+                Includes local PDF, EPUB, and subtitle translators, Immersive Translate JSON / CSV glossary import, plus a Local Manga Studio with upscale-only mode and zero-API offline bubble re-rendering.
               </p>
             </div>
           </div>
 
           <p class="providers-line" data-i18n-html="feat.providers">
-            <strong>Compatible endpoints:</strong> OpenAI (Chat &amp; Responses API), Nebius Token Factory (OpenAI-compatible), Google Gemini, Anthropic Claude, DeepSeek, Ollama / vLLM / custom Base URL, plus Google / Bing / DeepL for web text.
+            <strong>Compatible endpoints:</strong> OpenAI (Chat &amp; Responses API), Nebius Token Factory (OpenAI-compatible), Google Gemini, Anthropic Claude, DeepSeek, Ollama / vLLM / custom Base URL, plus Google / Bing for web text.
           </p>
         </div>
       </section>
@@ -785,7 +785,7 @@
           "hero.dlZip": "Download v0.3.6 for Chrome / Edge (.zip)",
           "hero.dlCrx": "Android Edge Canary (.crx)",
           "hero.source": "Source on GitHub ↗",
-          "hero.meta": "429 built-in manga sites · Local ONNX WASM / WebGPU 2× upscale · Auto-detects EN / 中文 / 日本語 UI · 860 unit tests passing",
+          "hero.meta": "434 built-in manga sites · Decoupled 3-tier offline 2× upscale (WebGPU / WASM) · Auto-detects EN / 中文 / 日本語 UI · 1,027 unit tests passing",
           "demos.title": "In practice",
           "demos.sub": "Click any image to view at full resolution.",
           "tab.manga": "Manga & Comics",
@@ -797,19 +797,19 @@
           "cap.web1": "<strong>Layout-preserving bilingual web translation.</strong> Formulas, code blocks, and tables stay intact on arXiv, GitHub, X, and documentation sites. Press <code>Alt+T</code> to switch between bilingual and translated-only.",
           "cap.web2": "<strong>Context-aware prompts.</strong> Automatically adapts translation style for technical docs, academic papers, social posts, and fiction.",
           "cap.web3": "<strong>Selection dictionary &amp; side panel.</strong> Highlight any phrase for streaming contextual explanations, pronunciation, or follow-up questions.",
-          "cap.video1": "<strong>Dual video subtitles &amp; SRT export.</strong> Translates live subtitles on YouTube, Bilibili, and Netflix with optional local ASR fallback and one-click bilingual <code>.srt</code> export.",
+          "cap.video1": "<strong>Native bottom-bar subtitles &amp; quick popover.</strong> Embedded into YouTube, Vimeo, Bilibili, Video.js, Twitch, Plyr, and JW Player control bars (zero video obstruction). Hover or right-click to switch Bilingual / Translation / Original, tune font size, or export bilingual <code>.srt</code>; prefers native CC before falling back to local Whisper ASR.",
           "cap.video2": "<strong>Local Manga &amp; Scanned PDF Studio.</strong> Import <code>.cbz</code>, <code>.zip</code>, scanned <code>.pdf</code>, or image folders, edit any bubble locally with zero extra API calls, and export clean volumes.",
           "cap.video3": "<strong>Direct BYOK controls.</strong> Switch translation engines, target languages, site rules, and clear recent cache from a single lightweight popup.",
           "feat.title": "What it does differently",
           "feat.1.t": "Direct browser-to-API, zero middleman",
           "feat.1.p": "Your API keys stay in local extension storage and talk directly to your provider. No sign-in wall, no subscription markup, and no telemetry server sitting in between.",
-          "feat.2.t": "Local ONNX detection + multimodal vision",
-          "feat.2.p": "Quantized RT-DETR v4-s INT8 locates bubbles and floating text locally in WASM (including sliding-window slicing for long vertical webtoons) before calling your vision model.",
+          "feat.2.t": "Local ONNX detection + decoupled 2× super-resolution",
+          "feat.2.p": "Quantized RT-DETR v4-s INT8 locates bubbles and floating text locally in WASM (with sliding-window slicing for webtoons), paired with a decoupled 3-tier offline 2× upscaler (WebGPU / WASM) that can also upscale Chinese manga standalone.",
           "feat.3.t": "Catalog guards & same-language circuit breaker",
           "feat.3.p": "Automatically skips homepages, cover grids, and backdrops. On mixed-language sites, local page-level language checks stop translation automatically if a chapter is already in your target language.",
-          "feat.4.t": "Documents, EPUB, PDF & offline re-rendering",
-          "feat.4.p": "Includes built-in local PDF, EPUB, and subtitle translators plus a Local Manga Studio where you can adjust bubble copy, orientation, or font scale and re-render instantaneously offline.",
-          "feat.providers": "<strong>Compatible endpoints:</strong> OpenAI (Chat &amp; Responses API), Nebius Token Factory (OpenAI-compatible), Google Gemini, Anthropic Claude, DeepSeek, Ollama / vLLM / custom Base URL, plus Google / Bing / DeepL for web text.",
+          "feat.4.t": "Documents, glossaries & offline Studio",
+          "feat.4.p": "Includes local PDF, EPUB, and subtitle translators, Immersive Translate JSON / CSV glossary import, plus a Local Manga Studio with upscale-only mode and zero-API offline bubble re-rendering.",
+          "feat.providers": "<strong>Compatible endpoints:</strong> OpenAI (Chat &amp; Responses API), Nebius Token Factory (OpenAI-compatible), Google Gemini, Anthropic Claude, DeepSeek, Ollama / vLLM / custom Base URL, plus Google / Bing for web text.",
           "install.title": "Try it in a minute",
           "install.sub": "No account required — works on Chrome, Edge, and Android Edge Canary.",
           "install.1.t": "Download and load unpacked",
@@ -835,7 +835,7 @@
           "hero.dlZip": "下载 v0.3.6 桌面版 (.zip)",
           "hero.dlCrx": "安卓 Edge Canary (.crx)",
           "hero.source": "查看 GitHub 源码 ↗",
-          "hero.meta": "内置 429 个漫画站规则 · 本地 ONNX WASM / WebGPU 三档 2× 超分 · 中/英/日界面自适应 · 860 项自动化测试通过",
+          "hero.meta": "内置 434 个漫画站规则 · 独立三档离线 2× 超分（WebGPU / WASM）· 中/英/日界面自适应 · 1027 项自动化测试通过",
           "demos.title": "实机效果",
           "demos.sub": "点击任意截图可放大查看原图。",
           "tab.manga": "漫画与图片",
@@ -847,18 +847,18 @@
           "cap.web1": "<strong>保留排版的网页与论文双语翻译。</strong> 兼容 arXiv 数学公式、GitHub 代码块与复杂表格，按 <code>Alt+T</code> 随时在双语对照与仅译文间切换。",
           "cap.web2": "<strong>分场景专家提示词。</strong> 按站点自动切换技术文档、学术论文、社媒帖子与小说同人翻译风格，保留代码标识符不被误翻。",
           "cap.web3": "<strong>流式划词词典与侧边栏追问。</strong> 选中词句即时给出语境释义、例句与朗读，支持在侧边栏继续上下文追问。",
-          "cap.video1": "<strong>双语视频字幕与 SRT 导出。</strong> 实时翻译 YouTube、Bilibili、Netflix 字幕，可选本地 ASR 兜底，支持一键导出双语 <code>.srt</code>。",
+          "cap.video1": "<strong>原生底栏视频字幕与快捷菜单。</strong> 直接嵌入 YouTube、Vimeo、B 站、Video.js、Twitch、Plyr、JW Player 底栏（零遮挡画面）；悬停或右键实时切换双语 / 仅译文 / 仅原文、调字号或导出双语 <code>.srt</code>，优先原生 CC 再按需回退本地 Whisper ASR。",
           "cap.video2": "<strong>本地漫画 / 扫描版 PDF 工作台。</strong> 导入 <code>.cbz</code>、<code>.zip</code>、扫描 <code>.pdf</code> 或图片目录，支持零 API 消耗本地气泡精修重绘与整本导出。",
           "cap.video3": "<strong>轻量直控弹窗。</strong> 切换引擎、目标语言、站点规则，以及一键清除近 30 分钟网页与漫画双端缓存。",
           "feat.title": "设计思路",
           "feat.1.t": "浏览器直连接口，彻底 BYOK",
           "feat.1.p": "密钥仅保存在本地浏览器存储中，所有请求直接发往你配置的服务商接口，无账号体系、无会员抽成、无统计上报。",
-          "feat.2.t": "本地端侧检测 + 多模态视觉翻译",
-          "feat.2.p": "内置量化版 RT-DETR v4-s INT8 在 WASM 端侧毫秒级定位气泡与浮空字（含长条漫滑窗切片），再交由视觉模型完成语境化翻译。",
+          "feat.2.t": "本地端侧检测 + 独立三档 2× 本地超分",
+          "feat.2.p": "内置量化版 RT-DETR v4-s INT8 在 WASM 端侧定位气泡与浮空字（含长条漫滑窗切片），并配备与翻译完全解耦的三档离线 2× 超分（WebGPU / WASM），可单独给中文漫画超分。",
           "feat.3.t": "目录页防误翻与同语种自动熔断",
           "feat.3.p": "自动跳过首页封面网格、作品详情页和模糊背景图；在混合语种漫画站上，本地判定整页已是目标语言时自动停翻并还原，避免白耗额度。",
-          "feat.4.t": "本地文档翻译与零 API 二次精修",
-          "feat.4.p": "内置本地 PDF、EPUB、字幕文件翻译器，并在本地漫画工作台提供纯离线气泡改字、横竖排切换与字号缩放即时重绘。",
+          "feat.4.t": "本地文档、术语表导入与离线工作台",
+          "feat.4.p": "内置本地 PDF、EPUB、字幕翻译器，支持导入沉浸式翻译 JSON / CSV 术语表，并在本地漫画工作台提供仅 2× 超分模式与零 API 离线气泡精修重绘。",
           "feat.providers": "<strong>支持接口：</strong> OpenAI（Chat / Responses API）、Nebius Token Factory（OpenAI 兼容）、Google Gemini、Anthropic Claude、DeepSeek、Ollama / vLLM / 任意兼容 Base URL，以及网页端免 Key 免费引擎。",
           "install.title": "一分钟上手",
           "install.sub": "免注册直接装，支持桌面 Chrome / Edge 与安卓 Edge Canary。",
