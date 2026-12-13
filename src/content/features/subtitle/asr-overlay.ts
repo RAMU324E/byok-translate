@@ -136,10 +136,18 @@ const PLAYER_CONTROL_BAR_RULES: readonly ControlBarRule[] = [
     theme: "vimeo",
     rootSelector: ".vp-player-layout, .player, #player, [data-player]",
     barSelectors: [
+      '[class*="ControlBarButtonsAndMenus_module_wrapper"]',
+      '[class*="ControlBarButtonsAndMenus_module_collapsibleContent"]',
       '[class*="PlayBar_module_rightControls"]',
       '[class*="ControlBar_module_right"]',
       ".vp-controls .vp-controls-wrapper",
       ".vp-controls",
+    ],
+    insertBeforeSelectors: [
+      'button[aria-label*="CC" i]',
+      'button[aria-label*="Caption" i]',
+      'button[aria-label*="Subtitle" i]',
+      '[data-testid="cc-button"]',
     ],
     preferPrepend: true,
   },
@@ -294,6 +302,16 @@ function resolveControlBarMount(
             insertBefore = anchor;
             break;
           }
+          if (bar.contains(anchor)) {
+            let directChild: Element | null = anchor;
+            while (directChild && directChild.parentElement !== bar) {
+              directChild = directChild.parentElement;
+            }
+            if (directChild && directChild.parentElement === bar) {
+              insertBefore = directChild;
+              break;
+            }
+          }
         } catch {
           // Ignore selector errors.
         }
@@ -443,6 +461,7 @@ interface ShadowMenuRefs {
 
 interface MountedAsrState {
   host: HTMLDivElement;
+  menuPortal: HTMLDivElement;
   btn: HTMLButtonElement;
   labelEl: HTMLSpanElement;
   menuRefs: ShadowMenuRefs;
@@ -605,9 +624,16 @@ const SHADOW_STYLES = `
 
 :host([data-dock="control-bar"][data-player-theme="bilibili"]) .asr-icon,
 :host([data-dock="control-bar"][data-player-theme="vjs"]) .asr-icon,
+:host([data-dock="control-bar"][data-player-theme="vimeo"]) .asr-icon,
 :host([data-dock="control-bar"][data-player-theme="plyr"]) .asr-icon {
   width: 18px;
   height: 18px;
+}
+
+:host([data-dock="control-bar"][data-player-theme="vimeo"]) .asr-pill {
+  min-width: 28px;
+  min-height: 24px;
+  padding: 0 4px;
 }
 
 :host([data-dock="control-bar"]) .asr-pill:hover,
@@ -712,12 +738,19 @@ const SHADOW_STYLES = `
     box-shadow: 0 4px 14px rgba(42, 26, 18, 0.18);
   }
 }
+`;
+
+const MENU_PORTAL_STYLES = `
+:host {
+  all: initial;
+  font-family: system-ui, "PingFang SC", -apple-system, sans-serif;
+}
 
 /* Quick-control popover menu (Warm Charcoal + Terracotta accent) */
 .asr-menu {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  right: -8px;
+  position: fixed;
+  left: 0;
+  top: 0;
   z-index: 2147483647;
   min-width: 228px;
   width: max-content;
@@ -745,19 +778,21 @@ const SHADOW_STYLES = `
   display: none;
 }
 
-/* Transparent hover bridge between icon button and popover */
+/* Transparent hover bridge between icon button and portal popover */
 .asr-menu::after {
   content: "";
   position: absolute;
   left: -4px;
   right: -4px;
   top: 100%;
-  height: 14px;
+  height: 12px;
   background: transparent;
+  pointer-events: auto;
 }
 
-:host([data-dock="floating"]) .asr-menu {
-  right: 0;
+.asr-menu[data-placement="below"]::after {
+  top: auto;
+  bottom: 100%;
 }
 
 .asr-menu-section {
@@ -958,7 +993,10 @@ function createSubtitleIconSvg(): SVGSVGElement {
   return svg;
 }
 
-function buildShadowUi(host: HTMLDivElement): {
+function buildShadowUi(
+  host: HTMLDivElement,
+  menuPortal: HTMLDivElement,
+): {
   btn: HTMLButtonElement;
   labelEl: HTMLSpanElement;
   menuRefs: ShadowMenuRefs;
@@ -985,6 +1023,11 @@ function buildShadowUi(host: HTMLDivElement): {
   labelEl.textContent = "AI 字幕";
 
   btn.append(icon, spinner, labelEl);
+  shadow.append(style, btn);
+
+  const portalShadow = menuPortal.attachShadow({ mode: "open" });
+  const portalStyle = document.createElement("style");
+  portalStyle.textContent = MENU_PORTAL_STYLES;
 
   const menu = document.createElement("div");
   menu.className = "asr-menu";
@@ -1103,7 +1146,7 @@ function buildShadowUi(host: HTMLDivElement): {
   actionsWrap.append(toggleActionBtn, exportSrtBtn, forceAsrBtn);
   menu.append(modeSection, fontRow, divider, actionsWrap);
 
-  shadow.append(style, btn, menu);
+  portalShadow.append(portalStyle, menu);
   return {
     btn,
     labelEl,
@@ -1122,36 +1165,79 @@ function buildShadowUi(host: HTMLDivElement): {
   };
 }
 
-function isEventInsideHost(host: HTMLElement, event: Event): boolean {
+function getPortalMountRoot(): HTMLElement {
+  const fsEl = getFullscreenElement();
+  return fsEl instanceof HTMLElement ? fsEl : document.documentElement;
+}
+
+function isEventInsideElement(el: HTMLElement, event: Event): boolean {
   if (typeof event.composedPath === "function") {
     const path = event.composedPath();
-    if (path.includes(host)) return true;
-    if (host.shadowRoot && path.includes(host.shadowRoot)) return true;
+    if (path.includes(el)) return true;
+    if (el.shadowRoot && path.includes(el.shadowRoot)) return true;
   }
   const target = event.target;
   return (
     target instanceof Node &&
-    (host.contains(target) || (host.shadowRoot?.contains(target) ?? false))
+    (el.contains(target) || (el.shadowRoot?.contains(target) ?? false))
   );
 }
 
-function clampMenuToViewport(menu: HTMLDivElement): void {
-  menu.style.left = "";
-  menu.style.right = "";
-  const rect = menu.getBoundingClientRect();
-  if (rect.width <= 0) return;
+function isEventInsideHost(
+  host: HTMLElement,
+  menuPortal: HTMLElement,
+  event: Event,
+): boolean {
+  return (
+    isEventInsideElement(host, event) ||
+    isEventInsideElement(menuPortal, event)
+  );
+}
+
+function positionMenuInViewport(
+  host: HTMLElement,
+  menu: HTMLDivElement,
+): void {
   const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-  if (rect.left < 8) {
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const hostRect = host.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const menuWidth = menuRect.width || 228;
+  const menuHeight = menuRect.height || 180;
+  const gap = 8;
+  const margin = 8;
+
+  let left = hostRect.right + gap - menuWidth;
+  if (vw > 0) {
+    const maxLeft = Math.max(margin, vw - menuWidth - margin);
+    left = Math.min(maxLeft, Math.max(margin, left));
+  } else {
+    left = Math.max(margin, left);
+  }
+
+  const fitsAbove = hostRect.top >= menuHeight + 16 || vh <= 0;
+  if (fitsAbove && vh > 0) {
+    const maxBottom = Math.max(margin, vh - menuHeight - margin);
+    const bottom = Math.min(maxBottom, Math.max(margin, vh - hostRect.top + gap));
+    menu.dataset.placement = "above";
+    menu.style.left = `${Math.round(left)}px`;
     menu.style.right = "auto";
-    menu.style.left = "0";
-    const afterRect = menu.getBoundingClientRect();
-    if (vw > 0 && afterRect.right > vw - 8) {
-      const overflowRight = afterRect.right - (vw - 8);
-      menu.style.left = `${Math.round(-overflowRight)}px`;
-    }
-  } else if (vw > 0 && rect.right > vw - 8) {
-    menu.style.left = "auto";
-    menu.style.right = "0";
+    menu.style.top = "auto";
+    menu.style.bottom = `${Math.round(bottom)}px`;
+  } else if (vh > 0) {
+    const maxTop = Math.max(margin, vh - menuHeight - margin);
+    const top = Math.min(maxTop, Math.max(margin, hostRect.bottom + gap));
+    menu.dataset.placement = "below";
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.right = "auto";
+    menu.style.bottom = "auto";
+    menu.style.top = `${Math.round(top)}px`;
+  } else {
+    menu.dataset.placement = "above";
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.right = "auto";
+    menu.style.top = "auto";
+    menu.style.bottom = `${margin}px`;
   }
 }
 
@@ -1169,6 +1255,7 @@ function applyHostDockStyle(
     }
     delete host.dataset.revealed;
     const isYouTube = theme === "youtube";
+    const isVimeo = theme === "vimeo";
     host.style.cssText = [
       "position:relative",
       "overflow:visible",
@@ -1176,9 +1263,9 @@ function applyHostDockStyle(
       "align-items:center",
       "justify-content:center",
       isYouTube ? "vertical-align:top" : "vertical-align:middle",
-      "height:100%",
-      isYouTube ? "width:44px" : "width:36px",
-      isYouTube ? "min-width:40px" : "min-width:32px",
+      isVimeo ? "height:24px" : "height:100%",
+      isYouTube ? "width:44px" : isVimeo ? "width:30px" : "width:36px",
+      isYouTube ? "min-width:40px" : isVimeo ? "min-width:28px" : "min-width:32px",
       "padding:0",
       isYouTube ? "margin:0" : "margin:0 2px",
       "border:0",
@@ -1556,6 +1643,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       state.activePort = undefined;
     }
     state.host.remove();
+    state.menuPortal.remove();
     releasePositionedContainer(state.positionedContainer);
     state.positionedContainer = undefined;
     mounted.delete(video);
@@ -1596,7 +1684,12 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
 
     const host = document.createElement("div");
     host.dataset.byok = "video-asr-btn";
-    const { btn, labelEl, menuRefs } = buildShadowUi(host);
+    const menuPortal = document.createElement("div");
+    menuPortal.dataset.byok = "video-asr-menu-portal";
+    menuPortal.style.cssText =
+      "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;overflow:visible;";
+    const { btn, labelEl, menuRefs } = buildShadowUi(host, menuPortal);
+    getPortalMountRoot().append(menuPortal);
 
     const dockMode: "control-bar" | "floating" = controlBar
       ? "control-bar"
@@ -1641,14 +1734,14 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
 
     const onDocumentOutsidePointerDown = (e: Event): void => {
       if (!state.menuOpen) return;
-      if (!isEventInsideHost(host, e)) {
+      if (!isEventInsideHost(host, menuPortal, e)) {
         closeMenu();
       }
     };
 
     const onDocumentOutsideClick = (e: Event): void => {
       if (!state.menuOpen) return;
-      if (!isEventInsideHost(host, e)) {
+      if (!isEventInsideHost(host, menuPortal, e)) {
         closeMenu();
       }
     };
@@ -1662,6 +1755,15 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       }
     };
 
+    const onViewportChange = (): void => {
+      if (!state.menuOpen) return;
+      if (!host.isConnected) {
+        closeMenu();
+        return;
+      }
+      positionMenuInViewport(host, menuRefs.menu);
+    };
+
     const detachOutsideListeners = (): void => {
       if (!outsideListenersAttached) return;
       outsideListenersAttached = false;
@@ -1672,6 +1774,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       );
       document.removeEventListener("click", onDocumentOutsideClick, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
 
     const attachOutsideListeners = (): void => {
@@ -1684,6 +1788,11 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       );
       document.addEventListener("click", onDocumentOutsideClick, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
+      window.addEventListener("resize", onViewportChange);
+      window.addEventListener("scroll", onViewportChange, {
+        capture: true,
+        passive: true,
+      });
     };
 
     const closeMenu = (): void => {
@@ -1694,8 +1803,11 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       state.menuOpenSource = null;
       menuRefs.menu.hidden = true;
       menuRefs.menu.dataset.open = "0";
+      delete menuRefs.menu.dataset.placement;
       menuRefs.menu.style.left = "";
       menuRefs.menu.style.right = "";
+      menuRefs.menu.style.top = "";
+      menuRefs.menu.style.bottom = "";
       btn.setAttribute("aria-expanded", "false");
       if (state.dockMode === "floating") {
         host.style.zIndex = "2147483640";
@@ -1711,6 +1823,10 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
           other.closeMenu();
         }
       }
+      const mountRoot = getPortalMountRoot();
+      if (menuPortal.parentElement !== mountRoot) {
+        mountRoot.append(menuPortal);
+      }
       state.menuOpen = true;
       state.menuOpenSource =
         state.menuOpenSource === "explicit" ? "explicit" : source;
@@ -1722,7 +1838,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       syncMenuUi(video, state);
       menuRefs.menu.hidden = false;
       menuRefs.menu.dataset.open = "1";
-      clampMenuToViewport(menuRefs.menu);
+      positionMenuInViewport(host, menuRefs.menu);
       attachOutsideListeners();
     };
 
@@ -1760,13 +1876,18 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     const onMenuMouseEnter = (): void => {
       clearCloseMenuTimer();
     };
+    const onMenuMouseLeave = (): void => {
+      scheduleHoverClose();
+    };
 
     host.addEventListener("mouseenter", onHostMenuMouseEnter);
     host.addEventListener("mouseleave", onHostMenuMouseLeave);
     menuRefs.menu.addEventListener("mouseenter", onMenuMouseEnter);
+    menuRefs.menu.addEventListener("mouseleave", onMenuMouseLeave);
 
     const state: MountedAsrState = {
       host,
+      menuPortal,
       btn,
       labelEl,
       menuRefs,
@@ -1790,6 +1911,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
         host.removeEventListener("mouseenter", onHostMenuMouseEnter);
         host.removeEventListener("mouseleave", onHostMenuMouseLeave);
         menuRefs.menu.removeEventListener("mouseenter", onMenuMouseEnter);
+        menuRefs.menu.removeEventListener("mouseleave", onMenuMouseLeave);
         video.removeEventListener("emptied", onSourceChange);
         video.removeEventListener("loadstart", onSourceChange);
       },

@@ -77,7 +77,7 @@ afterEach(() => {
   document.body.replaceChildren();
   document
     .querySelectorAll(
-      '[data-imt="subtitle-overlay"], [data-byok="asr-toast"], [data-byok="video-asr-btn"], script[data-imt="subtitle-main"], style[data-imt="hide-native-captions"]',
+      '[data-imt="subtitle-overlay"], [data-byok="asr-toast"], [data-byok="video-asr-btn"], [data-byok="video-asr-menu-portal"], script[data-imt="subtitle-main"], style[data-imt="hide-native-captions"]',
     )
     .forEach((el) => el.remove());
   document.documentElement.removeAttribute("data-imt-hide-native-captions");
@@ -2332,29 +2332,52 @@ describe("subtitle feature initialization", () => {
         expect(host.style.overflow).toBe("visible");
         const shadow = host.shadowRoot!;
         const pillBtn = shadow.querySelector<HTMLButtonElement>(".asr-pill")!;
-        const menu = shadow.querySelector<HTMLDivElement>(".asr-menu")!;
+        const menuPortal = document.querySelector<HTMLElement>(
+          '[data-byok="video-asr-menu-portal"]',
+        )!;
+        expect(menuPortal).not.toBeNull();
+        expect(menuPortal.parentElement).toBe(document.documentElement);
+        expect(Number(menuPortal.style.zIndex)).toBe(2147483647);
+        const menuShadow = menuPortal.shadowRoot!;
+        const menu = menuShadow.querySelector<HTMLDivElement>(".asr-menu")!;
         expect(menu.hidden).toBe(true);
         expect(innerHtmlSetterSpy).not.toHaveBeenCalled();
 
-        // Viewport left-edge overflow check on open
-        let leftRectCall = 0;
-        menu.getBoundingClientRect = () => {
-          leftRectCall += 1;
-          return (
-            leftRectCall === 1
-              ? { left: -40, right: 172, width: 212, height: 180, top: 100, bottom: 280, x: -40, y: 100, toJSON: () => ({}) }
-              : { left: 12, right: 224, width: 212, height: 180, top: 100, bottom: 280, x: 12, y: 100, toJSON: () => ({}) }
-          ) as DOMRect;
-        };
+        // Viewport left-edge clamping check on open (button near left edge -> clamped to left: 8px)
+        host.getBoundingClientRect = () =>
+          ({
+            left: 10,
+            right: 54,
+            top: 400,
+            bottom: 440,
+            width: 44,
+            height: 40,
+            x: 10,
+            y: 400,
+            toJSON: () => ({}),
+          }) as DOMRect;
+        menu.getBoundingClientRect = () =>
+          ({
+            left: 0,
+            right: 228,
+            width: 228,
+            height: 180,
+            top: 0,
+            bottom: 180,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect;
 
-        // 1. Hover opens menu & aligns left: 0 when overflowing left edge
+        // 1. Hover opens portal menu & clamps left edge to 8px above host
         host.dispatchEvent(new MouseEvent("mouseenter"));
         expect(menu.hidden).toBe(false);
         expect(menu.dataset.open).toBe("1");
-        expect(menu.style.left).toBe("0px");
+        expect(menu.dataset.placement).toBe("above");
+        expect(menu.style.left).toBe("8px");
         expect(menu.style.right).toBe("auto");
 
-        // 2. Mouseleave uses ~180ms grace delay; re-entering menu cancels close
+        // 2. Mouseleave uses ~180ms grace delay; entering portal menu cancels close, leaving portal menu closes after 180ms
         host.dispatchEvent(new MouseEvent("mouseleave"));
         vi.advanceTimersByTime(100);
         expect(menu.hidden).toBe(false);
@@ -2362,8 +2385,7 @@ describe("subtitle feature initialization", () => {
         vi.advanceTimersByTime(200);
         expect(menu.hidden).toBe(false);
 
-        // Leaving host without re-entering closes after 180ms
-        host.dispatchEvent(new MouseEvent("mouseleave"));
+        menu.dispatchEvent(new MouseEvent("mouseleave"));
         vi.advanceTimersByTime(200);
         expect(menu.hidden).toBe(true);
 
@@ -2377,7 +2399,7 @@ describe("subtitle feature initialization", () => {
         expect(menu.hidden).toBe(false);
 
         // Clicking/mousedown/pointerup/keydown/keyup inside popover must NOT bubble to player
-        const dualBtn = shadow.querySelector<HTMLButtonElement>(
+        const dualBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-mode="dual"]',
         )!;
         dualBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
@@ -2525,26 +2547,34 @@ describe("subtitle feature initialization", () => {
         )!;
         const shadow = host.shadowRoot!;
         const pillBtn = shadow.querySelector<HTMLButtonElement>(".asr-pill")!;
-        const menu = shadow.querySelector<HTMLDivElement>(".asr-menu")!;
-        const exportBtn = shadow.querySelector<HTMLButtonElement>(
+        const menuPortal = document.querySelector<HTMLElement>(
+          '[data-byok="video-asr-menu-portal"]',
+        )!;
+        expect(menuPortal).not.toBeNull();
+        expect(menuPortal.parentElement).toBe(document.documentElement);
+        expect(Number(menuPortal.style.zIndex)).toBe(2147483647);
+        const menuShadow = menuPortal.shadowRoot!;
+        const menu = menuShadow.querySelector<HTMLDivElement>(".asr-menu")!;
+        const exportBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-action="export-srt"]',
         )!;
-        const forceAsrBtn = shadow.querySelector<HTMLButtonElement>(
+        const forceAsrBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-action="force-asr"]',
         )!;
-        const transOnlyBtn = shadow.querySelector<HTMLButtonElement>(
+        const transOnlyBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-mode="translation-only"]',
         )!;
-        const sourceOnlyBtn = shadow.querySelector<HTMLButtonElement>(
+        const sourceOnlyBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-mode="source-only"]',
         )!;
-        const fontDecBtn = shadow.querySelector<HTMLButtonElement>(
+        const fontDecBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-font-action="decrease"]',
         )!;
-        const fontIncBtn = shadow.querySelector<HTMLButtonElement>(
+        const fontIncBtn = menuShadow.querySelector<HTMLButtonElement>(
           '[data-font-action="increase"]',
         )!;
-        const fontValueEl = shadow.querySelector<HTMLElement>(".asr-font-value")!;
+        const fontValueEl =
+          menuShadow.querySelector<HTMLElement>(".asr-font-value")!;
 
         // Open menu in floating mode -> keeps floating host revealed even on container mouseleave
         pillBtn.dispatchEvent(
@@ -2674,12 +2704,89 @@ describe("subtitle feature initialization", () => {
       } finally {
         dispose();
       }
+      expect(
+        document.querySelector('[data-byok="video-asr-menu-portal"]'),
+      ).toBeNull();
     } finally {
       anchorClickSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       (globalThis as unknown as { chrome?: unknown }).chrome = prevChrome;
       restoreYt();
+    }
+  });
+
+  it("mounts subtitle button inside Vimeo dark right-side control strip before CC with compact 30x24 dimensions", () => {
+    const restoreVimeo = setTestUrl("https://vimeo.com/123456789");
+    try {
+      const player = document.createElement("div");
+      player.className = "vp-player-layout";
+      const video = document.createElement("video");
+      video.getBoundingClientRect = () =>
+        ({
+          width: 960,
+          height: 540,
+          top: 0,
+          left: 0,
+          right: 960,
+          bottom: 540,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      Object.defineProperty(video, "readyState", { configurable: true, value: 2 });
+
+      const vpControls = document.createElement("div");
+      vpControls.className = "vp-controls";
+      const playGap = document.createElement("div");
+      playGap.className = "vp-play-wrapper";
+      const darkPill = document.createElement("div");
+      darkPill.className = "ControlBarButtonsAndMenus_module_wrapper__a1b2c";
+      const ccBtn = document.createElement("button");
+      ccBtn.setAttribute("aria-label", "Captions");
+      const settingsBtn = document.createElement("button");
+      settingsBtn.setAttribute("aria-label", "Settings");
+      darkPill.append(ccBtn, settingsBtn);
+      vpControls.append(playGap, darkPill);
+      player.append(video, vpControls);
+      document.body.append(player);
+
+      const dispose = initSubtitles({
+        config: {
+          subtitle: {
+            enabled: true,
+            youtube: true,
+            preTranslation: true,
+            asrEnabled: true,
+            asrApiKey: "test-key",
+          },
+          sourceLanguage: "en",
+          targetLanguage: "zh-CN",
+          neverTranslateSites: [],
+          alwaysTranslateSites: [],
+        },
+        translateText: vi.fn(),
+      } as unknown as FeatureContext);
+
+      try {
+        const host = darkPill.querySelector<HTMLElement>(
+          '[data-byok="video-asr-btn"]',
+        );
+        expect(host).not.toBeNull();
+        expect(host!.parentElement).toBe(darkPill);
+        expect(host!.nextElementSibling).toBe(ccBtn);
+        expect(host!.dataset.playerTheme).toBe("vimeo");
+        expect(host!.style.height).toBe("24px");
+        expect(host!.style.width).toBe("30px");
+        expect(host!.style.minWidth).toBe("28px");
+      } finally {
+        dispose();
+      }
+      expect(
+        document.querySelector('[data-byok="video-asr-menu-portal"]'),
+      ).toBeNull();
+    } finally {
+      restoreVimeo();
     }
   });
 });
