@@ -464,6 +464,7 @@ export function init(ctx: FeatureContext): () => void {
   let held = false;
   let cleanTap = false;
   let comboCancelled = false;
+  let suppressedAltMenu = false;
   let lastPointer: PointerState | null = null;
   let pending: Element | null = null;
   let lastActionContainer: Element | null = null;
@@ -518,7 +519,10 @@ export function init(ctx: FeatureContext): () => void {
     return container;
   };
 
-  const executeContainerAction = (selected: Element): void => {
+  const executeContainerAction = (
+    selected: Element,
+    fromHold = false,
+  ): void => {
     if (
       !selected.isConnected ||
       isExtensionUiElement(selected) ||
@@ -531,6 +535,9 @@ export function init(ctx: FeatureContext): () => void {
     // Consume the current gesture so releasing the modifier after a stationary
     // hold or hold+move action never double-toggles the same paragraph.
     cleanTap = false;
+    if (fromHold && holdKey === "Alt") {
+      suppressedAltMenu = true;
+    }
 
     // Second-hover / hotkey toggle-restore for already-translated paragraphs.
     if (isContainerTranslated(selected)) {
@@ -568,8 +575,14 @@ export function init(ctx: FeatureContext): () => void {
       });
   };
 
-  const scheduleHoverAtPointer = (pointer: PointerState | null): void => {
-    const container = resolveContainerAtPointer(pointer);
+  const scheduleHoverAtPointer = (
+    pointer: PointerState | null,
+    resolvedContainer?: Element | null,
+  ): void => {
+    const container =
+      resolvedContainer !== undefined
+        ? resolvedContainer
+        : resolveContainerAtPointer(pointer);
     if (!container || inFlight.has(container)) {
       if (container !== lastActionContainer) {
         lastActionContainer = null;
@@ -598,7 +611,7 @@ export function init(ctx: FeatureContext): () => void {
       const selected = pending;
       pending = null;
       if (!selected) return;
-      executeContainerAction(selected);
+      executeContainerAction(selected, true);
     }, HOVER_DEBOUNCE_MS);
   };
 
@@ -626,17 +639,27 @@ export function init(ctx: FeatureContext): () => void {
         held = true;
         cleanTap = false;
         comboCancelled = true;
+        suppressedAltMenu = false;
         clearPending();
         return;
       }
       if (held || event.repeat) {
+        if (holdKey === "Alt" && suppressedAltMenu) {
+          event.preventDefault();
+        }
         return;
       }
       held = true;
       cleanTap = true;
       comboCancelled = false;
+      suppressedAltMenu = false;
       lastActionContainer = null;
-      scheduleHoverAtPointer(lastPointer);
+      const initialContainer = resolveContainerAtPointer(lastPointer);
+      if (holdKey === "Alt" && initialContainer !== null) {
+        event.preventDefault();
+        suppressedAltMenu = true;
+      }
+      scheduleHoverAtPointer(lastPointer, initialContainer);
       return;
     }
 
@@ -646,6 +669,7 @@ export function init(ctx: FeatureContext): () => void {
       held = false;
       cleanTap = false;
       comboCancelled = false;
+      suppressedAltMenu = false;
       lastActionContainer = null;
       clearPending();
       return;
@@ -656,6 +680,7 @@ export function init(ctx: FeatureContext): () => void {
     if (held || holdKeyMatches(holdKey, event)) {
       cleanTap = false;
       comboCancelled = true;
+      suppressedAltMenu = false;
       clearPending();
     }
   };
@@ -666,16 +691,26 @@ export function init(ctx: FeatureContext): () => void {
     }
 
     const shouldTriggerTap = cleanTap && !comboCancelled;
+    const wasSuppressedAltMenu = suppressedAltMenu;
     held = false;
     cleanTap = false;
     comboCancelled = false;
+    suppressedAltMenu = false;
     clearPending();
 
-    if (shouldTriggerTap) {
-      const container = resolveContainerAtPointer(lastPointer);
-      if (container && container !== lastActionContainer) {
-        executeContainerAction(container);
-      }
+    const tapContainer = shouldTriggerTap
+      ? resolveContainerAtPointer(lastPointer)
+      : null;
+    const willTriggerTap = Boolean(
+      tapContainer && tapContainer !== lastActionContainer,
+    );
+
+    if (holdKey === "Alt" && (wasSuppressedAltMenu || willTriggerTap)) {
+      event.preventDefault();
+    }
+
+    if (willTriggerTap && tapContainer) {
+      executeContainerAction(tapContainer, false);
     }
 
     lastActionContainer = null;
@@ -687,6 +722,7 @@ export function init(ctx: FeatureContext): () => void {
     cleanTap = false;
     if (held || holdKeyMatches(holdKey, event)) {
       comboCancelled = true;
+      suppressedAltMenu = false;
     }
     clearPending();
   };
@@ -695,6 +731,7 @@ export function init(ctx: FeatureContext): () => void {
     held = false;
     cleanTap = false;
     comboCancelled = false;
+    suppressedAltMenu = false;
     lastActionContainer = null;
     clearPending();
   };
@@ -726,6 +763,7 @@ export function init(ctx: FeatureContext): () => void {
       held = false;
       cleanTap = false;
       comboCancelled = false;
+      suppressedAltMenu = false;
       lastActionContainer = null;
       clearPending();
       return;
@@ -734,6 +772,7 @@ export function init(ctx: FeatureContext): () => void {
     if (hasOtherModifier(holdKey, event)) {
       cleanTap = false;
       comboCancelled = true;
+      suppressedAltMenu = false;
       clearPending();
       return;
     }
@@ -764,6 +803,7 @@ export function init(ctx: FeatureContext): () => void {
 
   return () => {
     generation += 1;
+    suppressedAltMenu = false;
     clearPending();
     document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("keyup", onKeyUp, true);

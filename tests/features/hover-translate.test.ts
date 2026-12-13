@@ -838,4 +838,84 @@ describe("hover translation", () => {
 
     disposeShift();
   });
+
+  it("suppresses Windows Alt menu bar via preventDefault when hovering text or after Alt hold-sweep, but allows normal Alt when not over text", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "<p id='alt-p'>Alt hover text</p>";
+    const p = document.querySelector("#alt-p")!;
+    const translateParagraph = vi.fn().mockResolvedValue(undefined);
+
+    const dispose = init({
+      config: { hover: { enabled: true, holdKey: "Alt" } } as FeatureContext["config"],
+      rule: { matches: ["<all_urls>"], allBlockTags: ["P"] },
+      translateText: vi.fn(),
+      translateParagraph,
+      toggleTranslate: vi.fn(),
+      isTranslated: vi.fn(() => false),
+    });
+
+    // 1. Not hovering any text paragraph yet -> neither keydown nor keyup calls preventDefault().
+    const idleDown = new KeyboardEvent("keydown", {
+      key: "Alt",
+      altKey: true,
+      cancelable: true,
+    });
+    const idleUp = new KeyboardEvent("keyup", { key: "Alt", cancelable: true });
+    document.dispatchEvent(idleDown);
+    document.dispatchEvent(idleUp);
+    expect(idleDown.defaultPrevented).toBe(false);
+    expect(idleUp.defaultPrevented).toBe(false);
+    expect(translateParagraph).not.toHaveBeenCalled();
+
+    // Also over document.body (non-text container) -> does NOT call preventDefault().
+    document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    const bodyDown = new KeyboardEvent("keydown", {
+      key: "Alt",
+      altKey: true,
+      cancelable: true,
+    });
+    const bodyUp = new KeyboardEvent("keyup", { key: "Alt", cancelable: true });
+    document.dispatchEvent(bodyDown);
+    document.dispatchEvent(bodyUp);
+    expect(bodyDown.defaultPrevented).toBe(false);
+    expect(bodyUp.defaultPrevented).toBe(false);
+    expect(translateParagraph).not.toHaveBeenCalled();
+
+    // 2. Hovering a paragraph and tapping Alt -> calls preventDefault() on both keydown and keyup and translates cleanly.
+    p.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    const tapDown = new KeyboardEvent("keydown", {
+      key: "Alt",
+      altKey: true,
+      cancelable: true,
+    });
+    const tapUp = new KeyboardEvent("keyup", { key: "Alt", cancelable: true });
+    document.dispatchEvent(tapDown);
+    document.dispatchEvent(tapUp);
+    await Promise.resolve();
+    expect(tapDown.defaultPrevented).toBe(true);
+    expect(tapUp.defaultPrevented).toBe(true);
+    expect(translateParagraph).toHaveBeenCalledTimes(1);
+    expect(translateParagraph).toHaveBeenLastCalledWith(p);
+
+    // 3. Hold Alt starting on body (non-text), sweep onto paragraph for 200ms -> keyup calls preventDefault().
+    document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    const sweepDown = new KeyboardEvent("keydown", {
+      key: "Alt",
+      altKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(sweepDown);
+    expect(sweepDown.defaultPrevented).toBe(false);
+
+    p.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, altKey: true }));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(translateParagraph).toHaveBeenCalledTimes(2);
+
+    const sweepUp = new KeyboardEvent("keyup", { key: "Alt", cancelable: true });
+    document.dispatchEvent(sweepUp);
+    expect(sweepUp.defaultPrevented).toBe(true);
+    expect(translateParagraph).toHaveBeenCalledTimes(2);
+
+    dispose();
+  });
 });
