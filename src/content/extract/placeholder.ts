@@ -160,11 +160,46 @@ function unescapeLiteralTokens(value: string, style: PlaceholderStyle): string {
   );
 }
 
+const SAFE_CUSTOM_ELEMENT_WRAPPER_ATTRS = [
+  "class",
+  "style",
+  "dir",
+  "lang",
+  "title",
+] as const;
+
 function stripDuplicateIds(element: Element): void {
   element.removeAttribute("id");
   for (const descendant of element.querySelectorAll("[id]")) {
     descendant.removeAttribute("id");
   }
+}
+
+/**
+ * Clone an inline formatting wrapper for decoded translation output.
+ * Custom Elements (tag names containing `-`) are downgraded to plain `<span>`
+ * elements with only safe presentation attributes so live Web Component
+ * lifecycle hooks (e.g. YouTube Polymer `connectedCallback`) do not reset or
+ * wipe translated content upon insertion.
+ */
+function cloneInlineWrapperElement(
+  source: Element,
+  ownerDocument: Document,
+): Element {
+  if (source.tagName.includes("-")) {
+    const span = ownerDocument.createElement("span");
+    for (const attr of SAFE_CUSTOM_ELEMENT_WRAPPER_ATTRS) {
+      const value = source.getAttribute(attr);
+      if (value !== null) {
+        span.setAttribute(attr, value);
+      }
+    }
+    return span;
+  }
+
+  const clone = source.cloneNode(false) as Element;
+  clone.removeAttribute("id");
+  return clone;
 }
 
 interface EncodedPart {
@@ -470,12 +505,10 @@ export function decode(
     const chain = encodedWrapperChains.get(source);
     const parent = currentParent();
     if (chain && chain.length > 1) {
-      const outerClone = chain[0]!.cloneNode(false) as Element;
-      outerClone.removeAttribute("id");
+      const outerClone = cloneInlineWrapperElement(chain[0]!, ownerDocument);
       let deepest = outerClone;
       for (let i = 1; i < chain.length; i += 1) {
-        const nextClone = chain[i]!.cloneNode(false) as Element;
-        nextClone.removeAttribute("id");
+        const nextClone = cloneInlineWrapperElement(chain[i]!, ownerDocument);
         deepest.appendChild(nextClone);
         deepest = nextClone;
       }
@@ -484,8 +517,7 @@ export function decode(
       continue;
     }
 
-    const clone = source.cloneNode(false) as Element;
-    clone.removeAttribute("id");
+    const clone = cloneInlineWrapperElement(source, ownerDocument);
     parent.appendChild(clone);
     frames.push({ id, element: clone, outerElement: clone, parent });
   }

@@ -281,4 +281,78 @@ describe("placeholder encoding and decoding", () => {
       ),
     ).toBe("项目 #1 #2 与 <code>ok</code>");
   });
+
+  it("downgrades custom element inline wrappers to plain spans with safe presentation attributes only", () => {
+    const encoded = encode(
+      sourceNodes(
+        '<yt-formatted-string force-default-style="" is-empty="" slot="header" data-reactive="1" class="style-scope ytd-watch-metadata" style="color: red;" dir="ltr" lang="en" title="Video title" id="x">Title</yt-formatted-string>',
+      ),
+      braces,
+    );
+
+    expect(encoded.text).toBe("{1}Title{/1}");
+
+    const decoded = decode("{1}视频标题{/1}", encoded.placeholders, braces);
+    const container = document.createElement("div");
+    container.append(decoded);
+
+    expect(container.querySelector("yt-formatted-string")).toBeNull();
+    const span = container.firstElementChild;
+    expect(span?.tagName).toBe("SPAN");
+    expect(span?.textContent).toBe("视频标题");
+    expect(span?.getAttribute("class")).toBe("style-scope ytd-watch-metadata");
+    expect(span?.getAttribute("style")).toBe("color: red;");
+    expect(span?.getAttribute("dir")).toBe("ltr");
+    expect(span?.getAttribute("lang")).toBe("en");
+    expect(span?.getAttribute("title")).toBe("Video title");
+    expect(span?.hasAttribute("id")).toBe(false);
+    expect(span?.hasAttribute("force-default-style")).toBe(false);
+    expect(span?.hasAttribute("is-empty")).toBe(false);
+    expect(span?.hasAttribute("slot")).toBe(false);
+    expect(span?.hasAttribute("data-reactive")).toBe(false);
+  });
+
+  it("downgrades custom elements inside collapsed wrapper chains while keeping standard HTML tags intact", () => {
+    const encoded = encode(
+      sourceNodes(
+        '<yt-formatted-string id="outer" force-default-style="" class="yt-title"><b id="inner" class="bold-text">text</b></yt-formatted-string> and <a href="/watch" id="lnk"><yt-attributed-string is-empty="" dir="auto">link</yt-attributed-string></a>',
+      ),
+      braces,
+    );
+
+    expect(encoded.text).toBe("{1}text{/1} and {2}link{/2}");
+
+    const decoded = decode(
+      "{1}文本{/1} 与 {2}链接{/2}",
+      encoded.placeholders,
+      braces,
+    );
+    const container = document.createElement("div");
+    container.append(decoded);
+
+    expect(container.querySelector("yt-formatted-string")).toBeNull();
+    expect(container.querySelector("yt-attributed-string")).toBeNull();
+    expect(container.innerHTML).toBe(
+      '<span class="yt-title"><b class="bold-text">文本</b></span> 与 <a href="/watch"><span dir="auto">链接</span></a>',
+    );
+  });
+
+  it("continues cloning standard HTML inline wrappers without regressions", () => {
+    const encoded = encode(
+      sourceNodes(
+        '<a href="/docs" data-track="nav" id="a1">link</a> <strong class="hi">bold</strong> <em lang="en">ital</em> <code>const x = 1</code> <span data-role="badge" id="s1">tag</span>',
+      ),
+      braces,
+    );
+
+    const decoded = decode(
+      "{1}链接{/1} {2}加粗{/2} {3}斜体{/3} {4} {5}标签{/5}",
+      encoded.placeholders,
+      braces,
+    );
+
+    expect(fragmentHtml(decoded)).toBe(
+      '<a href="/docs" data-track="nav">链接</a> <strong class="hi">加粗</strong> <em lang="en">斜体</em> <code>const x = 1</code> <span data-role="badge">标签</span>',
+    );
+  });
 });
