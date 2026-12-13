@@ -1,56 +1,19 @@
+import {
+  buildHoverBlockTags,
+  deepElementFromPoint,
+  findHoverBlock,
+  hasRenderedTranslationDom,
+  isEditableElement,
+  isExtensionUiElement,
+  isPointOverText,
+} from "../features/hover-target";
+
 const HOVER_DELAY_MS = 200;
 
-function isShadowRootNode(node: Node | null | undefined): node is ShadowRoot {
-  return Boolean(
-    node &&
-      node.nodeType === 11 &&
-      "host" in node &&
-      (node as ShadowRoot).host instanceof Element,
-  );
-}
-
-function deepElementFromPoint(x: number, y: number): Element | null {
-  if (typeof document.elementFromPoint !== "function") return null;
-  let el = document.elementFromPoint(x, y);
-  const visited = new Set<Element>();
-  while (el && !visited.has(el)) {
-    visited.add(el);
-    const shadow = el.shadowRoot;
-    if (!shadow || typeof shadow.elementFromPoint !== "function") break;
-    const inner = shadow.elementFromPoint(x, y);
-    if (!inner || inner === el) break;
-    el = inner;
-  }
-  return el;
-}
-
-function nearestBlock(target: Element, blockTags: ReadonlySet<string>): Element | null {
-  let current: Element | null = target;
-  while (current) {
-    if (
-      !current.hasAttribute("data-imt") &&
-      blockTags.has(current.tagName.toUpperCase())
-    ) {
-      return current;
-    }
-    if (current.parentElement) {
-      current = current.parentElement;
-    } else {
-      const root = current.getRootNode();
-      current = isShadowRootNode(root) ? root.host : null;
-    }
-  }
-  return null;
-}
-
-function hasTranslationMarker(container: Element): boolean {
-  return (
-    container.hasAttribute("data-imt-id") ||
-    container.hasAttribute("data-imt-inplace") ||
-    container.hasAttribute("data-imt-mixed-mode") ||
-    container.querySelector('[data-imt="target"]') !== null ||
-    Boolean(container.shadowRoot?.querySelector('[data-imt="target"]'))
-  );
+interface DirectPointerState {
+  x: number;
+  y: number;
+  fallbackTarget: Element | null;
 }
 
 /** Install hover translation that does not require a modifier key. */
@@ -58,22 +21,23 @@ export function installDirectHoverTranslation(
   translate: (container: Element) => Promise<void>,
   blockTags: readonly string[],
 ): () => void {
-  const blocks = new Set(blockTags.map((tag) => tag.toUpperCase()));
+  const blocks = buildHoverBlockTags(blockTags);
   // Map each translated block to whether a DOM translation marker was observed after translate().
   let translated = new WeakMap<Element, boolean>();
   let inFlight = new WeakSet<Element>();
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Element | null = null;
+  let pendingHint: Element | null = null;
+  let lastPointer: DirectPointerState | null = null;
 
   const clear = (): void => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    pending = null;
+    pendingHint = null;
   };
 
   const isAlreadyTranslated = (block: Element): boolean => {
-    if (hasTranslationMarker(block)) return true;
+    if (hasRenderedTranslationDom(block)) return true;
     const trackedHadMarker = translated.get(block);
     if (trackedHadMarker === undefined) return false;
     if (trackedHadMarker) {
@@ -98,38 +62,97 @@ export function installDirectHoverTranslation(
   };
 
   const onMove = (event: MouseEvent): void => {
-    const deep = deepElementFromPoint(event.clientX, event.clientY);
-    const composed = event.composedPath?.()[0];
-    const target =
-      deep ?? (composed instanceof Element ? composed : event.target);
-    if (!(target instanceof Element) || target.closest("[data-imt]")) {
-      clear();
-      return;
-    }
-    const block = nearestBlock(target, blocks);
+    const eventTarget = event.target instanceof Element ? event.target : null;
+    let rawTarget: Element | null = eventTarget;
     if (
-      !block ||
-      inFlight.has(block) ||
-      isAlreadyTranslated(block) ||
-      pending === block
+      (eventTarget && eventTarget.shadowRoot) ||
+      typeof document.elementFromPoint !== "function"
     ) {
+      const composed = event.composedPath?.()[0];
+      if (composed instanceof Element) {
+        rawTarget = composed;
+      }
+    }
+
+    lastPointer = {
+      x: event.clientX,
+      y: event.clientY,
+      fallbackTarget: rawTarget,
+    };
+
+    if (
+      rawTarget instanceof Element &&
+      (rawTarget.closest("[data-imt]") ||
+        isExtensionUiElement(rawTarget) ||
+        isEditableElement(rawTarget))
+    ) {
+      clear();
       return;
     }
-    clear();
-    pending = block;
-    timer = setTimeout(() => {
-      const selected = pending;
+
+    const hintBlock =
+      rawTarget instanceof Element ? findHoverBlock(rawTarget, blocks) : null;
+
+    if (hintBlock && hintBlock === pendingHint && timer !== undefined) {
+      return;
+    }
+
+    if (!hintBlock && rawTarget instanceof Element && !rawTarget.shadowRoot) {
       clear();
-      if (!selected || inFlight.has(selected) || isAlreadyTranslated(selected)) {
+      return;
+    }
+
+    clear();
+    pendingHint = hintBlock;
+    timer = setTimeout(() => {
+      const pointer = lastPointer;
+      clear();
+      if (!pointer) return;
+
+      const hasElementFromPoint =
+        typeof document.elementFromPoint === "function";
+      const { element: deep, shadowRoots } = deepElementFromPoint(
+        pointer.x,
+        pointer.y,
+      );
+      const target = hasElementFromPoint
+        ? deep
+        : pointer.fallbackTarget?.isConnected
+          ? pointer.fallbackTarget
+          : null;
+
+      if (
+        !(target instanceof Element) ||
+        target.closest("[data-imt]") ||
+        isExtensionUiElement(target) ||
+        isEditableElement(target)
+      ) {
         return;
       }
+
+      if (!isPointOverText(pointer.x, pointer.y, shadowRoots, target)) {
+        return;
+      }
+
+      const selected = findHoverBlock(target, blocks);
+      if (
+        !selected ||
+        !selected.isConnected ||
+        isExtensionUiElement(selected) ||
+        isEditableElement(selected) ||
+        inFlight.has(selected) ||
+        isAlreadyTranslated(selected)
+      ) {
+        return;
+      }
+
       const currentGen = generation;
       inFlight.add(selected);
       void translate(selected)
         .then(() => {
           if (currentGen !== generation) return;
           inFlight.delete(selected);
-          translated.set(selected, hasTranslationMarker(selected));
+          translated.set(selected, hasRenderedTranslationDom(selected));
         })
         .catch(() => {
           if (currentGen !== generation) return;
@@ -138,10 +161,14 @@ export function installDirectHoverTranslation(
     }, HOVER_DELAY_MS);
   };
 
-  document.addEventListener("mousemove", onMove, true);
+  document.addEventListener("mousemove", onMove, {
+    capture: true,
+    passive: true,
+  });
   window.addEventListener("imt:page-state-changed", onPageStateChanged);
   return () => {
     generation += 1;
+    lastPointer = null;
     clear();
     document.removeEventListener("mousemove", onMove, true);
     window.removeEventListener("imt:page-state-changed", onPageStateChanged);
