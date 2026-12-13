@@ -36,6 +36,7 @@ import {
   isChineseTargetLanguage,
   matchesSubtitleSiteList,
 } from "../features/subtitle";
+import { detectPageLanguageEnhanced } from "../extract/language";
 import { onUrlChange } from "../observe/url-change";
 import { isPageCommandId, runPageCommand } from "./commands";
 import { createFrameSync, frameHasEnoughText } from "./frame-sync";
@@ -354,12 +355,142 @@ interface MountedFeature {
 }
 
 const MAX_URL_CHANGE_DELAY_MS = 3000;
+const FRAME_TEXT_POLL_MAX_MS = 2500;
+const FRAME_TEXT_POLL_INTERVAL_MS = 250;
+
+const BAILOUT_HOSTS: readonly string[] = [
+  "challenges.cloudflare.com",
+  "login.dingtalk.com",
+  "open.weixin.qq.com",
+  "js.stripe.com",
+  "doubleclick.net",
+  "googlesyndication.com",
+  "pubmatic.com",
+  "criteo.com",
+  "taboola.com",
+  "outbrain.com",
+  "imasdk.googleapis.com",
+];
+
+function hostMatchesDomain(hostname: string, domain: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === domain || lower.endsWith(`.${domain}`);
+}
+
+/**
+ * Fast early bailout check for challenge pages, OAuth/payment/ad/tracking
+ * iframes, and 1x1 hidden tracking frames before full controller init.
+ */
+export function shouldBailoutFrame(win: Window = window): boolean {
+  let href = "";
+  let hostname = "";
+  try {
+    href = win.location?.href ?? "";
+    hostname = win.location?.hostname ?? "";
+  } catch {
+    return true;
+  }
+
+  if (href.includes("/cdn-cgi/challenge-platform/")) {
+    return true;
+  }
+
+  if (hostname) {
+    for (const domain of BAILOUT_HOSTS) {
+      if (hostMatchesDomain(hostname, domain)) {
+        return true;
+      }
+    }
+  }
+
+  try {
+    if (win.top !== win && win.frameElement) {
+      const fe = win.frameElement as HTMLElement;
+      if (fe.clientWidth <= 1 || fe.clientHeight <= 1) {
+        return true;
+      }
+    }
+  } catch {
+    // Cross-origin frameElement access throws SecurityError; do not bail out.
+  }
+
+  return false;
+}
+
+/**
+ * Resolve the effective document URL for `about:blank`, `about:srcdoc`, or
+ * `blob:` child frames so rule lookup and blocked-site checks inherit parent origin.
+ */
+export function resolveEffectiveFrameUrl(
+  win: Window = window,
+  doc: Document = document,
+): string {
+  const href = win.location?.href ?? "";
+  if (
+    href &&
+    href !== "about:blank" &&
+    href !== "about:srcdoc" &&
+    !href.startsWith("about:") &&
+    !href.startsWith("blob:")
+  ) {
+    return href;
+  }
+
+  try {
+    const ancestorOrigin = win.location?.ancestorOrigins?.[0];
+    if (ancestorOrigin && ancestorOrigin !== "null") {
+      try {
+        const parentHref = win.parent?.location?.href;
+        if (
+          parentHref &&
+          !parentHref.startsWith("about:") &&
+          !parentHref.startsWith("blob:")
+        ) {
+          return parentHref;
+        }
+      } catch {
+        // Cross-origin parent; fall back to ancestorOrigin below.
+      }
+      return `${ancestorOrigin}/`;
+    }
+  } catch {
+    // ancestorOrigins unavailable.
+  }
+
+  try {
+    const parentHref = win.parent?.location?.href;
+    if (
+      parentHref &&
+      !parentHref.startsWith("about:") &&
+      !parentHref.startsWith("blob:")
+    ) {
+      return parentHref;
+    }
+  } catch {
+    // Cross-origin parent.
+  }
+
+  if (
+    doc.referrer &&
+    !doc.referrer.startsWith("about:") &&
+    !doc.referrer.startsWith("blob:")
+  ) {
+    return doc.referrer;
+  }
+
+  return href;
+}
 
 /** Register the phase-3 page controller. The content entry calls this once. */
 export async function init(): Promise<() => void> {
-  if (isBlockedSiteUrl(window.location.href)) {
+  if (shouldBailoutFrame(window)) {
     return () => undefined;
   }
+  const initialEffectiveUrl = resolveEffectiveFrameUrl(window, document);
+  if (isBlockedSiteUrl(initialEffectiveUrl)) {
+    return () => undefined;
+  }
+  document.documentElement?.setAttribute("data-imt-frame-managed", "1");
 
   const debugState: ImtPhase3DebugState = {
     version: "phase3",
@@ -375,12 +506,44 @@ export async function init(): Promise<() => void> {
   const mountedFeatures = new Map<FeatureId, MountedFeature>();
   let refreshQueue = Promise.resolve();
   let urlChangeTimer: ReturnType<typeof setTimeout> | undefined;
+  let frameTextPollTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   const clearUrlChangeTimer = (): void => {
     if (urlChangeTimer !== undefined) {
       clearTimeout(urlChangeTimer);
       urlChangeTimer = undefined;
     }
+  };
+  const clearFrameTextPollTimer = (): void => {
+    if (frameTextPollTimer !== undefined) {
+      clearTimeout(frameTextPollTimer);
+      frameTextPollTimer = undefined;
+    }
+  };
+  const waitForFrameText = (minimum: number): Promise<boolean> => {
+    if (frameHasEnoughText(document, minimum)) {
+      return Promise.resolve(true);
+    }
+    const deadline = Date.now() + FRAME_TEXT_POLL_MAX_MS;
+    return new Promise<boolean>((resolve) => {
+      const check = (): void => {
+        frameTextPollTimer = undefined;
+        if (disposed) {
+          resolve(false);
+          return;
+        }
+        if (frameHasEnoughText(document, minimum)) {
+          resolve(true);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          resolve(false);
+          return;
+        }
+        frameTextPollTimer = setTimeout(check, FRAME_TEXT_POLL_INTERVAL_MS);
+      };
+      frameTextPollTimer = setTimeout(check, FRAME_TEXT_POLL_INTERVAL_MS);
+    });
   };
   let ownState: PageTranslationState = {
     status: "idle",
@@ -438,6 +601,24 @@ export async function init(): Promise<() => void> {
       controller?.toggleTranslate();
     },
     isTranslated: () => controller?.isTranslated() ?? false,
+    retryAllFailed: () => {
+      controller?.retryAllFailed();
+      frameSync.broadcast("retryAllFailed");
+    },
+    getPageState: () =>
+      mergePageStates(
+        controller?.state() ?? {
+          status: "idle",
+          total: 0,
+          pending: 0,
+          translated: 0,
+          errors: 0,
+        },
+        frameStates.values(),
+      ),
+    restoreParagraph: (container) => {
+      controller?.restoreParagraph(container);
+    },
   };
 
   const syncFeature = (
@@ -624,20 +805,10 @@ export async function init(): Promise<() => void> {
       JSON.stringify([
         config.subtitle?.enabled,
         config.subtitle?.youtube,
-        config.subtitle?.preTranslation,
         config.subtitle?.asrEnabled,
         config.subtitle?.asrApiUrl,
         config.subtitle?.asrModel,
         config.subtitle?.asrLanguage,
-        config.subtitle?.mode,
-        config.subtitle?.fontSize,
-        config.subtitle?.sourceColor,
-        config.subtitle?.translationColor,
-        config.subtitle?.backgroundColor,
-        config.subtitle?.backgroundOpacity,
-        config.subtitle?.position,
-        config.subtitle?.offsetX,
-        config.subtitle?.offsetY,
         config.service,
         config.services,
         config.sourceLanguage,
@@ -646,7 +817,7 @@ export async function init(): Promise<() => void> {
         isAlwaysSite,
         isChineseTargetLanguage(config.targetLanguage),
         config.uiLanguage,
-        pageKey,
+        hostname,
       ]),
       initSubtitles,
     );
@@ -697,20 +868,10 @@ export async function init(): Promise<() => void> {
       JSON.stringify([
         config.subtitle?.enabled,
         config.subtitle?.youtube,
-        config.subtitle?.preTranslation,
         config.subtitle?.asrEnabled,
         config.subtitle?.asrApiUrl,
         config.subtitle?.asrModel,
         config.subtitle?.asrLanguage,
-        config.subtitle?.mode,
-        config.subtitle?.fontSize,
-        config.subtitle?.sourceColor,
-        config.subtitle?.translationColor,
-        config.subtitle?.backgroundColor,
-        config.subtitle?.backgroundOpacity,
-        config.subtitle?.position,
-        config.subtitle?.offsetX,
-        config.subtitle?.offsetY,
         config.service,
         config.services,
         config.sourceLanguage,
@@ -719,7 +880,7 @@ export async function init(): Promise<() => void> {
         isAlwaysSite,
         isChineseTargetLanguage(config.targetLanguage),
         config.uiLanguage,
-        pageKey,
+        hostname,
       ]),
       initSubtitles,
     );
@@ -727,7 +888,8 @@ export async function init(): Promise<() => void> {
 
   const refresh = async (incomingConfig?: Config): Promise<void> => {
     if (disposed) return;
-    if (isBlockedSiteUrl(window.location.href)) {
+    const effectiveUrl = resolveEffectiveFrameUrl(window, document);
+    if (isBlockedSiteUrl(effectiveUrl)) {
       controller?.destroy();
       controller = undefined;
       disposeFeatures();
@@ -745,7 +907,7 @@ export async function init(): Promise<() => void> {
     }
     const [config, rawRule] = await Promise.all([
       incomingConfig ?? sendToBackground({ type: "getConfig" }),
-      sendToBackground({ type: "getRule", url: window.location.href }),
+      sendToBackground({ type: "getRule", url: effectiveUrl }),
     ]);
     if (disposed) return;
     setUiLocaleOverride(config.uiLanguage);
@@ -769,22 +931,26 @@ export async function init(): Promise<() => void> {
       (rule as { mainFrameMinTextCount?: number }).mainFrameMinTextCount ??
       (config as { mainFrameMinTextCount?: number }).mainFrameMinTextCount ??
       50;
-    if (!frameSync.isTop && !frameHasEnoughText(document, minimum)) {
-      controller?.destroy();
-      controller = undefined;
-      mountLiteMediaFeatures(config, rule);
-      ownState = {
-        status: "idle",
-        total: 0,
-        pending: 0,
-        translated: 0,
-        errors: 0,
-      };
-      sendState();
-      debugState.ready = true;
-      debugState.active = false;
-      debugState.config = config;
-      return;
+    if (!frameSync.isTop) {
+      const hasEnoughText = await waitForFrameText(minimum);
+      if (disposed) return;
+      if (!hasEnoughText) {
+        controller?.destroy();
+        controller = undefined;
+        mountLiteMediaFeatures(config, rule);
+        ownState = {
+          status: "idle",
+          total: 0,
+          pending: 0,
+          translated: 0,
+          errors: 0,
+        };
+        sendState();
+        debugState.ready = true;
+        debugState.active = false;
+        debugState.config = config;
+        return;
+      }
     }
     if (!controller) {
       controller = new TranslationController(config, rule, {
@@ -796,6 +962,13 @@ export async function init(): Promise<() => void> {
       });
     } else {
       controller.update(config, rule);
+    }
+    const enhancedLang = await detectPageLanguageEnhanced(document).catch(
+      () => "auto" as const,
+    );
+    if (disposed) return;
+    if (enhancedLang !== "auto") {
+      controller.setPageLanguage(enhancedLang);
     }
     mountFeatures(controller);
     if (!controller.isTranslated() && controller.shouldAutoTranslate())
@@ -835,14 +1008,17 @@ export async function init(): Promise<() => void> {
 
     const incoming = message as Msg;
     if (incoming.type === "getPageState") {
-      return initialRefreshPromise.then(() => ({
-        title: document.title,
-        url: location.href,
-        translated: controller?.isTranslated() ?? false,
-        detectedLanguage: detectLang(
-          document.body?.innerText.slice(0, 2_000) ?? "",
-        ),
-      }));
+      return initialRefreshPromise.then(async () => {
+        const detectedLanguage = await detectPageLanguageEnhanced(document).catch(
+          () => detectLang(document.body?.innerText.slice(0, 2_000) ?? ""),
+        );
+        return {
+          title: document.title,
+          url: location.href,
+          translated: controller?.isTranslated() ?? false,
+          detectedLanguage,
+        };
+      });
     }
     if (incoming.type === "getSelectionText") {
       const active = document.activeElement;
@@ -912,8 +1088,10 @@ export async function init(): Promise<() => void> {
 
   return () => {
     disposed = true;
+    document.documentElement?.removeAttribute("data-imt-frame-managed");
     clearDomReadyListener();
     clearUrlChangeTimer();
+    clearFrameTextPollTimer();
     browser.runtime.onMessage.removeListener(runtimeListener);
     stopUrl();
     frameSync.dispose();

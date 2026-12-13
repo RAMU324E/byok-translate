@@ -436,6 +436,13 @@ export function init(
             padding: 6px 10px;
           }
         }
+        @media print {
+          :host,
+          .trigger,
+          .panel {
+            display: none !important;
+          }
+        }
       </style>
       <button class="trigger" type="button" title="${t("selection.translate")}" aria-label="${t("selection.translate")}">${t("selection.triggerBadge")}</button>
       <section class="panel" aria-live="polite" hidden>

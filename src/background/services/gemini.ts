@@ -3,13 +3,11 @@ import type {
   LangCode,
   RateLimit,
   ReasoningEffort,
-  TranslateRequest,
   TranslationUsage,
 } from "../../shared/types";
 import type { AssistantRequest } from "../../shared/k-assistant";
 import {
   BaseService,
-  type ServiceTranslateResult,
   type TranslationStreamOptions,
   TranslateError,
   fetchWithTimeout,
@@ -19,15 +17,13 @@ import {
 import { LANGUAGE_MAPS } from "./language-pairs";
 import {
   buildRefusalPatterns,
-  buildYamlBatch,
   matchesRefusal,
-  parseYamlBatch,
 } from "./openai-compatible";
 import {
-  DEFAULT_PROMPTS,
-  renderPromptTemplate,
-  requestPromptVariant,
-} from "./prompts";
+  executeAiBatchTranslation,
+  type AiBatchTranslateRequest,
+  type AiBatchTranslateResult,
+} from "./ai-batch";
 import { readSse } from "./stream";
 import { supportsPair } from "./mt-utils";
 import { assistantConversation, assistantInstruction } from "./assistant";
@@ -501,14 +497,12 @@ export class GeminiService extends BaseService {
     return finalContent;
   }
 
-  async translate(
-    request: TranslateRequest,
+  private async invokeTranslationGenerate(
+    systemText: string,
+    userText: string,
     signal: AbortSignal,
     options?: TranslationStreamOptions,
-  ): Promise<ServiceTranslateResult> {
-    if (!request.texts.length) return { texts: [] };
-    const batch = buildYamlBatch(request.texts);
-    const templates = DEFAULT_PROMPTS[requestPromptVariant(request)];
+  ): Promise<{ content: string; usage?: TranslationUsage; truncated?: boolean }> {
     const method = this.stream ? "streamGenerateContent" : "generateContent";
     const params = new URLSearchParams();
     if (this.stream) params.set("alt", "sse");
@@ -528,28 +522,12 @@ export class GeminiService extends BaseService {
           : this.maxTokens;
       return JSON.stringify({
         system_instruction: {
-          parts: [
-            {
-              text: renderPromptTemplate(
-                this.promptSystem ?? templates.system,
-                request,
-                batch,
-              ),
-            },
-          ],
+          parts: [{ text: systemText }],
         },
         contents: [
           {
             role: "user",
-            parts: [
-              {
-                text: renderPromptTemplate(
-                  this.promptUser ?? templates.user,
-                  request,
-                  batch,
-                ),
-              },
-            ],
+            parts: [{ text: userText }],
           },
         ],
         generationConfig: {
@@ -593,6 +571,7 @@ export class GeminiService extends BaseService {
 
     let data: GeminiResponse = {};
     let content: string | undefined;
+    let truncated = false;
     if (this.stream) {
       const streamUsage: GeminiUsageMetadata = {};
       content = await readSse(
@@ -604,6 +583,12 @@ export class GeminiService extends BaseService {
             checkGeminiResponse(parsed, this.id);
             if (parsed.usageMetadata) {
               mergeGeminiUsage(streamUsage, parsed.usageMetadata);
+            }
+            if (
+              parsed.candidates?.[0]?.finishReason?.toUpperCase() ===
+              "MAX_TOKENS"
+            ) {
+              truncated = true;
             }
             return responseText(parsed);
           } catch (error) {
@@ -625,6 +610,8 @@ export class GeminiService extends BaseService {
     } else {
       data = (await parseJsonResponse(response, this.id)) as GeminiResponse;
       checkGeminiResponse(data, this.id);
+      truncated =
+        data.candidates?.[0]?.finishReason?.toUpperCase() === "MAX_TOKENS";
       content = responseText(data);
     }
     if (!content) {
@@ -637,41 +624,35 @@ export class GeminiService extends BaseService {
         },
       );
     }
-    if (matchesRefusal(content, this.refusalPatterns)) {
-      throw new TranslateError(
-        "refused",
-        "Translation response matched a refusal pattern.",
-        {
-          serviceId: this.id,
-          retryable: false,
-        },
-      );
-    }
 
-    const byId = parseYamlBatch(content);
-    const texts: string[] = [];
-    const errors: Array<TranslateError | undefined> = [];
-    for (let index = 0; index < request.texts.length; index += 1) {
-      const text = byId.get(index + 1);
-      texts.push(text ?? "");
-      errors.push(
-        text === undefined
-          ? new TranslateError(
-              "parse",
-              `Translation response is missing id ${index + 1}.`,
-              {
-                serviceId: this.id,
-                retryable: false,
-              },
-            )
-          : undefined,
-      );
-    }
-    const usage = extractGeminiUsage(data.usageMetadata);
     return {
-      texts,
-      ...(errors.some(Boolean) ? { errors } : {}),
-      ...(usage ? { usage } : {}),
+      content,
+      usage: extractGeminiUsage(data.usageMetadata),
+      truncated,
     };
+  }
+
+  async translate(
+    request: AiBatchTranslateRequest,
+    signal: AbortSignal,
+    options?: TranslationStreamOptions,
+  ): Promise<AiBatchTranslateResult> {
+    return executeAiBatchTranslation({
+      serviceId: this.id,
+      request,
+      signal,
+      options,
+      refusalPatterns: this.refusalPatterns,
+      matchesRefusal,
+      customPromptSystem: this.promptSystem,
+      customPromptUser: this.promptUser,
+      invoke: (systemText, userText, invokeSignal, invokeOptions) =>
+        this.invokeTranslationGenerate(
+          systemText,
+          userText,
+          invokeSignal,
+          invokeOptions,
+        ),
+    });
   }
 }

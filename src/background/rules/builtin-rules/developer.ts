@@ -99,7 +99,6 @@ export const developerRules = [
     stayOriginalTags: ["CODE", "TT", "G-EMOJI", "IMG", "SUP", "SUB"],
     enableRichTranslate: false,
     additionalExcludeSelectors: [
-      "a[data-hovercard-type]",
       "[data-test-selector='commit-tease-commit-message']",
       "[data-test-selector='create-branch.developmentForm']",
       "div.Box-header.position-relative",
@@ -112,7 +111,6 @@ export const developerRules = [
       "div.file-navigation + div.Box",
       "[data-testid^='breadcrumbs']",
       "[data-ga-click*=Star]",
-      ".markdown-body h3",
       "div.vcard-names-container",
       "div.js-disable-context-menu",
       ".BorderGrid-cell a[role='link']",
@@ -124,7 +122,6 @@ export const developerRules = [
       ".review-thread-reply",
       ".codeRepository",
       "[title='Label: Private']",
-      "[aria-label*='language']",
       ".js-suggested-changes-blob.diff-view",
       "h1[data-component=PH_Title] span[class*='issueNumberText']",
       "[data-testid=list-row-repo-name-and-number]",
@@ -280,7 +277,7 @@ export const developerRules = [
   },
   {
     additionalInjectedCss: [
-      ".immersive-translate-target-translation-block-wrapper {display: inline !important;}",
+      ".imt-target {display: inline !important;}",
     ],
     id: "ported-stripe-docs",
     matches: ["*://docs.stripe.com/*"],

@@ -11,7 +11,9 @@ const MAIN_SOURCE = "imt-subtitle-main";
 const MAX_BUFFERED_CAPTURES = 50;
 
 interface BridgeState {
+  bridgeId: string;
   loaded: boolean;
+  disposed: boolean;
   patterns: readonly SubtitleCapturePattern[];
   buffer: SubtitleCapture[];
   script: HTMLScriptElement | null;
@@ -22,8 +24,14 @@ interface BridgeState {
   pendingYouTubeProbe?: { videoId?: string };
 }
 
+let bridgeSequence = 0;
 let earlyBridge: BridgeState | null = null;
 let activeBridge: BridgeState | null = null;
+
+function nextBridgeId(): string {
+  bridgeSequence += 1;
+  return `imt-bridge-${Date.now()}-${bridgeSequence}`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,17 +73,23 @@ function appendScriptSafely(
 }
 
 function teardownBridge(state: BridgeState): void {
+  if (state.disposed) return;
+  state.disposed = true;
   if (activeBridge === state) {
     activeBridge = null;
   }
   window.removeEventListener("message", state.onMessage);
   state.script?.removeEventListener("load", state.onLoad);
   state.script?.remove();
+  state.script = null;
   state.onReadyState?.();
   state.buffer.length = 0;
   state.subscriber = undefined;
   state.pendingYouTubeProbe = undefined;
-  window.postMessage({ source: CONTENT_SOURCE, type: "dispose" }, "*");
+  window.postMessage(
+    { source: CONTENT_SOURCE, type: "dispose", bridgeId: state.bridgeId },
+    "*",
+  );
 }
 
 function createBridge(
@@ -87,15 +101,27 @@ function createBridge(
   script.src = browser.runtime.getURL(mainWorldScript);
 
   const state: BridgeState = {
+    bridgeId: nextBridgeId(),
     loaded: false,
+    disposed: false,
     patterns,
     buffer: [],
     script,
     subscriber,
     onLoad: () => {
+      if (state.disposed) {
+        script.remove();
+        state.script = null;
+        return;
+      }
       state.loaded = true;
       window.postMessage(
-        { source: CONTENT_SOURCE, type: "configure", patterns: state.patterns },
+        {
+          source: CONTENT_SOURCE,
+          type: "configure",
+          bridgeId: state.bridgeId,
+          patterns: state.patterns,
+        },
         "*",
       );
       if (state.pendingYouTubeProbe) {
@@ -105,6 +131,7 @@ function createBridge(
           {
             source: CONTENT_SOURCE,
             type: "probe-youtube-captions",
+            bridgeId: state.bridgeId,
             videoId: probe.videoId,
           },
           "*",
@@ -152,7 +179,12 @@ export function installEarlySubtitleCapture(
     earlyBridge.patterns = patterns;
     if (earlyBridge.loaded) {
       window.postMessage(
-        { source: CONTENT_SOURCE, type: "configure", patterns },
+        {
+          source: CONTENT_SOURCE,
+          type: "configure",
+          bridgeId: earlyBridge.bridgeId,
+          patterns,
+        },
         "*",
       );
     }
@@ -188,7 +220,12 @@ export function installCaptureBridge(
     state.subscriber = onCapture;
     if (state.loaded) {
       window.postMessage(
-        { source: CONTENT_SOURCE, type: "configure", patterns },
+        {
+          source: CONTENT_SOURCE,
+          type: "configure",
+          bridgeId: state.bridgeId,
+          patterns,
+        },
         "*",
       );
     }
@@ -224,6 +261,7 @@ export function requestYouTubeCaptionProbe(videoId?: string): boolean {
       {
         source: CONTENT_SOURCE,
         type: "probe-youtube-captions",
+        bridgeId: state.bridgeId,
         videoId,
       },
       "*",

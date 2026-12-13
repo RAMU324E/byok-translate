@@ -31,23 +31,101 @@ describe("placeholder encoding and decoding", () => {
   it("round-trips paired, nested, void, and stay-original elements", () => {
     const encoded = encode(
       sourceNodes(
-        'Read <a href="/guide"><strong>this</strong></a> <img src="x.png"> <code>npm test</code>.',
+        'Read <a href="/guide">read <strong>this</strong></a> <img src="x.png"> <code>npm test</code>.',
       ),
       braces,
     );
 
-    expect(encoded.text).toBe("Read {1}{2}this{/2}{/1} {3} {4}.");
+    expect(encoded.text).toBe("Read {1}read {2}this{/2}{/1} {3} {4}.");
     expect(encoded.placeholders.size).toBe(4);
 
     const decoded = decode(
-      "Lire {1}{2}ceci{/2}{/1} {3} {4}.",
+      "Lire {1}lisez {2}ceci{/2}{/1} {3} {4}.",
       encoded.placeholders,
       braces,
     );
 
     expect(fragmentHtml(decoded)).toBe(
-      'Lire <a href="/guide"><strong>ceci</strong></a> <img src="x.png"> <code>npm test</code>.',
+      'Lire <a href="/guide">lisez <strong>ceci</strong></a> <img src="x.png"> <code>npm test</code>.',
     );
+  });
+
+  it("collapses redundant single-child inline wrapper chains into one placeholder token", () => {
+    const encoded = encode(
+      sourceNodes(
+        'See <span><span><strong>important</strong></span></span> and <a href="/guide"><em>docs</em></a>.',
+      ),
+      braces,
+    );
+
+    expect(encoded.text).toBe("See {1}important{/1} and {2}docs{/2}.");
+    expect(encoded.placeholders.size).toBe(2);
+
+    const decoded = decode(
+      "Voir {1}important{/1} et {2}documentation{/2}.",
+      encoded.placeholders,
+      braces,
+    );
+
+    expect(fragmentHtml(decoded)).toBe(
+      'Voir <span><span><strong>important</strong></span></span> et <a href="/guide"><em>documentation</em></a>.',
+    );
+  });
+
+  it("treats mjx- and latex custom elements as standalone placeholders by default", () => {
+    const encoded = encode(
+      sourceNodes(
+        "Formula <mjx-container>x^2</mjx-container> and <latex-math>y^2</latex-math> end.",
+      ),
+      braces,
+    );
+
+    expect(encoded.text).toBe("Formula {1} and {2} end.");
+    const decoded = decode("公式 {1} 和 {2} 结束。", encoded.placeholders, braces);
+    expect(fragmentHtml(decoded)).toBe(
+      "公式 <mjx-container>x^2</mjx-container> 和 <latex-math>y^2</latex-math> 结束。",
+    );
+  });
+
+  it("decodes whitespace-corrupted and fullwidth-bracket placeholder tokens cleanly", () => {
+    const encoded = encode(
+      sourceNodes('Click <a href="/docs">here</a> and run <code>pnpm test</code>.'),
+      braces,
+    );
+    const decodedBraces = decode(
+      "点击 ｛ 1 ｝这里｛ / 1 ｝ 并运行 { 2 }。",
+      encoded.placeholders,
+      braces,
+    );
+    expect(fragmentHtml(decodedBraces)).toBe(
+      '点击 <a href="/docs">这里</a> 并运行 <code>pnpm test</code>。',
+    );
+
+    const doubleBrace = { open: "{{", close: "}}" };
+    const encodedDouble = encode(sourceNodes("<em>hello</em>"), doubleBrace);
+    expect(
+      fragmentHtml(decode("{{ 1 }}你好{{ / 1 }}", encodedDouble.placeholders, doubleBrace)),
+    ).toBe("<em>你好</em>");
+
+    const encodedHtml = encode(sourceNodes("<strong>bold</strong>"), bold);
+    expect(
+      fragmentHtml(decode("< b > 1 < / b >粗体< b > / 1 < / b >", encodedHtml.placeholders, bold)),
+    ).toBe("<strong>粗体</strong>");
+  });
+
+  it("compensates glued Latin word boundaries around standalone placeholders without over-spacing CJK", () => {
+    const encoded = encode(
+      sourceNodes("Run <code>pnpm test</code> before shipping."),
+      braces,
+    );
+
+    const gluedEnglish = decode("Execute{1}before release.", encoded.placeholders, braces);
+    expect(fragmentHtml(gluedEnglish)).toBe(
+      "Execute <code>pnpm test</code> before release.",
+    );
+
+    const gluedCjk = decode("执行{1}之后发布。", encoded.placeholders, braces);
+    expect(fragmentHtml(gluedCjk)).toBe("执行<code>pnpm test</code>之后发布。");
   });
 
   it("restores elements in translated placeholder order", () => {
@@ -166,5 +244,41 @@ describe("placeholder encoding and decoding", () => {
     expect(fragmentHtml(decoded)).toBe(
       '<span class="formula">x + y</span> texte',
     );
+  });
+
+  it("keeps escape/unescape symmetric for spaced/case-variant tokens and enforces strict symmetric delimiters", () => {
+    const encodedSpaced = encode(
+      sourceNodes("Literal { 1 } and <em>emphasized</em>"),
+      braces,
+    );
+    expect(encodedSpaced.text).toBe("Literal { \\1 } and {1}emphasized{/1}");
+    expect(
+      fragmentHtml(
+        decode("字面 { \\1 } 与 {1}强调{/1}", encodedSpaced.placeholders, braces),
+      ),
+    ).toBe("字面 { 1 } 与 <em>强调</em>");
+
+    const encodedBold = encode(
+      sourceNodes("Literal &lt;B&gt;1&lt;/B&gt; and <em>text</em>"),
+      bold,
+    );
+    expect(encodedBold.text).toBe("Literal <B>\\1</B> and <b>1</b>text<b>/1</b>");
+    expect(
+      fragmentHtml(
+        decode("字面 <B>\\1</B> 与 <b>1</b>正文<b>/1</b>", encodedBold.placeholders, bold),
+      ),
+    ).toBe("字面 &lt;B&gt;1&lt;/B&gt; 与 <em>正文</em>");
+
+    const hashStyle = { open: "#", close: "#" };
+    const encodedHash = encode(
+      sourceNodes("Items #1 #2 and <code>ok</code>"),
+      hashStyle,
+    );
+    expect(encodedHash.text).toBe("Items #1 #2 and #1#");
+    expect(
+      fragmentHtml(
+        decode("项目 #1 #2 与 #1#", encodedHash.placeholders, hashStyle),
+      ),
+    ).toBe("项目 #1 #2 与 <code>ok</code>");
   });
 });

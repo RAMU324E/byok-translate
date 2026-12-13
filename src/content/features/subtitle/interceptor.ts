@@ -48,6 +48,15 @@ function requestUrl(input: RequestInfo | URL): string {
   return input.url;
 }
 
+function resolveUrl(rawUrl: string, baseHref: string): string {
+  if (!rawUrl) return "";
+  try {
+    return new URL(rawUrl, baseHref).href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 /** Install a non-blocking fetch/XHR subtitle response tap in the page world. */
 export function installMainWorldInterceptor(
   pageWindow: InterceptorWindow = window as InterceptorWindow,
@@ -56,6 +65,7 @@ export function installMainWorldInterceptor(
   if (installed) return installed;
 
   let patterns: CompiledPattern[] = [];
+  let activeBridgeId: string | undefined;
   let disposed = false;
   const postCaptures = (url: string, body: string): void => {
     if (disposed || !body || body.length > MAX_CAPTURE_CHARS) return;
@@ -76,7 +86,14 @@ export function installMainWorldInterceptor(
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (event.source !== pageWindow || !isRecord(event.data)) return;
     if (event.data.source !== CONTENT_SOURCE) return;
+    const incomingBridgeId =
+      typeof event.data.bridgeId === "string" && event.data.bridgeId
+        ? event.data.bridgeId
+        : undefined;
     if (event.data.type === "dispose") {
+      if (activeBridgeId && incomingBridgeId && incomingBridgeId !== activeBridgeId) {
+        return;
+      }
       dispose();
       return;
     }
@@ -85,6 +102,9 @@ export function installMainWorldInterceptor(
       !Array.isArray(event.data.patterns)
     ) {
       return;
+    }
+    if (incomingBridgeId) {
+      activeBridgeId = incomingBridgeId;
     }
     patterns = compileCapturePatterns(
       event.data.patterns.filter(
@@ -100,17 +120,26 @@ export function installMainWorldInterceptor(
 
   const originalFetch = pageWindow.fetch;
   const patchedFetch: typeof pageWindow.fetch = async (input, init) => {
+    const resolvedUrl = resolveUrl(
+      requestUrl(input),
+      pageWindow.location.href,
+    );
     const response = await Reflect.apply(originalFetch, pageWindow, [
       input,
       init,
     ]);
-    const url = requestUrl(input);
-    if (matchCapturePatterns(url, patterns).length) {
-      void response
-        .clone()
-        .text()
-        .then((body) => postCaptures(url, body))
-        .catch(() => undefined);
+    if (response.ok) {
+      const effectiveUrl = resolveUrl(
+        response.url || resolvedUrl,
+        pageWindow.location.href,
+      );
+      if (matchCapturePatterns(effectiveUrl, patterns).length) {
+        void response
+          .clone()
+          .text()
+          .then((body) => postCaptures(effectiveUrl, body))
+          .catch(() => undefined);
+      }
     }
     return response;
   };
@@ -129,7 +158,7 @@ export function installMainWorldInterceptor(
     username?: string | null,
     password?: string | null,
   ): void {
-    urls.set(this, String(url));
+    urls.set(this, resolveUrl(String(url), pageWindow.location.href));
     Reflect.apply(originalOpen, this, [method, url, async, username, password]);
   };
   const patchedSend: typeof xhrPrototype.send = function (
@@ -141,16 +170,44 @@ export function installMainWorldInterceptor(
       this.addEventListener(
         "load",
         () => {
+          if (this.status < 200 || this.status >= 300) return;
+          const effectiveUrl = resolveUrl(
+            this.responseURL || url,
+            pageWindow.location.href,
+          );
           try {
-            const responseBody =
-              this.responseType === "json"
-                ? JSON.stringify(this.response)
-                : typeof this.responseText === "string"
-                  ? this.responseText
-                  : "";
-            postCaptures(url, responseBody);
+            if (this.responseType === "" || this.responseType === "text") {
+              if (typeof this.responseText === "string") {
+                postCaptures(effectiveUrl, this.responseText);
+              }
+            } else if (this.responseType === "json") {
+              if (this.response !== null && this.response !== undefined) {
+                postCaptures(effectiveUrl, JSON.stringify(this.response));
+              }
+            } else if (this.responseType === "arraybuffer") {
+              const res: unknown = this.response;
+              if (
+                res instanceof ArrayBuffer ||
+                ArrayBuffer.isView(res) ||
+                Object.prototype.toString.call(res) === "[object ArrayBuffer]"
+              ) {
+                const view = ArrayBuffer.isView(res)
+                  ? new Uint8Array(res.buffer, res.byteOffset, res.byteLength)
+                  : new Uint8Array(res as ArrayBuffer);
+                const decoded = new TextDecoder("utf-8").decode(view);
+                postCaptures(effectiveUrl, decoded);
+              }
+            } else if (this.responseType === "blob") {
+              const blob = this.response as Blob | null;
+              if (blob && typeof blob.text === "function") {
+                void blob
+                  .text()
+                  .then((text) => postCaptures(effectiveUrl, text))
+                  .catch(() => undefined);
+              }
+            }
           } catch {
-            // Cross-origin or binary XHR responses may not expose text.
+            // Cross-origin or unreadable XHR responses may not expose text.
           }
         },
         { once: true },

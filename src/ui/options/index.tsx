@@ -818,6 +818,22 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
               />
             </div>
           </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
+              <span>{t("options.aiContextEnhancement")}</span>
+              <small>{t("options.aiContextEnhancementDesc")}</small>
+            </div>
+            <div class="setting-row-control-compact">
+              <Toggle
+                checked={Boolean(config.aiContextEnhancement)}
+                label={t("options.aiContextEnhancement")}
+                hideLabel
+                onChange={(aiContextEnhancement) =>
+                  save(onPatch, { aiContextEnhancement })
+                }
+              />
+            </div>
+          </div>
         </div>
       </Card>
 

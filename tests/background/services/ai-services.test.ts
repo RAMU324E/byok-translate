@@ -210,7 +210,7 @@ describe("phase-3 AI services", () => {
     });
     const body = JSON.parse(init.body as string) as Record<string, unknown>;
     expect(body).toHaveProperty("system_instruction");
-    expect(JSON.stringify(body)).toContain("- id: 1");
+    expect(JSON.stringify(body)).toContain("hello");
     expect(JSON.stringify(body)).toContain("Greeting");
   });
 

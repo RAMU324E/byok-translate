@@ -163,4 +163,98 @@ describe("observeViewport", () => {
 
     viewport.disconnect();
   });
+
+  it("prunes disconnected containers and clears their pending visible ids", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      FakeIntersectionObserver as unknown as typeof IntersectionObserver,
+    );
+    vi.stubGlobal("requestIdleCallback", undefined);
+    document.body.innerHTML = "<p id='keep'></p><p id='gone'></p>";
+    const keep = document.querySelector("#keep")!;
+    const gone = document.querySelector("#gone")!;
+    const onVisible = vi.fn();
+
+    const viewport = observeViewport(
+      [
+        { id: "p-keep", container: keep },
+        { id: "p-gone", container: gone },
+      ],
+      onVisible,
+    );
+    const fake = FakeIntersectionObserver.instance;
+    expect(fake.observed.has(gone)).toBe(true);
+
+    gone.remove();
+    expect(viewport.pruneDisconnected()).toBe(1);
+    expect(fake.observed.has(gone)).toBe(false);
+    expect(fake.observed.has(keep)).toBe(true);
+
+    fake.intersect(keep);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onVisible).toHaveBeenCalledWith(["p-keep"]);
+
+    viewport.disconnect();
+  });
+
+  it("climbs display:contents wrappers to the nearest observable ancestor and triggers immediately if none exists", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      FakeIntersectionObserver as unknown as typeof IntersectionObserver,
+    );
+    vi.stubGlobal("requestIdleCallback", undefined);
+    document.body.innerHTML = `
+      <section id="host"><div id="contents-wrap" style="display: contents">Text</div></section>`;
+    const host = document.querySelector("#host")!;
+    const contentsWrap = document.querySelector("#contents-wrap")!;
+    const onVisible = vi.fn();
+
+    const viewport = observeViewport(
+      [{ id: "p-contents", container: contentsWrap }],
+      onVisible,
+    );
+    const fake = FakeIntersectionObserver.instance;
+    expect(fake.observed.has(contentsWrap)).toBe(false);
+    expect(fake.observed.has(host)).toBe(true);
+
+    fake.intersect(host);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onVisible).toHaveBeenCalledWith(["p-contents"]);
+
+    // Detached display:contents element with no observable ancestor triggers immediately.
+    const orphan = document.createElement("div");
+    orphan.style.display = "contents";
+    viewport.add(["p-orphan", orphan]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onVisible).toHaveBeenLastCalledWith(["p-orphan"]);
+
+    viewport.disconnect();
+  });
+
+  it("observes parent <select> for <option> elements inside closed dropdowns", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      FakeIntersectionObserver as unknown as typeof IntersectionObserver,
+    );
+    vi.stubGlobal("requestIdleCallback", undefined);
+    document.body.innerHTML =
+      '<select id="sel"><option id="opt">Save changes</option></select>';
+    const select = document.querySelector("#sel")!;
+    const option = document.querySelector("#opt")!;
+    const onVisible = vi.fn();
+
+    const viewport = observeViewport([{ id: "p-opt", container: option }], onVisible);
+    const fake = FakeIntersectionObserver.instance;
+    expect(fake.observed.has(option)).toBe(false);
+    expect(fake.observed.has(select)).toBe(true);
+
+    fake.intersect(select);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onVisible).toHaveBeenCalledWith(["p-opt"]);
+
+    viewport.disconnect();
+  });
 });

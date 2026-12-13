@@ -149,6 +149,7 @@ export const ruleSchema: z.ZodType<Rule> = z.object({
   excludeMatches: z.array(z.string()).optional(),
   selectorMatches: z.array(z.string()).optional(),
   selectors: z.array(z.string()).optional(),
+  additionalSelectors: z.array(z.string()).optional(),
   excludeSelectors: z.array(z.string()).optional(),
   additionalExcludeSelectors: z.array(z.string()).optional(),
   stayOriginalSelectors: z.array(z.string()).optional(),
@@ -171,6 +172,7 @@ export const ruleSchema: z.ZodType<Rule> = z.object({
   stayOriginalTagsRemove: z.array(z.string()).optional(),
   excludeSelectorsRemove: z.array(z.string()).optional(),
   excludeSelectorsRegexes: z.record(z.string(), z.array(z.string())).optional(),
+  excludeRegexps: z.array(z.string()).optional(),
   globalAttributes: z
     .record(z.string(), z.record(safeGlobalAttributeNameSchema, z.string()))
     .optional(),
@@ -179,7 +181,9 @@ export const ruleSchema: z.ZodType<Rule> = z.object({
   allBlockTags: z.array(z.string()).optional(),
   isTranslateTitle: z.boolean().optional(),
   paragraphMinTextCount: z.number().int().nonnegative().optional(),
+  paragraphMinWordCount: z.number().int().nonnegative().optional(),
   blockMinTextCount: z.number().int().nonnegative().optional(),
+  blockMinWordCount: z.number().int().nonnegative().optional(),
   lineBreakMaxTextCount: z.number().int().nonnegative().optional(),
   targetWrapperTag: z.string().optional(),
   wrapperPrefix: z.string().optional(),
@@ -196,6 +200,8 @@ export const ruleSchema: z.ZodType<Rule> = z.object({
   likePreSelectors: z.array(z.string()).optional(),
   isTransformPreTagNewLine: z.boolean().optional(),
   advanceTransformPreTagNewLine: z.boolean().optional(),
+  translationOnlySelectors: z.array(z.string()).optional(),
+  aiStreamingSelectors: z.array(z.string()).optional(),
 });
 
 export const DEFAULT_MANGA_CONFIG = {
@@ -260,6 +266,7 @@ const inputObjectSchema = z.object({
     .default(DEFAULT_INPUT_LANGUAGE_ALIASES),
   showTargetBar: z.boolean().default(false),
   autoTargetLanguage: z.boolean().default(false),
+  mode: z.enum(["replace", "dual"]).optional(),
 });
 
 const hoverObjectSchema = z.object({
@@ -468,6 +475,7 @@ const configObjectSchema = z.object({
   videoSubtitlePreTranslation: z.boolean().default(false),
   mainFrameMinTextCount: z.number().int().nonnegative().default(50),
   contextWordLimit: z.number().int().positive().default(80),
+  aiContextEnhancement: z.boolean().default(false),
   translationFontSize: z.union([z.string(), z.number()]).optional(),
   translationColor: z.string().optional(),
   translationLineHeight: z.union([z.string(), z.number()]).optional(),

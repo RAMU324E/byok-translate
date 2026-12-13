@@ -28,6 +28,7 @@ export const PAGE_COMMAND_IDS = [
   "toggleTranslationMask",
   "toggleMouseHoverTranslateDirectly",
   "toggleVideoSubtitlePreTranslation",
+  "retryAllFailed",
   "translateWithGoogle",
   "translateWithBing",
   "translateWithDeepL",

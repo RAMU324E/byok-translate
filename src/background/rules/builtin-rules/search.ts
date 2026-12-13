@@ -21,7 +21,6 @@ export const searchRules = [
       ".cfc-result-card-table",
       ".material-symbols",
       ".gemini-large-text__overlay",
-      "code",
       "view-line",
       "#modelSelector",
       ".leaderboard-content",
@@ -71,11 +70,6 @@ export const searchRules = [
   },
   {
     excludeMatches: ["https://followin.io/*"],
-    selectorMatches: [
-      "#plugin-product-comment",
-      ".plugin-product-comment-collections",
-      "[class*='line-clamp-']",
-    ],
     additionalInjectedCss: [
       ".side_list a,.title a,.tit,.item-title {-webkit-line-clamp:unset!important;height:unset!important;}",
       "details {height:unset!important;}",

@@ -2,7 +2,6 @@ import type { AssistantRequest } from "../../shared/k-assistant";
 import type {
   RateLimit,
   ReasoningEffort,
-  TranslateRequest,
   TranslationUsage,
 } from "../../shared/types";
 import { assistantConversation, assistantInstruction } from "./assistant";
@@ -12,21 +11,18 @@ import {
   fetchWithTimeout,
   parseJsonResponse,
   responseError,
-  type ServiceTranslateResult,
   type TranslationStreamOptions,
 } from "./base";
 import {
   buildRefusalPatterns,
-  buildYamlBatch,
   isOpenAiReasoningModel,
   matchesRefusal,
-  parseYamlBatch,
 } from "./openai-compatible";
 import {
-  DEFAULT_PROMPTS,
-  renderPromptTemplate,
-  requestPromptVariant,
-} from "./prompts";
+  executeAiBatchTranslation,
+  type AiBatchTranslateRequest,
+  type AiBatchTranslateResult,
+} from "./ai-batch";
 import { readSse } from "./stream";
 
 export interface OpenAIResponsesServiceOptions {
@@ -289,9 +285,11 @@ export class OpenAIResponsesService extends BaseService {
     signal: AbortSignal,
     options?: TranslationStreamOptions,
     useStream = this.stream,
-  ): Promise<{ content: string; data: ResponsesApiPayload }> {
+  ): Promise<{ content: string; data: ResponsesApiPayload; truncated?: boolean }> {
     if (useStream) {
       const streamUsage: ResponsesUsage = {};
+      let truncated = false;
+      let streamedChars = 0;
       const content = await readSse(
         response,
         this.id,
@@ -347,6 +345,11 @@ export class OpenAIResponsesService extends BaseService {
               });
             }
             if (chunk.type === "response.incomplete") {
+              if (chunk.response?.usage) {
+                mergeResponsesUsage(streamUsage, chunk.response.usage);
+              } else if (chunk.usage) {
+                mergeResponsesUsage(streamUsage, chunk.usage);
+              }
               const reason =
                 chunk.response?.incomplete_details?.reason ?? "unknown";
               if (reason === "content_filter") {
@@ -355,6 +358,10 @@ export class OpenAIResponsesService extends BaseService {
                   "OpenAI Responses output was blocked by content filter.",
                   { serviceId: this.id, retryable: false },
                 );
+              }
+              if (reason === "max_output_tokens" && streamedChars > 0) {
+                truncated = true;
+                return undefined;
               }
               throw new TranslateError(
                 "parse",
@@ -375,6 +382,7 @@ export class OpenAIResponsesService extends BaseService {
               chunk.type === "response.output_text.delta" &&
               typeof chunk.delta === "string"
             ) {
+              streamedChars += chunk.delta.length;
               return chunk.delta;
             }
             return undefined;
@@ -389,7 +397,7 @@ export class OpenAIResponsesService extends BaseService {
         },
         { ...options, signal, idleTimeoutMs: this.timeoutMs },
       );
-      return { content, data: { usage: streamUsage } };
+      return { content, data: { usage: streamUsage }, truncated };
     }
 
     const data = (await parseJsonResponse(
@@ -412,6 +420,10 @@ export class OpenAIResponsesService extends BaseService {
           { serviceId: this.id, retryable: false },
         );
       }
+      const partialContent = extractResponsesOutputText(data);
+      if (reason === "max_output_tokens" && partialContent) {
+        return { content: partialContent, data, truncated: true };
+      }
       throw new TranslateError(
         "parse",
         `OpenAI Responses output was incomplete (${reason}).`,
@@ -426,7 +438,7 @@ export class OpenAIResponsesService extends BaseService {
         { serviceId: this.id, retryable: false },
       );
     }
-    return { content, data };
+    return { content, data, truncated: false };
   }
 
   async completePrompt(
@@ -491,16 +503,12 @@ export class OpenAIResponsesService extends BaseService {
     return content;
   }
 
-  async translate(
-    request: TranslateRequest,
+  private async invokeTranslationResponses(
+    systemText: string,
+    userText: string,
     signal: AbortSignal,
     options?: TranslationStreamOptions,
-  ): Promise<ServiceTranslateResult> {
-    if (!request.texts.length) return { texts: [] };
-
-    const batch = buildYamlBatch(request.texts);
-    const variant = requestPromptVariant(request);
-    const templates = DEFAULT_PROMPTS[variant];
+  ): Promise<{ content: string; usage?: TranslationUsage; truncated?: boolean }> {
     const isReasoningModel = isOpenAiReasoningModel(this.model);
     const mappedEffort = mapResponsesReasoningEffort(this.reasoningEffort);
     const hasReasoning = Boolean(mappedEffort);
@@ -508,16 +516,8 @@ export class OpenAIResponsesService extends BaseService {
       this.temperature !== undefined && !isReasoningModel && !hasReasoning;
     const body: Record<string, unknown> = {
       model: this.model,
-      instructions: renderPromptTemplate(
-        this.promptSystem ?? templates.system,
-        request,
-        batch,
-      ),
-      input: renderPromptTemplate(
-        this.promptUser ?? templates.user,
-        request,
-        batch,
-      ),
+      instructions: systemText,
+      input: userText,
       store: false,
       ...(this.stream ? { stream: true } : {}),
       ...(hasReasoning ? { reasoning: { effort: mappedEffort } } : {}),
@@ -528,46 +528,39 @@ export class OpenAIResponsesService extends BaseService {
     };
 
     const response = await this.postWithReasoningFallback(body, signal);
-    const { content, data } = await this.readResponseText(
+    const { content, data, truncated } = await this.readResponseText(
       response,
       signal,
       options,
     );
-
-    if (matchesRefusal(content, this.refusalPatterns)) {
-      throw new TranslateError(
-        "refused",
-        "Translation response matched a refusal pattern.",
-        { serviceId: this.id, retryable: false },
-      );
-    }
-
-    const byId = parseYamlBatch(content);
-    const texts: string[] = [];
-    const errors: Array<TranslateError | undefined> = [];
-    for (let index = 0; index < request.texts.length; index += 1) {
-      const text = byId.get(index + 1);
-      if (text === undefined) {
-        texts.push("");
-        errors.push(
-          new TranslateError(
-            "parse",
-            `Translation response is missing id ${index + 1}.`,
-            { serviceId: this.id, retryable: false },
-          ),
-        );
-      } else {
-        texts.push(text);
-        errors.push(undefined);
-      }
-    }
-
-    const usage = extractResponsesUsage(data.usage);
-
     return {
-      texts,
-      errors: errors.some(Boolean) ? errors : undefined,
-      usage,
+      content,
+      usage: extractResponsesUsage(data.usage),
+      truncated,
     };
+  }
+
+  async translate(
+    request: AiBatchTranslateRequest,
+    signal: AbortSignal,
+    options?: TranslationStreamOptions,
+  ): Promise<AiBatchTranslateResult> {
+    return executeAiBatchTranslation({
+      serviceId: this.id,
+      request,
+      signal,
+      options,
+      refusalPatterns: this.refusalPatterns,
+      matchesRefusal,
+      customPromptSystem: this.promptSystem,
+      customPromptUser: this.promptUser,
+      invoke: (systemText, userText, invokeSignal, invokeOptions) =>
+        this.invokeTranslationResponses(
+          systemText,
+          userText,
+          invokeSignal,
+          invokeOptions,
+        ),
+    });
   }
 }

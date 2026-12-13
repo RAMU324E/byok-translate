@@ -1,12 +1,23 @@
 import type { Rule } from "../../shared/types";
 
-const BLOCK_DISPLAYS = new Set([
-  "block",
-  "flex",
-  "grid",
-  "list-item",
-  "table-cell",
+const INLINE_DISPLAYS = new Set([
+  "inline",
+  "inline-block",
+  "inline-flex",
+  "inline-grid",
+  "inline-table",
+  "contents",
+  "ruby",
+  "ruby-base",
+  "ruby-base-container",
+  "ruby-text",
+  "ruby-text-container",
+  "math",
+  "inline-math",
 ]);
+
+const DEMOTE_BLOCK_TAG_DISPLAYS = new Set(["inline", "contents"]);
+const ALWAYS_INLINE_TAGS = new Set(["BR", "INPUT"]);
 
 const EMPTY_TAG_SET: ReadonlySet<string> = new Set();
 const blockTagSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
@@ -33,21 +44,53 @@ function matchesAny(element: Element, selectors: readonly string[]): boolean {
   });
 }
 
+function readDisplay(element: Element): string {
+  const inlineDisplay = (element as HTMLElement).style?.display
+    ?.trim()
+    .toLowerCase();
+  if (inlineDisplay) return inlineDisplay;
+  try {
+    return (
+      element.ownerDocument.defaultView
+        ?.getComputedStyle(element)
+        .display?.trim()
+        .toLowerCase() ?? ""
+    );
+  } catch {
+    return "";
+  }
+}
+
 /** Decide whether an element is a block boundary under a merged rule. */
 export function isBlockElement(element: Element, rule: Rule): boolean {
   if (matchesAny(element, rule.extraInlineSelectors ?? [])) return false;
   if (matchesAny(element, rule.extraBlockSelectors ?? [])) return true;
 
-  if (getBlockTagSet(rule.allBlockTags).has(element.tagName.toUpperCase())) {
-    return true;
-  }
+  const tag = element.tagName.toUpperCase();
+  if (ALWAYS_INLINE_TAGS.has(tag)) return false;
 
-  try {
-    const display = element.ownerDocument.defaultView
-      ?.getComputedStyle(element)
-      .display.toLowerCase();
-    return display ? BLOCK_DISPLAYS.has(display) : false;
-  } catch {
+  const parent = element.parentElement;
+  const parentDisplay = parent ? readDisplay(parent) : "";
+  if (parentDisplay === "inline-flex" || parentDisplay === "inline-grid") {
     return false;
   }
+
+  const isKnownBlockTag = getBlockTagSet(rule.allBlockTags).has(tag);
+  const display = readDisplay(element);
+  if (display && display !== "none") {
+    if (isKnownBlockTag) {
+      return !DEMOTE_BLOCK_TAG_DISPLAYS.has(display);
+    }
+    // Flex and grid containers CSS-blockify inline children (`<span>`, `<a>`, etc.)
+    // to computed `display: block`; do not treat those as independent block boundaries.
+    if (
+      (parentDisplay === "flex" || parentDisplay === "grid") &&
+      display === "block"
+    ) {
+      return false;
+    }
+    return !INLINE_DISPLAYS.has(display);
+  }
+
+  return isKnownBlockTag;
 }

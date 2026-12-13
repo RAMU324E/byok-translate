@@ -1,3 +1,4 @@
+import type { PageTranslationState } from "../../shared/j-types";
 import type { Config, Rule } from "../../shared/types";
 
 /** Dependencies shared by page interaction features. */
@@ -8,4 +9,7 @@ export interface FeatureContext {
   translateParagraph(container: Element): Promise<void>;
   toggleTranslate(): void;
   isTranslated(): boolean;
+  retryAllFailed?: () => void;
+  getPageState?: () => PageTranslationState;
+  restoreParagraph?: (container: Element) => void;
 }

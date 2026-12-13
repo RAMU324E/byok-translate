@@ -4,6 +4,8 @@ const DATABASE_NAME = "bilingual-translator-cache";
 const STORE_NAME = "translations";
 const DATABASE_VERSION = 2;
 const DEFAULT_MAX_ENTRIES = 10_000;
+const QUOTA_EVICT_FRACTION = 0.2;
+const MAX_QUOTA_EVICTION_ATTEMPTS = 2;
 
 /** Inputs that uniquely identify a cached paragraph translation. */
 export interface TranslationCacheKey {
@@ -47,11 +49,26 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
+    let requestError: unknown;
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () =>
-      reject(transaction.error ?? new Error("IndexedDB transaction aborted."));
-    transaction.onerror = () =>
-      reject(transaction.error ?? new Error("IndexedDB transaction failed."));
+    transaction.onabort = (event) => {
+      const targetErr = (event?.target as IDBRequest | null)?.error;
+      reject(
+        transaction.error ??
+          requestError ??
+          targetErr ??
+          new Error("IndexedDB transaction aborted."),
+      );
+    };
+    transaction.onerror = (event) => {
+      const targetErr = (event?.target as IDBRequest | null)?.error;
+      requestError = transaction.error ?? targetErr;
+      reject(
+        transaction.error ??
+          targetErr ??
+          new Error("IndexedDB transaction failed."),
+      );
+    };
   });
 }
 
@@ -84,6 +101,18 @@ function isTransientIdbError(error: unknown): boolean {
     name === "TransactionInactiveError" ||
     name === "AbortError"
   );
+}
+
+function isQuotaExceededError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth += 1) {
+    const candidate = current as { name?: unknown; code?: unknown; cause?: unknown };
+    if (candidate.name === "QuotaExceededError" || candidate.code === 22) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
 }
 
 /** IndexedDB cache with an automatic in-memory fallback and LRU/oldest eviction. */
@@ -210,13 +239,77 @@ export class TranslationCache {
     }
   }
 
+  private async evictOldestFractionIdbEntries(
+    database: IDBDatabase,
+    fraction = QUOTA_EVICT_FRACTION,
+  ): Promise<number> {
+    const transaction = database.transaction(STORE_NAME, "readwrite");
+    const done = transactionDone(transaction);
+    done.catch(() => undefined);
+    const store = transaction.objectStore(STORE_NAME);
+    const total = await requestResult(store.count());
+    if (total <= 0) {
+      await done;
+      return 0;
+    }
+
+    let toEvict = Math.max(1, Math.ceil(total * fraction));
+    let evicted = 0;
+    const source = store.indexNames.contains("ts") ? store.index("ts") : store;
+    await new Promise<void>((resolve, reject) => {
+      const request = source.openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || toEvict <= 0) {
+          resolve();
+          return;
+        }
+        cursor.delete();
+        toEvict -= 1;
+        evicted += 1;
+        cursor.continue();
+      };
+      request.onerror = () =>
+        reject(request.error ?? new Error("Quota cache eviction failed."));
+    });
+    await done;
+    return evicted;
+  }
+
+  private async writeWithQuotaRecovery(
+    operation: (database: IDBDatabase) => Promise<void>,
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await this.withDatabase(operation);
+        return;
+      } catch (error) {
+        if (
+          !isQuotaExceededError(error) ||
+          attempt >= MAX_QUOTA_EVICTION_ATTEMPTS ||
+          !this.databaseFactory
+        ) {
+          throw error;
+        }
+        const evicted = await this.withDatabase((database) =>
+          this.evictOldestFractionIdbEntries(database, QUOTA_EVICT_FRACTION),
+        );
+        if (evicted <= 0) {
+          throw error;
+        }
+      }
+    }
+  }
+
   private async evictExcessIdbEntries(database: IDBDatabase): Promise<void> {
     const transaction = database.transaction(STORE_NAME, "readwrite");
+    const done = transactionDone(transaction);
+    done.catch(() => undefined);
     const store = transaction.objectStore(STORE_NAME);
     const total = await requestResult(store.count());
     let toEvict = total - this.maxEntries;
     if (toEvict <= 0) {
-      await transactionDone(transaction);
+      await done;
       return;
     }
 
@@ -236,7 +329,7 @@ export class TranslationCache {
       request.onerror = () =>
         reject(request.error ?? new Error("Cache eviction failed."));
     });
-    await transactionDone(transaction);
+    await done;
   }
 
   async get(
@@ -277,12 +370,14 @@ export class TranslationCache {
     }
 
     try {
-      await this.withDatabase(async (database) => {
+      await this.writeWithQuotaRecovery(async (database) => {
         const transaction = database.transaction(STORE_NAME, "readwrite");
+        const done = transactionDone(transaction);
+        done.catch(() => undefined);
         transaction
           .objectStore(STORE_NAME)
           .put({ key: hash, ...value } satisfies CacheRecord);
-        await transactionDone(transaction);
+        await done;
         await this.evictExcessIdbEntries(database);
       });
     } catch {
@@ -340,11 +435,13 @@ export class TranslationCache {
     }
 
     try {
-      await this.withDatabase(async (database) => {
+      await this.writeWithQuotaRecovery(async (database) => {
         const transaction = database.transaction(STORE_NAME, "readwrite");
+        const done = transactionDone(transaction);
+        done.catch(() => undefined);
         const store = transaction.objectStore(STORE_NAME);
         for (const record of records) store.put(record satisfies CacheRecord);
-        await transactionDone(transaction);
+        await done;
         await this.evictExcessIdbEntries(database);
       });
     } catch {

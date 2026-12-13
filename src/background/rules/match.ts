@@ -49,6 +49,7 @@ const ruleValidationSchema: z.ZodType<Rule> = z.strictObject({
   excludeMatches: stringArray.optional(),
   selectorMatches: stringArray.optional(),
   selectors: stringArray.optional(),
+  additionalSelectors: stringArray.optional(),
   excludeSelectors: stringArray.optional(),
   additionalExcludeSelectors: stringArray.optional(),
   stayOriginalSelectors: stringArray.optional(),
@@ -71,6 +72,7 @@ const ruleValidationSchema: z.ZodType<Rule> = z.strictObject({
   stayOriginalTagsRemove: stringArray.optional(),
   excludeSelectorsRemove: stringArray.optional(),
   excludeSelectorsRegexes: z.record(z.string(), stringArray).optional(),
+  excludeRegexps: stringArray.optional(),
   globalAttributes: z
     .record(z.string(), z.record(safeGlobalAttributeNameSchema, z.string()))
     .optional(),
@@ -79,7 +81,9 @@ const ruleValidationSchema: z.ZodType<Rule> = z.strictObject({
   allBlockTags: stringArray.optional(),
   isTranslateTitle: z.boolean().optional(),
   paragraphMinTextCount: z.number().int().nonnegative().optional(),
+  paragraphMinWordCount: z.number().int().nonnegative().optional(),
   blockMinTextCount: z.number().int().nonnegative().optional(),
+  blockMinWordCount: z.number().int().nonnegative().optional(),
   lineBreakMaxTextCount: z.number().int().nonnegative().optional(),
   targetWrapperTag: z.string().optional(),
   wrapperPrefix: z.string().optional(),
@@ -96,6 +100,8 @@ const ruleValidationSchema: z.ZodType<Rule> = z.strictObject({
   likePreSelectors: stringArray.optional(),
   isTransformPreTagNewLine: z.boolean().optional(),
   advanceTransformPreTagNewLine: z.boolean().optional(),
+  translationOnlySelectors: stringArray.optional(),
+  aiStreamingSelectors: stringArray.optional(),
 });
 
 export interface MatchRuleOptions {
@@ -186,12 +192,52 @@ function urlMatchesGlob(url: string, glob: string): boolean {
   return globToRegExp(glob).test(candidate);
 }
 
-function matchesUrlOnly(url: string, rule: Rule): boolean {
-  if (!rule.matches.some((glob) => urlMatchesGlob(url, glob))) return false;
-  if (rule.excludeMatches?.some((glob) => urlMatchesGlob(url, glob))) {
-    return false;
+function isWildcardAllUrlsMatch(glob: string): boolean {
+  const normalized = glob.trim().toLowerCase();
+  return (
+    normalized === "<all_urls>" ||
+    normalized === "*://*/*" ||
+    normalized === "*://*" ||
+    normalized === "http://*/*" ||
+    normalized === "https://*/*" ||
+    normalized === "http://*" ||
+    normalized === "https://*" ||
+    normalized === "*"
+  );
+}
+
+function hasWildcardAllUrls(rule: Rule): boolean {
+  return rule.matches.some(isWildcardAllUrlsMatch);
+}
+
+function isExcludedByUrl(url: string, rule: Rule): boolean {
+  return Boolean(
+    rule.excludeMatches?.some((glob) => urlMatchesGlob(url, glob)),
+  );
+}
+
+type RuleUrlClassification = "none" | "immediate" | "selector-only";
+
+// Classify how a rule applies to a URL:
+// - `excludeMatches` always wins and prevents matching via URL or `selectorMatches`.
+// - Rules without `selectorMatches` match strictly by URL.
+// - Wildcard all-URL rules (`<all_urls>`, `*://*/*`) with `selectorMatches` remain selector-gated.
+// - Specific-domain rules with `selectorMatches` use OR semantics: matching immediately on URL hit,
+//   or deferring as a selector-gated candidate on other web/file URLs.
+function classifyRuleForUrl(url: string, rule: Rule): RuleUrlClassification {
+  if (isExcludedByUrl(url, rule)) return "none";
+
+  const urlMatched = rule.matches.some((glob) => urlMatchesGlob(url, glob));
+  if (!rule.selectorMatches?.length) {
+    return urlMatched ? "immediate" : "none";
   }
-  return true;
+
+  if (hasWildcardAllUrls(rule)) {
+    return urlMatched ? "selector-only" : "none";
+  }
+
+  if (urlMatched) return "immediate";
+  return urlMatchesGlob(url, "<all_urls>") ? "selector-only" : "none";
 }
 
 function matchesRule(
@@ -199,12 +245,12 @@ function matchesRule(
   rule: Rule,
   options: MatchRuleOptions,
 ): boolean {
-  if (!matchesUrlOnly(url, rule)) return false;
-
-  if (!rule.selectorMatches?.length) return true;
+  const classification = classifyRuleForUrl(url, rule);
+  if (classification === "none") return false;
+  if (classification === "immediate") return true;
   if (!options.hasSelector) return false;
-  return rule.selectorMatches.some((selector) =>
-    options.hasSelector?.(selector),
+  return Boolean(
+    rule.selectorMatches?.some((selector) => options.hasSelector?.(selector)),
   );
 }
 
@@ -234,21 +280,37 @@ export function matchRule(
     );
   }
 
-  const urlOrderedRules = [
+  const allOrderedRules = [
     ...builtinRules,
     ...(options.remoteRules ?? []),
     ...userRules,
-  ].filter((rule) => matchesUrlOnly(url, rule));
-  const immediateMatches = urlOrderedRules.filter(
-    (rule) => !rule.selectorMatches?.length,
-  );
+  ];
+  const immediateMatches: Rule[] = [];
+  const planOrderedRules: Rule[] = [];
+  const alwaysActiveIndices: number[] = [];
+  let hasDeferredSelectorRules = false;
+
+  for (const rule of allOrderedRules) {
+    const classification = classifyRuleForUrl(url, rule);
+    if (classification === "none") continue;
+    const planIndex = planOrderedRules.length;
+    planOrderedRules.push(rule);
+    if (classification === "immediate") {
+      immediateMatches.push(rule);
+      alwaysActiveIndices.push(planIndex);
+    } else {
+      hasDeferredSelectorRules = true;
+    }
+  }
+
   const base = mergeRules(generalRule, options.baseOverrides ?? {});
   const merged = mergeRules(base, ...immediateMatches);
 
-  if (immediateMatches.length < urlOrderedRules.length) {
+  if (hasDeferredSelectorRules) {
     (merged as RuleWithSelectorCandidates).__selectorPlan = {
       base,
-      orderedRules: urlOrderedRules,
+      orderedRules: planOrderedRules,
+      alwaysActiveIndices,
     };
   }
 

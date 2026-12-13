@@ -1,3 +1,5 @@
+import browser from "webextension-polyfill";
+
 import type {
   AdvancedPageConfig,
   AdvancedPageRule,
@@ -6,8 +8,10 @@ import type {
 } from "../../shared/j-types";
 import {
   connectTranslatePort,
+  sendToBackground,
   type ContentTranslatePort,
   type ParagraphTranslationResult,
+  type ServiceInfo,
   type TranslatePortMessage,
   type TranslateResultMessage,
 } from "../../shared/messages";
@@ -15,8 +19,12 @@ import { normalizeLang } from "../../shared/lang";
 import { resolvePromptPreset } from "../../shared/prompt-presets";
 import type {
   Config,
+  GlossaryEntry,
+  LangCode,
   Paragraph,
+  PlaceholderStyle,
   Rule,
+  ServiceKind,
   TranslationMode,
   TranslationPriority,
 } from "../../shared/types";
@@ -25,20 +33,35 @@ import {
   detectTextLanguage,
   isParagraphTargetLanguage,
 } from "../extract/language";
-import { findMainContent, findMainHeadline } from "../extract/main-area";
+import {
+  findMainContent,
+  findMainHeadline,
+  isShortChromeRegion,
+} from "../extract/main-area";
 import { joinPreLikeTranslation, splitPreLikeText } from "../extract/pre-like";
-import { extractParagraphs, extractTitle } from "../extract/scanner";
-import { resolveInputTargetLanguage } from "../features/input-translate";
+import {
+  extractParagraphs,
+  extractTitle,
+  isVisible,
+  type ExtractParagraphsOptions,
+} from "../extract/scanner";
+import {
+  resolveInputTargetLanguage,
+  writeTranslatedTextToField,
+} from "../features/input-translate";
 import { observeMutations } from "../observe/mutation";
 import { translateImmediately } from "../observe/immediate";
 import { observeViewport, type ViewportObserver } from "../observe/viewport";
 import { decodePlaceholders } from "../extract/placeholder";
 import {
   ensureShadowStyles,
+  hasConnectedRenderedTarget,
   injectStyles,
+  isIntactInPlaceParagraph,
   isRunSeparatorElement,
   markTranslated,
   nodesOverlap,
+  pruneDisconnectedStates,
   removeAll as removeRenderedTranslations,
   removeTranslation,
   renderTranslation,
@@ -67,10 +90,16 @@ import {
   type PageControllerActions,
 } from "./commands";
 
-const PLACEHOLDER_STYLE = { open: "{", close: "}" } as const;
+const PLACEHOLDER_STYLE: PlaceholderStyle = { open: "{", close: "}" };
 const RECONNECT_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 35_000;
 const IMMEDIATE_BATCH_SIZE = 10;
+const PRUNE_INTERVAL_MS = 2_000;
+const PRUNE_MIN_COOLDOWN_MS = 1_500;
+const PRUNE_PARAGRAPH_THRESHOLD = 200;
+const MAX_WATCHED_HIDDEN = 200;
+const MAX_DYNAMIC_GLOSSARIES = 200;
+const AI_CONTEXT_TIMEOUT_MS = 1_500;
 const SAFE_GLOBAL_ATTRIBUTES = new Set([
   "class",
   "translate",
@@ -79,6 +108,99 @@ const SAFE_GLOBAL_ATTRIBUTES = new Set([
   "dir",
   "lang",
 ]);
+
+const AI_SERVICE_KINDS = new Set<ServiceKind>([
+  "openai-compatible",
+  "openai-responses",
+  "claude",
+  "gemini",
+  "azure-openai",
+]);
+
+const WHOLE_PAGE_CORE_SAFETY_SELECTORS: readonly string[] = [
+  ".notranslate",
+  "[translate='no']",
+  "[translate='no' i]",
+  '[contenteditable]:not([contenteditable="false"])',
+];
+
+const WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS = new Set<string>([
+  ...WHOLE_PAGE_CORE_SAFETY_SELECTORS,
+  "h1 br",
+  "h2 br",
+  "h3 br",
+  "h4 br",
+  // Code block frameworks
+  ".prism-code",
+  ".enlighter-code",
+  ".rc-CodeBlock",
+  "[role='code']",
+  "table.highlight",
+  "div[class^='codeBlockContent']",
+  "div[class^='codeBlockLines']",
+  "div[class^='token-line']",
+  "div[data-paste-markdown-skip]",
+  // Icon fonts
+  ".material-icons",
+  "material-icon",
+  "i.fa",
+  "i[class^='fa-']",
+  ".google-symbols",
+  "span[class^='material-symbols-']",
+  // Hidden / ruby / third-party overlays
+  "rp",
+  "rt",
+  ".visuallyhidden",
+  ".countdown",
+  "#monica-content-root",
+  "#omni-extension",
+  ".omni-item",
+  ".easyscholar-ranking",
+  ".pdfViewer .textLayer span[role='presentation']",
+  ".rpv-core__text-layer > span[role='presentation']",
+  ".imt-notranslate",
+  ".uacc-clickable",
+]);
+
+function isDialogLike(element: Element): boolean {
+  const tag = element.tagName.toUpperCase();
+  return (
+    tag === "DIALOG" ||
+    element.getAttribute("role")?.toLowerCase() === "dialog" ||
+    element.getAttribute("aria-modal")?.toLowerCase() === "true"
+  );
+}
+
+function isShortNavRegion(element: Element): boolean {
+  const tag = element.tagName.toUpperCase();
+  if (
+    tag !== "NAV" &&
+    element.getAttribute("role")?.toLowerCase() !== "navigation"
+  ) {
+    return false;
+  }
+  return isShortChromeRegion(element);
+}
+
+function isInsideShortChromeRegion(element: Element): boolean {
+  let cursor: Element | null = element;
+  while (cursor && cursor !== document.body && cursor !== document.documentElement) {
+    if (isDialogLike(cursor)) return false;
+    if (isShortChromeRegion(cursor)) return true;
+    cursor = cursor.parentElement;
+  }
+  return false;
+}
+
+function isInsideShortNavRegion(element: Element, boundary: Element): boolean {
+  let cursor: Element | null = element;
+  while (cursor && cursor !== boundary && cursor !== document.documentElement) {
+    if (isDialogLike(cursor)) return false;
+    if (isShortNavRegion(cursor)) return true;
+    cursor = cursor.parentElement;
+  }
+  return false;
+}
 
 type SavedGlobalAttribute =
   | { kind: "attr"; previous: string | null }
@@ -121,15 +243,48 @@ export class TranslationController implements PageControllerActions {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private viewport?: ViewportObserver;
   private stopMutation?: () => void;
+  private observedBody: HTMLElement | null = null;
+  private bodySwapObserver?: MutationObserver;
+  private titleObserver?: MutationObserver;
+  private headTitleObserver?: MutationObserver;
+  private observedTitleElement: Element | null = null;
+  private lastOwnTitle?: string;
   private stopEditing?: () => void;
   private stopDirectHover?: () => void;
+  private readonly shadowObservers = new Map<
+    ShadowRoot,
+    { host: Element; stop: () => void }
+  >();
+  private readonly adoptedIframes = new Map<
+    Document,
+    { iframe: HTMLIFrameElement; stop: () => void }
+  >();
+  private readonly watchedHidden = new Map<Element, () => void>();
+  private sharedResizeObserver?: ResizeObserver;
+  private readonly resizeCallbacks = new Map<Element, () => void>();
+  private readonly strippedOptionLabels = new Map<Element, string>();
+  private readonly serviceInfoMap = new Map<string, ServiceInfo>();
+  private servicePlaceholdersReady?: Promise<void>;
+  private readonly paragraphPlaceholderStyles = new Map<
+    string,
+    PlaceholderStyle
+  >();
+  private dynamicGlossaries: GlossaryEntry[] = [];
+  private aiPageSummary?: string;
+  private aiPageStyleGuide?: string;
+  private aiContextAnalyzedUrl?: string;
   private readonly paragraphs = new Map<string, AdvancedParagraph>();
   private readonly paragraphsByContainer = new Map<Element, Set<string>>();
   private readonly pendingIds = new Set<string>();
   private readonly renderedIds = new Set<string>();
+  private readonly skippedSameTextIds = new Set<string>();
   private readonly errorIds = new Set<string>();
   private readonly requests = new Map<string, PendingRequest>();
   private readonly textWaiters = new Map<string, TextWaiter>();
+  private cachedMainTarget: { url: string; element: Element | null } | null =
+    null;
+  private lastKnownHref = window.location.href;
+  private lastPruneAt = 0;
   private readonly appliedGlobalAttributes = new Map<
     Element,
     Map<string, SavedGlobalAttribute>
@@ -153,10 +308,19 @@ export class TranslationController implements PageControllerActions {
     this.videoSubtitlePreTranslation = this.config.subtitle.preTranslation;
     this.reportState = options.reportState;
     setUiLocaleOverride(this.config.uiLanguage);
+    this.refreshServicePlaceholders();
     this.installMutationObserver();
+    this.installBodySwapObserver();
+    this.installTitleObserver();
     this.installEditing();
     this.installDirectHover();
     this.emitState();
+  }
+
+  setPageLanguage(lang: LangCode): void {
+    if (lang && lang !== "auto") {
+      this.pageLanguage = lang;
+    }
   }
 
   isTranslated(): boolean {
@@ -193,16 +357,30 @@ export class TranslationController implements PageControllerActions {
     if (this.active || this.destroyed) return;
     this.active = true;
     this.scope = scope;
+    this.cachedMainTarget = null;
+    this.lastKnownHref = window.location.href;
+    this.lastPruneAt = Date.now();
     this.paragraphs.clear();
     this.paragraphsByContainer.clear();
+    this.paragraphPlaceholderStyles.clear();
     this.pendingIds.clear();
     this.renderedIds.clear();
+    this.skippedSameTextIds.clear();
     this.errorIds.clear();
-    removeRenderedTranslations(document);
+    this.dynamicGlossaries = [];
+    this.aiPageSummary = undefined;
+    this.aiPageStyleGuide = undefined;
+    this.aiContextAnalyzedUrl = undefined;
+    this.disconnectDynamicObservers();
+    this.restoreOptionLabels();
+    this.syncTitleGuard(() => {
+      removeRenderedTranslations(document);
+    });
     this.cleanConfiguredShadowRoots();
     if (!this.stopMutation && document.body) {
       this.installMutationObserver();
     }
+    this.syncModeAttribute(this.currentMode());
     this.notifyPageStateChanged();
     this.injectPageStyles();
     setRenderedMask(document, this.mask);
@@ -217,7 +395,15 @@ export class TranslationController implements PageControllerActions {
   setMode(mode: TranslationMode): void {
     this.runtimeMode = mode;
     this.config = { ...this.config, translationMode: mode };
-    setRenderedMode(document, mode);
+    if (this.active) {
+      this.syncModeAttribute(mode);
+    }
+    this.syncTitleGuard(() => {
+      setRenderedMode(document, mode);
+    });
+    for (const iframeDoc of this.adoptedIframes.keys()) {
+      setRenderedMode(iframeDoc, mode);
+    }
   }
 
   toggleOnlyTranslation(): void {
@@ -240,6 +426,9 @@ export class TranslationController implements PageControllerActions {
   toggleMask(): void {
     this.mask = !this.mask;
     setRenderedMask(document, this.mask);
+    for (const iframeDoc of this.adoptedIframes.keys()) {
+      setRenderedMask(iframeDoc, this.mask);
+    }
   }
 
   toggleHoverDirectly(): void {
@@ -256,6 +445,15 @@ export class TranslationController implements PageControllerActions {
     );
   }
 
+  retryAllFailed(): void {
+    if (!this.active || this.destroyed || this.errorIds.size === 0) return;
+    const failedIds = [...this.errorIds].filter(
+      (id) => this.paragraphs.has(id) && !this.pendingIds.has(id),
+    );
+    if (!failedIds.length) return;
+    void this.translateParagraphIds(failedIds, "interactive");
+  }
+
   translateWithService(serviceId: string): void {
     const scope = this.scope;
     this.removeAll();
@@ -263,6 +461,7 @@ export class TranslationController implements PageControllerActions {
       serviceId,
       this.config.services,
     );
+    this.refreshServicePlaceholders();
     this.start(scope);
   }
 
@@ -298,9 +497,22 @@ export class TranslationController implements PageControllerActions {
     const prevMutationExclude = JSON.stringify(
       this.rule.mutationExcludeSelectors ?? [],
     );
+    const prevAiStreaming = JSON.stringify(
+      this.rule.aiStreamingSelectors ?? [],
+    );
     const translationChanged =
       this.translationConfigFingerprint(this.config, this.rule) !==
       this.translationConfigFingerprint(nextConfig, nextRule);
+    const currentHref = window.location.href;
+    const urlChanged = currentHref !== this.lastKnownHref;
+    if (urlChanged) {
+      this.lastKnownHref = currentHref;
+      this.cachedMainTarget = null;
+      this.dynamicGlossaries = [];
+      this.aiPageSummary = undefined;
+      this.aiPageStyleGuide = undefined;
+      this.aiContextAnalyzedUrl = undefined;
+    }
 
     if (wasActive && translationChanged) {
       this.removeAll();
@@ -309,9 +521,11 @@ export class TranslationController implements PageControllerActions {
     this.config = nextConfig;
     this.rule = nextRule;
     setUiLocaleOverride(this.config.uiLanguage);
+    this.refreshServicePlaceholders();
 
     if (this.config.translateMainOnly !== prevTranslateMainOnly) {
       this.scope = this.config.translateMainOnly === false ? "whole" : "main";
+      this.cachedMainTarget = null;
     }
     this.overrideStore = new TranslationOverrideStore(window.location.hostname);
     this.pageLanguage = detectPageLanguage(document);
@@ -327,7 +541,14 @@ export class TranslationController implements PageControllerActions {
     const nextMutationExclude = JSON.stringify(
       this.rule.mutationExcludeSelectors ?? [],
     );
-    if (!this.stopMutation || nextMutationExclude !== prevMutationExclude) {
+    const nextAiStreaming = JSON.stringify(
+      this.rule.aiStreamingSelectors ?? [],
+    );
+    if (
+      !this.stopMutation ||
+      nextMutationExclude !== prevMutationExclude ||
+      nextAiStreaming !== prevAiStreaming
+    ) {
       this.installMutationObserver();
     }
     if ((this.config.enableEditTranslation === true) !== prevEditEnabled) {
@@ -344,23 +565,41 @@ export class TranslationController implements PageControllerActions {
           : prevScope,
       );
     } else if (wasActive) {
+      this.syncModeAttribute(this.currentMode());
       this.injectPageStyles();
       setRenderedMask(document, this.mask);
-      updateRenderedStyles(document, {
+      const styleUpdate = {
         theme: this.currentTheme(),
         style: this.targetStyleOptions(),
-      });
+      };
+      updateRenderedStyles(document, styleUpdate);
+      for (const iframeDoc of this.adoptedIframes.keys()) {
+        injectStyles(iframeDoc, this.extraCss());
+        setRenderedMask(iframeDoc, this.mask);
+        updateRenderedStyles(iframeDoc, styleUpdate);
+      }
       if (this.immediate && !prevImmediate) {
         this.viewport?.disconnect();
         this.viewport = undefined;
         void this.translateAllPending();
       }
+      if (urlChanged) {
+        this.pruneDisconnected();
+        void this.rescan();
+      }
     }
   }
 
   async translateParagraph(container: Element): Promise<void> {
+    if (this.servicePlaceholdersReady) {
+      await this.servicePlaceholdersReady;
+    }
     const hoverRule: AdvancedPageRule = { ...this.rule, selectors: [] };
-    const extracted = extractParagraphs(container, hoverRule) as AdvancedParagraph[];
+    const placeholderStyle = this.currentPlaceholderStyle();
+    const extracted = extractParagraphs(container, hoverRule, {
+      placeholderStyle,
+      onShadowRoot: (sr, host) => this.observeShadowRoot(sr, host),
+    }) as AdvancedParagraph[];
     const directMatches = extracted.filter(
       (candidate) => candidate.container === container,
     );
@@ -373,7 +612,7 @@ export class TranslationController implements PageControllerActions {
     const queued: string[] = [];
     for (const paragraph of targets) {
       this.syncShadowStyles(paragraph);
-      if (!this.registerParagraph(paragraph)) continue;
+      if (!this.registerParagraph(paragraph, placeholderStyle)) continue;
       const override = await this.overrideStore.get(paragraph.id);
       if (this.paragraphs.get(paragraph.id) !== paragraph) continue;
       if (override !== undefined) {
@@ -385,6 +624,26 @@ export class TranslationController implements PageControllerActions {
     if (queued.length) {
       await this.translateParagraphIds(queued, "interactive");
     }
+  }
+
+  restoreParagraph(container: Element): void {
+    for (const [trackedContainer, ids] of [
+      ...this.paragraphsByContainer.entries(),
+    ]) {
+      if (
+        trackedContainer === container ||
+        container.contains(trackedContainer)
+      ) {
+        for (const id of [...ids]) {
+          const paragraph = this.paragraphs.get(id);
+          if (paragraph) {
+            this.retireParagraph(paragraph);
+          }
+        }
+      }
+    }
+    removeRenderedTranslations(container);
+    this.emitState();
   }
 
   translateText(text: string, from: string, to: string): Promise<string> {
@@ -412,15 +671,10 @@ export class TranslationController implements PageControllerActions {
     );
     void this.translateText(text, this.config.sourceLanguage, targetLanguage)
       .then((translation) => {
-        if (
-          field instanceof HTMLInputElement ||
-          field instanceof HTMLTextAreaElement
-        ) {
-          field.value = translation;
-        } else {
-          field.textContent = translation;
-        }
-        field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        writeTranslatedTextToField(field, translation, {
+          mode: this.config.input.mode,
+          originalText: text,
+        });
       })
       .catch(() => undefined);
   }
@@ -428,6 +682,7 @@ export class TranslationController implements PageControllerActions {
   removeAll(): void {
     this.active = false;
     this.generation += 1;
+    this.cachedMainTarget = null;
     this.viewport?.disconnect();
     this.viewport = undefined;
     if (this.reconnectTimer !== undefined) {
@@ -445,12 +700,24 @@ export class TranslationController implements PageControllerActions {
     this.requests.clear();
     this.pendingIds.clear();
     this.renderedIds.clear();
+    this.skippedSameTextIds.clear();
     this.errorIds.clear();
     this.paragraphs.clear();
     this.paragraphsByContainer.clear();
-    removeRenderedTranslations(document);
+    this.paragraphPlaceholderStyles.clear();
+    this.dynamicGlossaries = [];
+    this.aiPageSummary = undefined;
+    this.aiPageStyleGuide = undefined;
+    this.aiContextAnalyzedUrl = undefined;
+    this.syncTitleGuard(() => {
+      removeRenderedTranslations(document);
+    });
     this.cleanConfiguredShadowRoots();
+    this.cleanAdoptedIframes();
+    this.disconnectDynamicObservers();
+    this.restoreOptionLabels();
     this.restoreGlobalAttributes();
+    this.clearModeAttribute();
     setRenderedMask(document, false);
     this.emitState();
   }
@@ -459,6 +726,13 @@ export class TranslationController implements PageControllerActions {
     this.destroyed = true;
     this.removeAll();
     this.stopMutation?.();
+    this.bodySwapObserver?.disconnect();
+    this.bodySwapObserver = undefined;
+    this.titleObserver?.disconnect();
+    this.titleObserver = undefined;
+    this.headTitleObserver?.disconnect();
+    this.headTitleObserver = undefined;
+    this.observedTitleElement = null;
     this.stopEditing?.();
     this.stopDirectHover?.();
     if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
@@ -480,8 +754,92 @@ export class TranslationController implements PageControllerActions {
     });
   }
 
+  private activeServiceId(): string {
+    return this.runtimeService ?? this.rule.service ?? this.config.service;
+  }
+
+  private currentPlaceholderStyle(): PlaceholderStyle {
+    const serviceId = this.activeServiceId();
+    const configured = this.config.services?.[serviceId]?.placeholder;
+    if (configured?.open && configured?.close) {
+      return configured;
+    }
+    const discovered = this.serviceInfoMap.get(serviceId)?.placeholder;
+    if (discovered?.open && discovered?.close) {
+      return discovered;
+    }
+    return PLACEHOLDER_STYLE;
+  }
+
+  private isActiveServiceAi(): boolean {
+    const serviceId = this.activeServiceId();
+    const kind =
+      this.config.services?.[serviceId]?.kind ??
+      this.serviceInfoMap.get(serviceId)?.kind;
+    return kind !== undefined && AI_SERVICE_KINDS.has(kind);
+  }
+
+  private refreshServicePlaceholders(): void {
+    if (typeof browser?.runtime?.sendMessage !== "function") {
+      return;
+    }
+    const pending = sendToBackground({ type: "getServices" })
+      .then((services) => {
+        if (!Array.isArray(services)) return;
+        this.serviceInfoMap.clear();
+        for (const info of services) {
+          if (info?.id) {
+            this.serviceInfoMap.set(info.id, info);
+          }
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.servicePlaceholdersReady === pending) {
+          this.servicePlaceholdersReady = undefined;
+        }
+      });
+    this.servicePlaceholdersReady = pending;
+  }
+
   private extractionRule(): AdvancedPageRule {
-    return this.scope === "whole" ? { ...this.rule, selectors: [] } : this.rule;
+    if (this.scope !== "whole") {
+      return this.rule;
+    }
+    const existingSafe = (this.rule.excludeSelectors ?? []).filter((selector) =>
+      WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS.has(selector),
+    );
+    const excludeSelectors = Array.from(
+      new Set([...WHOLE_PAGE_CORE_SAFETY_SELECTORS, ...existingSafe]),
+    );
+    return {
+      ...this.rule,
+      selectors: [],
+      excludeSelectors,
+      excludeSelectorsRegexes: undefined,
+    };
+  }
+
+  private syncModeAttribute(mode: TranslationMode): void {
+    document.documentElement?.setAttribute("data-imt-mode", mode);
+    for (const iframeDoc of this.adoptedIframes.keys()) {
+      iframeDoc.documentElement?.setAttribute("data-imt-mode", mode);
+    }
+  }
+
+  private clearModeAttribute(): void {
+    document.documentElement?.removeAttribute("data-imt-mode");
+    for (const iframeDoc of this.adoptedIframes.keys()) {
+      iframeDoc.documentElement?.removeAttribute("data-imt-mode");
+    }
+  }
+
+  private syncTitleGuard<T>(fn: () => T): T {
+    try {
+      return fn();
+    } finally {
+      this.lastOwnTitle = document.title;
+    }
   }
 
   private currentMode(): TranslationMode {
@@ -536,17 +894,295 @@ export class TranslationController implements PageControllerActions {
     }
   }
 
+  private mutationObserverOptions() {
+    return {
+      excludeSelectors: this.rule.mutationExcludeSelectors,
+      aiStreamingSelectors: this.rule.aiStreamingSelectors,
+    };
+  }
+
   private installMutationObserver(): void {
     this.stopMutation?.();
     this.stopMutation = undefined;
+    this.observedBody = document.body;
     if (!document.body) return;
     this.stopMutation = observeMutations(
       document.body,
       (nodes) => {
         if (this.active) void this.rescan(nodes);
       },
-      { excludeSelectors: this.rule.mutationExcludeSelectors },
+      this.mutationObserverOptions(),
     );
+  }
+
+  private installBodySwapObserver(): void {
+    this.bodySwapObserver?.disconnect();
+    this.bodySwapObserver = undefined;
+    if (!document.documentElement || typeof MutationObserver === "undefined") {
+      return;
+    }
+    this.bodySwapObserver = new MutationObserver(() => {
+      if (this.destroyed) return;
+      if (
+        (!this.headTitleObserver && document.head) ||
+        document.querySelector("title") !== this.observedTitleElement
+      ) {
+        this.installTitleObserver();
+      }
+      if (document.body && document.body !== this.observedBody) {
+        this.installMutationObserver();
+        this.cachedMainTarget = null;
+        if (this.active) {
+          this.pruneDisconnected();
+          void this.rescan();
+        }
+      }
+    });
+    this.bodySwapObserver.observe(document.documentElement, {
+      childList: true,
+    });
+  }
+
+  private attachTitleElementObserver(): void {
+    this.titleObserver?.disconnect();
+    this.titleObserver = undefined;
+    const titleEl = document.querySelector("title");
+    this.observedTitleElement = titleEl;
+    if (!titleEl || typeof MutationObserver === "undefined") return;
+    this.lastOwnTitle = document.title;
+    this.titleObserver = new MutationObserver(() => {
+      this.handleExternalTitleChange();
+    });
+    this.titleObserver.observe(titleEl, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }
+
+  private installTitleObserver(): void {
+    this.headTitleObserver?.disconnect();
+    this.headTitleObserver = undefined;
+    this.attachTitleElementObserver();
+    if (!document.head || typeof MutationObserver === "undefined") return;
+    this.headTitleObserver = new MutationObserver(() => {
+      if (this.destroyed) return;
+      const currentTitle = document.querySelector("title");
+      if (currentTitle !== this.observedTitleElement) {
+        this.attachTitleElementObserver();
+        this.handleExternalTitleChange();
+      }
+    });
+    this.headTitleObserver.observe(document.head, { childList: true });
+  }
+
+  private handleExternalTitleChange(): void {
+    if (!this.active || this.destroyed) return;
+    if (this.rule.isTranslateTitle === false) return;
+    const nextTitle = document.title;
+    if (nextTitle === this.lastOwnTitle) return;
+    this.lastOwnTitle = nextTitle;
+
+    const titleEl = document.querySelector("title");
+    if (!titleEl) return;
+
+    // Retire previous title paragraph while preserving the SPA's newly written title.
+    const existingIds = this.paragraphsByContainer.get(titleEl);
+    if (existingIds) {
+      for (const id of [...existingIds]) {
+        const prev = this.paragraphs.get(id);
+        if (prev) {
+          this.syncTitleGuard(() => {
+            this.retireParagraph(prev);
+            document.title = nextTitle;
+          });
+        }
+      }
+    }
+    titleEl.removeAttribute("data-imt-id");
+
+    const titleParagraph = extractTitle(document, this.extractionRule());
+    if (!titleParagraph) return;
+    const placeholderStyle = this.currentPlaceholderStyle();
+    if (!this.registerParagraph(titleParagraph as AdvancedParagraph, placeholderStyle)) {
+      return;
+    }
+    void this.translateParagraphIds([titleParagraph.id], "viewport");
+  }
+
+  private observeShadowRoot(shadowRoot: ShadowRoot, host: Element): void {
+    if (this.destroyed || !this.active || this.shadowObservers.has(shadowRoot)) {
+      return;
+    }
+    const stop = observeMutations(
+      shadowRoot,
+      (nodes) => {
+        if (this.active) void this.rescan(nodes);
+      },
+      this.mutationObserverOptions(),
+    );
+    this.shadowObservers.set(shadowRoot, { host, stop });
+  }
+
+  private adoptIframe(iframe: HTMLIFrameElement, iframeDoc: Document): void {
+    if (this.destroyed || !this.active || this.adoptedIframes.has(iframeDoc)) {
+      return;
+    }
+    injectStyles(iframeDoc, this.extraCss());
+    setRenderedMask(iframeDoc, this.mask);
+    iframeDoc.documentElement?.setAttribute("data-imt-mode", this.currentMode());
+    const stop = iframeDoc.body
+      ? observeMutations(
+          iframeDoc.body,
+          (nodes) => {
+            if (this.active) void this.rescan(nodes);
+          },
+          this.mutationObserverOptions(),
+        )
+      : () => undefined;
+    this.adoptedIframes.set(iframeDoc, { iframe, stop });
+  }
+
+  private ensureSharedResizeObserver(): ResizeObserver | undefined {
+    if (this.sharedResizeObserver) return this.sharedResizeObserver;
+    if (typeof globalThis.ResizeObserver !== "function") return undefined;
+    try {
+      this.sharedResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const cb = this.resizeCallbacks.get(entry.target);
+          cb?.();
+        }
+      });
+      return this.sharedResizeObserver;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private watchHiddenElement(element: Element): void {
+    if (this.destroyed || !this.active || this.watchedHidden.has(element)) {
+      return;
+    }
+    if (this.watchedHidden.size >= MAX_WATCHED_HIDDEN) {
+      for (const [el, stop] of [...this.watchedHidden.entries()]) {
+        if (!el.isConnected) {
+          stop();
+          this.watchedHidden.delete(el);
+        }
+      }
+      if (this.watchedHidden.size >= MAX_WATCHED_HIDDEN) return;
+    }
+
+    const unwatch = (): void => {
+      const stop = this.watchedHidden.get(element);
+      if (stop) {
+        this.watchedHidden.delete(element);
+        stop();
+      }
+    };
+
+    const checkVisible = (): void => {
+      if (this.destroyed || !this.active) {
+        unwatch();
+        return;
+      }
+      if (!element.isConnected) {
+        unwatch();
+        return;
+      }
+      if (isVisible(element)) {
+        unwatch();
+        void this.rescan([element]);
+      }
+    };
+
+    const resizeObserver = this.ensureSharedResizeObserver();
+    if (resizeObserver) {
+      try {
+        this.resizeCallbacks.set(element, checkVisible);
+        resizeObserver.observe(element);
+      } catch {
+        this.resizeCallbacks.delete(element);
+      }
+    }
+
+    let attrObserver: MutationObserver | undefined;
+    if (typeof MutationObserver !== "undefined") {
+      attrObserver = new MutationObserver(() => {
+        checkVisible();
+      });
+      const attrOptions: MutationObserverInit = {
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden", "aria-hidden"],
+      };
+      attrObserver.observe(element, attrOptions);
+      let ancestor = element.parentElement;
+      for (
+        let depth = 0;
+        depth < 2 && ancestor && ancestor !== document.documentElement;
+        depth += 1
+      ) {
+        attrObserver.observe(ancestor, attrOptions);
+        ancestor = ancestor.parentElement;
+      }
+    }
+
+    this.watchedHidden.set(element, () => {
+      this.resizeCallbacks.delete(element);
+      try {
+        this.sharedResizeObserver?.unobserve(element);
+      } catch {
+        // Ignore already-unobserved elements.
+      }
+      attrObserver?.disconnect();
+    });
+  }
+
+  private disconnectDynamicObservers(): void {
+    for (const { stop } of this.shadowObservers.values()) {
+      stop();
+    }
+    this.shadowObservers.clear();
+    for (const { stop } of this.adoptedIframes.values()) {
+      stop();
+    }
+    this.adoptedIframes.clear();
+    for (const stop of this.watchedHidden.values()) {
+      stop();
+    }
+    this.watchedHidden.clear();
+    this.sharedResizeObserver?.disconnect();
+    this.sharedResizeObserver = undefined;
+    this.resizeCallbacks.clear();
+  }
+
+  private cleanAdoptedIframes(): void {
+    for (const iframeDoc of this.adoptedIframes.keys()) {
+      try {
+        removeRenderedTranslations(iframeDoc);
+        setRenderedMask(iframeDoc, false);
+        iframeDoc.documentElement?.removeAttribute("data-imt-mode");
+      } catch {
+        // Ignore detached/inaccessible iframe documents.
+      }
+    }
+  }
+
+  private restoreOptionLabel(element: Element): void {
+    const saved = this.strippedOptionLabels.get(element);
+    if (saved === undefined) return;
+    this.strippedOptionLabels.delete(element);
+    try {
+      element.setAttribute("label", saved);
+    } catch {
+      // Ignore detached elements.
+    }
+  }
+
+  private restoreOptionLabels(): void {
+    for (const element of [...this.strippedOptionLabels.keys()]) {
+      this.restoreOptionLabel(element);
+    }
   }
 
   private installEditing(): void {
@@ -671,6 +1307,15 @@ export class TranslationController implements PageControllerActions {
     root: Document | ShadowRoot = document,
     visited = new Set<ShadowRoot>(),
   ): void {
+    if (root === document) {
+      for (const [shadow, entry] of this.shadowObservers) {
+        if (visited.has(shadow)) continue;
+        visited.add(shadow);
+        removeRenderedTranslations(shadow);
+        entry.host.classList.remove("imt-translation-mask");
+        this.cleanConfiguredShadowRoots(shadow, visited);
+      }
+    }
     const selectors = this.rule.shadowRootSelectors;
     if (!selectors?.length) return;
     for (const selector of selectors) {
@@ -720,10 +1365,30 @@ export class TranslationController implements PageControllerActions {
     return element;
   }
 
+  private scanOptions(
+    placeholderStyle: PlaceholderStyle,
+    shouldSkipSubtree?: (element: Element) => boolean,
+  ): ExtractParagraphsOptions {
+    return {
+      placeholderStyle,
+      shouldSkipSubtree,
+      onSkippedHidden: this.active
+        ? (el) => this.watchHiddenElement(el)
+        : undefined,
+      onShadowRoot: this.active
+        ? (sr, host) => this.observeShadowRoot(sr, host)
+        : undefined,
+      onAdoptableIframe: this.active
+        ? (iframe, doc) => this.adoptIframe(iframe, doc)
+        : undefined,
+    };
+  }
+
   private extractFromMutatedNodes(
     mutatedNodes: readonly Node[],
     rule: AdvancedPageRule,
     mainTarget: Element | null,
+    placeholderStyle: PlaceholderStyle,
   ): AdvancedParagraph[] {
     const results: AdvancedParagraph[] = [];
     const seenIds = new Set<string>();
@@ -740,19 +1405,18 @@ export class TranslationController implements PageControllerActions {
     const noSelectorRule: AdvancedPageRule = selectors.length
       ? { ...rule, selectors: [] }
       : rule;
+    const isSubtractiveMainMode = this.scope === "main" && !selectors.length;
+    const outerOpts = this.scanOptions(
+      placeholderStyle,
+      isSubtractiveMainMode ? (el: Element) => isShortChromeRegion(el) : undefined,
+    );
+    const mainOpts = this.scanOptions(
+      placeholderStyle,
+      isSubtractiveMainMode ? isShortNavRegion : undefined,
+    );
 
     for (const node of mutatedNodes) {
       if (!node.isConnected) continue;
-      if (mainTarget) {
-        if (node === mainTarget || node.contains(mainTarget)) {
-          if (!seenTargets.has(mainTarget)) {
-            seenTargets.add(mainTarget);
-            pushAll(extractParagraphs(mainTarget, rule));
-          }
-          continue;
-        }
-        if (!mainTarget.contains(node)) continue;
-      }
 
       const rawTarget =
         node.nodeType === Node.ELEMENT_NODE
@@ -760,9 +1424,20 @@ export class TranslationController implements PageControllerActions {
           : node.parentElement;
       if (!rawTarget) continue;
 
-      const target = this.promoteToTrackedAncestor(rawTarget, mainTarget);
+      const insideMain = Boolean(mainTarget && mainTarget.contains(rawTarget));
+      if (isSubtractiveMainMode) {
+        if (insideMain && mainTarget) {
+          if (isInsideShortNavRegion(rawTarget, mainTarget)) continue;
+        } else if (isInsideShortChromeRegion(rawTarget)) {
+          continue;
+        }
+      }
+
+      const boundary = insideMain ? mainTarget : null;
+      const target = this.promoteToTrackedAncestor(rawTarget, boundary);
       if (seenTargets.has(target)) continue;
       seenTargets.add(target);
+      const opts = insideMain ? mainOpts : outerOpts;
 
       if (selectors.length) {
         const insideSelectorRoot = selectors.some((sel) => {
@@ -773,58 +1448,182 @@ export class TranslationController implements PageControllerActions {
           }
         });
         if (insideSelectorRoot) {
-          pushAll(extractParagraphs(target, noSelectorRule));
+          pushAll(extractParagraphs(target, noSelectorRule, opts));
         } else {
-          pushAll(extractParagraphs(target, rule));
+          pushAll(extractParagraphs(target, rule, opts));
         }
       } else {
-        pushAll(extractParagraphs(target, rule));
+        pushAll(extractParagraphs(target, rule, opts));
       }
     }
 
     return results;
   }
 
+  /** Evict detached paragraph containers from controller, viewport, and render state. */
+  pruneDisconnected(): number {
+    let pruned = 0;
+    for (const paragraph of [...this.paragraphs.values()]) {
+      if (!paragraph.container.isConnected) {
+        this.retireParagraph(paragraph);
+        pruned += 1;
+      }
+    }
+    for (const [container, ids] of [...this.paragraphsByContainer.entries()]) {
+      if (!container.isConnected) {
+        for (const id of ids) {
+          this.pendingIds.delete(id);
+          this.renderedIds.delete(id);
+          this.skippedSameTextIds.delete(id);
+          this.errorIds.delete(id);
+          this.paragraphPlaceholderStyles.delete(id);
+          this.viewport?.remove(id);
+        }
+        this.paragraphsByContainer.delete(container);
+      }
+    }
+    for (const [shadow, entry] of [...this.shadowObservers.entries()]) {
+      if (!entry.host.isConnected) {
+        entry.stop();
+        this.shadowObservers.delete(shadow);
+      }
+    }
+    for (const [iframeDoc, entry] of [...this.adoptedIframes.entries()]) {
+      if (!entry.iframe.isConnected) {
+        entry.stop();
+        this.adoptedIframes.delete(iframeDoc);
+      }
+    }
+    for (const [el, stop] of [...this.watchedHidden.entries()]) {
+      if (!el.isConnected) {
+        stop();
+        this.watchedHidden.delete(el);
+      }
+    }
+    this.viewport?.pruneDisconnected();
+    pruneDisconnectedStates();
+    this.lastPruneAt = Date.now();
+    return pruned;
+  }
+
+  private maybePruneDisconnected(): void {
+    if (this.paragraphs.size === 0) return;
+    const elapsed = Date.now() - this.lastPruneAt;
+    if (elapsed < PRUNE_MIN_COOLDOWN_MS) return;
+    if (
+      this.paragraphs.size > PRUNE_PARAGRAPH_THRESHOLD ||
+      elapsed >= PRUNE_INTERVAL_MS
+    ) {
+      this.pruneDisconnected();
+    }
+  }
+
+  private resolveMainTarget(isMutationRescan: boolean): Element | null {
+    if (this.scope !== "main" || this.rule.selectors?.length) {
+      return null;
+    }
+    const href = window.location.href;
+    if (
+      isMutationRescan &&
+      this.cachedMainTarget &&
+      this.cachedMainTarget.url === href &&
+      this.cachedMainTarget.element?.isConnected
+    ) {
+      return this.cachedMainTarget.element;
+    }
+    const element = findMainContent(document);
+    this.cachedMainTarget = { url: href, element };
+    return element;
+  }
+
   private async rescan(mutatedNodes?: readonly Node[]): Promise<void> {
     if (!this.active || !document.body) return;
     const generation = this.generation;
+    if (this.servicePlaceholdersReady) {
+      await this.servicePlaceholdersReady;
+    }
+    if (!this.active || generation !== this.generation || !document.body) return;
+
+    this.maybePruneDisconnected();
     this.applyGlobalAttributes();
     const rule = this.extractionRule();
-    const mainTarget =
-      this.scope === "main" && !this.rule.selectors?.length
-        ? findMainContent(document)
-        : null;
+    const placeholderStyle = this.currentPlaceholderStyle();
+    const isMutationRescan = Boolean(mutatedNodes && mutatedNodes.length > 0);
+    const mainTarget = this.resolveMainTarget(isMutationRescan);
 
     let found: AdvancedParagraph[];
     if (mutatedNodes && mutatedNodes.length > 0) {
-      found = this.extractFromMutatedNodes(mutatedNodes, rule, mainTarget);
-    } else {
-      const scanRoot = mainTarget ?? document.body;
-      found = extractParagraphs(scanRoot, rule) as AdvancedParagraph[];
-      if (mainTarget) {
-        const headline = findMainHeadline(
-          document,
-          mainTarget,
-          rule.excludeSelectors ?? [],
-        );
-        if (headline) {
-          const headlineParagraphs = extractParagraphs(
-            headline,
-            rule,
-          ) as AdvancedParagraph[];
-          if (headlineParagraphs.length) {
-            found.unshift(...headlineParagraphs);
-          }
+      found = this.extractFromMutatedNodes(
+        mutatedNodes,
+        rule,
+        mainTarget,
+        placeholderStyle,
+      );
+    } else if (this.scope === "main" && !rule.selectors?.length) {
+      const seenIds = new Set<string>();
+      found = [];
+      const appendUnique = (items: Paragraph[]): void => {
+        for (const item of items) {
+          if (seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+          found.push(item as AdvancedParagraph);
         }
+      };
+
+      const title = extractTitle(document, rule);
+      if (title) appendUnique([title]);
+
+      const headline = mainTarget
+        ? findMainHeadline(document, mainTarget, rule.excludeSelectors ?? [])
+        : null;
+      if (headline) {
+        appendUnique(
+          extractParagraphs(headline, rule, this.scanOptions(placeholderStyle)),
+        );
       }
+      if (mainTarget) {
+        appendUnique(
+          extractParagraphs(
+            mainTarget,
+            rule,
+            this.scanOptions(placeholderStyle, isShortNavRegion),
+          ),
+        );
+      }
+      // Subtractive pass: scan remaining document.body subtrees (comments,
+      // multi-section content, author bios, portaled modals) while skipping
+      // already-visited mainTarget/headline and short UI chrome landmarks.
+      appendUnique(
+        extractParagraphs(
+          document.body,
+          rule,
+          this.scanOptions(
+            placeholderStyle,
+            (el) =>
+              el === mainTarget ||
+              el === headline ||
+              isShortChromeRegion(el),
+          ),
+        ),
+      );
+    } else {
+      found = extractParagraphs(
+        document.body,
+        rule,
+        this.scanOptions(placeholderStyle),
+      ) as AdvancedParagraph[];
       const title = extractTitle(document, rule);
       if (title) found.unshift(title as AdvancedParagraph);
+    }
+
+    if (!isMutationRescan) {
+      this.maybeTriggerAiContextAnalysis(found, generation);
     }
 
     const queued: string[] = [];
     for (const paragraph of found) {
       this.syncShadowStyles(paragraph);
-      if (!this.registerParagraph(paragraph)) continue;
+      if (!this.registerParagraph(paragraph, placeholderStyle)) continue;
       const override = await this.overrideStore.get(paragraph.id);
       if (!this.active || generation !== this.generation) return;
       if (this.paragraphs.get(paragraph.id) !== paragraph) continue;
@@ -846,8 +1645,10 @@ export class TranslationController implements PageControllerActions {
 
   private retireParagraph(prev: AdvancedParagraph): void {
     this.paragraphs.delete(prev.id);
+    this.paragraphPlaceholderStyles.delete(prev.id);
     this.pendingIds.delete(prev.id);
     this.renderedIds.delete(prev.id);
+    this.skippedSameTextIds.delete(prev.id);
     this.errorIds.delete(prev.id);
     const containerIds = this.paragraphsByContainer.get(prev.container);
     if (containerIds) {
@@ -856,8 +1657,31 @@ export class TranslationController implements PageControllerActions {
         this.paragraphsByContainer.delete(prev.container);
       }
     }
+    for (const [requestId, request] of this.requests) {
+      if (request.remaining.delete(prev.id) && request.remaining.size === 0) {
+        this.requests.delete(requestId);
+        this.post({ type: "cancel", requestId });
+        request.resolve();
+      }
+    }
     this.viewport?.remove(prev.id);
+    this.restoreOptionLabel(prev.container);
     removeTranslation(prev);
+  }
+
+  private isStaleOrDetached(existing: AdvancedParagraph): boolean {
+    if (!existing.container.isConnected) {
+      return true;
+    }
+    if (
+      existing.container.tagName.toUpperCase() !== "TITLE" &&
+      this.renderedIds.has(existing.id) &&
+      !this.skippedSameTextIds.has(existing.id) &&
+      !hasConnectedRenderedTarget(existing)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private findOverlappingParagraphs(
@@ -933,29 +1757,51 @@ export class TranslationController implements PageControllerActions {
     return matches;
   }
 
-  private registerParagraph(paragraph: AdvancedParagraph): boolean {
+  private registerParagraph(
+    paragraph: AdvancedParagraph,
+    placeholderStyle: PlaceholderStyle = this.currentPlaceholderStyle(),
+  ): boolean {
     if (
       this.paragraphs.has(paragraph.id) ||
       this.pendingIds.has(paragraph.id) ||
       this.renderedIds.has(paragraph.id)
     ) {
-      return false;
+      const existing = this.paragraphs.get(paragraph.id);
+      if (existing && this.isStaleOrDetached(existing)) {
+        this.retireParagraph(existing);
+      } else {
+        return false;
+      }
     }
 
     const overlapping = this.findOverlappingParagraphs(paragraph);
+    const retiredIds = new Set<string>();
     for (const prev of overlapping) {
+      if (
+        this.renderedIds.has(prev.id) &&
+        isIntactInPlaceParagraph(prev, paragraph.nodes)
+      ) {
+        return false;
+      }
       if (
         prev.text === paragraph.text &&
         (this.paragraphs.has(prev.id) ||
           this.pendingIds.has(prev.id) ||
           this.renderedIds.has(prev.id))
       ) {
+        if (this.isStaleOrDetached(prev)) {
+          this.retireParagraph(prev);
+          retiredIds.add(prev.id);
+          continue;
+        }
         return false;
       }
     }
 
     for (const prev of overlapping) {
-      this.retireParagraph(prev);
+      if (!retiredIds.has(prev.id)) {
+        this.retireParagraph(prev);
+      }
     }
 
     const detected = detectTextLanguage(paragraph.text);
@@ -971,6 +1817,7 @@ export class TranslationController implements PageControllerActions {
       return false;
     }
     this.paragraphs.set(paragraph.id, paragraph);
+    this.paragraphPlaceholderStyles.set(paragraph.id, placeholderStyle);
     let containerIds = this.paragraphsByContainer.get(paragraph.container);
     if (!containerIds) {
       containerIds = new Set<string>();
@@ -1280,19 +2127,108 @@ export class TranslationController implements PageControllerActions {
     this.emitState();
   }
 
+  private mergeDynamicTerms(terms?: readonly GlossaryEntry[]): void {
+    if (!terms?.length) return;
+    if (this.dynamicGlossaries.length >= MAX_DYNAMIC_GLOSSARIES) return;
+    const seen = new Set(
+      this.dynamicGlossaries.map((entry) => entry.k.trim().toLowerCase()),
+    );
+    for (const raw of terms) {
+      if (this.dynamicGlossaries.length >= MAX_DYNAMIC_GLOSSARIES) break;
+      const k = raw?.k?.trim();
+      const v = raw?.v?.trim();
+      if (!k || !v || k.length > 80 || v.length > 120) continue;
+      const keyLower = k.toLowerCase();
+      if (keyLower === v.toLowerCase() || seen.has(keyLower)) continue;
+      seen.add(keyLower);
+      this.dynamicGlossaries.push({ k, v });
+    }
+  }
+
+  private maybeTriggerAiContextAnalysis(
+    found: readonly AdvancedParagraph[],
+    generation: number,
+  ): void {
+    if (this.config.aiContextEnhancement !== true) return;
+    if (!this.isActiveServiceAi()) return;
+    if (typeof browser?.runtime?.sendMessage !== "function") return;
+    const href = window.location.href;
+    if (this.aiContextAnalyzedUrl === href) return;
+    const sample = found
+      .map((p) => p.text)
+      .join("\n")
+      .slice(0, 2_000)
+      .trim();
+    if (!sample) return;
+    this.aiContextAnalyzedUrl = href;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), AI_CONTEXT_TIMEOUT_MS);
+    });
+    const requestPromise = sendToBackground({
+      type: "analyzePageContext",
+      title: document.title,
+      sample,
+      to: this.config.targetLanguage,
+      service: this.activeServiceId(),
+    }).catch(() => null);
+
+    void Promise.race([requestPromise, timeoutPromise]).then((result) => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (
+        !result ||
+        this.destroyed ||
+        !this.active ||
+        generation !== this.generation ||
+        window.location.href !== href
+      ) {
+        return;
+      }
+      if (result.summary?.trim()) {
+        this.aiPageSummary = result.summary.trim();
+      }
+      if (result.styleGuide?.trim()) {
+        this.aiPageStyleGuide = result.styleGuide.trim();
+      }
+      if (result.terms?.length) {
+        this.mergeDynamicTerms(result.terms);
+      }
+    });
+  }
+
   private glossary(): Array<{ k: string; v: string }> {
-    return glossaryForDomain(
+    const base = glossaryForDomain(
       [...this.config.glossaries, ...(this.rule.glossaries ?? [])],
       window.location.hostname,
     ).map(({ k, v }) => ({ k, v }));
+    if (!this.dynamicGlossaries.length) return base;
+    const seen = new Set(base.map((entry) => entry.k.trim().toLowerCase()));
+    const merged = [...base];
+    for (const entry of this.dynamicGlossaries) {
+      const key = entry.k.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push({ k: entry.k, v: entry.v });
+      }
+    }
+    return merged;
   }
 
   private context() {
-    return buildPageContext(
+    const base = buildPageContext(
       document,
       [...this.paragraphs.values()].map((paragraph) => paragraph.text),
       this.config.contextWordLimit ?? 80,
     );
+    const enrichedSummary = [this.aiPageSummary, this.aiPageStyleGuide]
+      .filter(Boolean)
+      .join("\n");
+    if (!enrichedSummary) return base;
+    return {
+      ...base,
+      summary: enrichedSummary,
+    };
   }
 
   private promptPreset() {
@@ -1370,6 +2306,9 @@ export class TranslationController implements PageControllerActions {
   }
 
   private handleResult(message: TranslateResultMessage): void {
+    if (message.newTerms?.length) {
+      this.mergeDynamicTerms(message.newTerms);
+    }
     const request = this.requests.get(message.requestId);
     if (!request) return;
     for (const result of message.results) {
@@ -1445,29 +2384,61 @@ export class TranslationController implements PageControllerActions {
         this.pendingIds.delete(paragraph.id);
         this.errorIds.delete(paragraph.id);
         this.renderedIds.add(paragraph.id);
+        this.skippedSameTextIds.add(paragraph.id);
         this.emitState();
         return;
       }
+      const placeholderStyle =
+        this.paragraphPlaceholderStyles.get(paragraph.id) ??
+        this.currentPlaceholderStyle();
+      const ownerDoc = paragraph.container.ownerDocument ?? document;
       const fragment = decode
-        ? decodePlaceholders(text, paragraph.placeholders, PLACEHOLDER_STYLE)
-        : document.createDocumentFragment();
+        ? decodePlaceholders(text, paragraph.placeholders, placeholderStyle)
+        : ownerDoc.createDocumentFragment();
       if (!decode) fragment.append(text);
-      renderTranslation(paragraph as Paragraph, fragment, {
-        mode,
-        theme: this.currentTheme(),
-        wrapperTag: "font",
-        prefix:
-          this.rule.wrapperPrefix === "block" ||
-          this.rule.wrapperPrefix === "inline"
-            ? this.rule.wrapperPrefix
-            : "smart",
-        preformatted: paragraph.preformatted,
-        lang: normalizeLang(this.config.targetLanguage),
-        style: this.targetStyleOptions(),
-      });
+
+      // Clear redundant `label` attribute on `<option>` so translated text displays in Chrome dropdowns.
+      if (paragraph.container.tagName.toUpperCase() === "OPTION") {
+        const optionLabel = paragraph.container.getAttribute("label");
+        if (
+          optionLabel !== null &&
+          optionLabel.trim() === paragraph.text.trim()
+        ) {
+          if (!this.strippedOptionLabels.has(paragraph.container)) {
+            this.strippedOptionLabels.set(paragraph.container, optionLabel);
+          }
+          paragraph.container.removeAttribute("label");
+        }
+      }
+
+      const sourceLang =
+        paragraph.lang && paragraph.lang !== "auto"
+          ? paragraph.lang
+          : this.pageLanguage;
+      const render = () =>
+        renderTranslation(paragraph as Paragraph, fragment, {
+          mode,
+          theme: this.currentTheme(),
+          wrapperTag: this.rule.targetWrapperTag === "span" ? "span" : "font",
+          prefix: this.rule.wrapperPrefix ?? "smart",
+          blockMinTextCount: this.rule.blockMinTextCount,
+          blockMinWordCount: this.rule.blockMinWordCount,
+          wrapperSuffix: this.rule.wrapperSuffix,
+          preformatted: paragraph.preformatted,
+          lang: normalizeLang(this.config.targetLanguage),
+          sourceLang,
+          translationOnlySelectors: this.rule.translationOnlySelectors,
+          style: this.targetStyleOptions(),
+        });
+      if (paragraph.container.tagName.toUpperCase() === "TITLE") {
+        this.syncTitleGuard(render);
+      } else {
+        render();
+      }
       markTranslated(paragraph.container, paragraph.id);
       this.pendingIds.delete(paragraph.id);
       this.errorIds.delete(paragraph.id);
+      this.skippedSameTextIds.delete(paragraph.id);
       this.renderedIds.add(paragraph.id);
     } catch {
       this.pendingIds.delete(paragraph.id);

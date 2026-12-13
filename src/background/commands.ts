@@ -75,6 +75,10 @@ export const COMMAND_ROUTES: Readonly<
     kind: "controller",
     command: "toggleVideoSubtitlePreTranslation",
   },
+  retryAllFailed: {
+    kind: "controller",
+    command: "retryAllFailed",
+  },
   translateWithGoogle: {
     kind: "controller",
     command: "translateWithGoogle",

@@ -232,7 +232,7 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     "hosts": [
       "www.tiktok.com"
     ],
-    "urlPattern": "^https://v\\d+m?-webapp\\.(?:tiktok|tiktokcdn(?:-[a-z0-9]+)?)\\.com(?:/[^?#]*)?/video/tos/",
+    "urlPattern": "(?:\\.(?:vtt|webvtt)(?:$|[?#])|/(?:caption|captions|subtitle|subtitles|webvtt)(?:/|$|[?#])|[?&](?:caption|subtitle|webvtt)=|webvtt)",
     "mount": {
       "videoSelector": "video"
     }
@@ -579,7 +579,7 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     "hosts": [
       "www.viu.com"
     ],
-    "urlPattern": "https?://(?:[^/]+\\.cloudfront\\.net/[^/]+/[^/]+|ott-resources\\.viu\\.com/[A-Za-z0-9]+)(?:[/?#]|$)",
+    "urlPattern": "https?://(?:[^/]+\\.cloudfront\\.net/(?:[^?#]*\\.(?:vtt|srt|ttml|dfxp)(?:$|[?#])|(?:[^?#]*/)?subtitle)|ott-resources\\.viu\\.com/[^?#]*(?:\\.(?:vtt|srt|ttml|dfxp)(?:$|[?#])|subtitle))",
     "mount": {
       "containerSelector": ".bmpui-ui-viu-subtitle-overlay",
       "controlBarSelector": ".bmpui-ui-container.bmpui-ui-viu-subtitle > .bmpui-container-wrapper"
@@ -663,7 +663,8 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     ],
     "urlPattern": "\\.vtt",
     "mount": {
-      "containerSelector": ".vjs-tech",
+      "videoSelector": ".vjs-tech",
+      "containerSelector": ".video-js",
       "controlBarSelector": ".vjs-control-bar",
       "insertBeforeSelector": ".vjs-subs-caps-button"
     }
@@ -725,7 +726,7 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     "hosts": [
       "anthropic.skilljar.com"
     ],
-    "urlPattern": ".*\\.srt",
+    "urlPattern": "^(?!.*sprite\\.vtt$).*\\.(?:vtt|srt)(?:$|[?#])",
     "mount": {
       "videoSelector": "video",
       "containerSelector": ".jw-wrapper",
@@ -745,7 +746,6 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
       "netusa.xyz",
       "cdnstreame.net",
       "videostr.net",
-      "anthropic.skilljar.com",
       "streameeeeee.site"
     ],
     "hostPattern": "^kerolaunochan\\..+$",
@@ -800,7 +800,7 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     ],
     "urlPattern": "^https://subtitle\\.hitv\\.com/c1/subtitle",
     "mount": {
-      "containerSelector": "container",
+      "containerSelector": ".container",
       "controlBarSelector": "mango-control-wrap-right",
       "insertBeforeSelector": "mango-subtitle-bar"
     }
@@ -813,7 +813,8 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     "urlPattern": ".*\\.(vtt|webvtt)",
     "format": "webvtt",
     "mount": {
-      "containerSelector": ".vjs-tech",
+      "videoSelector": ".vjs-tech",
+      "containerSelector": ".video-js",
       "controlBarSelector": ".styles_columns__S4HQf:last-child"
     }
   },
@@ -824,7 +825,8 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     ],
     "urlPattern": ".*\\.(vtt|webvtt)",
     "mount": {
-      "containerSelector": ".vjs-tech",
+      "videoSelector": ".vjs-tech",
+      "containerSelector": ".video-js",
       "controlBarSelector": ".styles_columns__S4HQf:last-child"
     }
   },
@@ -1189,7 +1191,8 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
   {
     "id": "bbc",
     "hosts": [],
-    "hostPattern": "^(?:.+\\.)?bbc\\..+$",
+    "hostPattern": "^(?!emp\\.bbc\\.)(?:.+\\.)?bbc\\..+$",
+    "pathPattern": "^(?!/iplayer(?:/|$))",
     "urlPattern": "iplayer/subtitles/.*.xml",
     "format": "ttml"
   },
@@ -1402,6 +1405,7 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
     "hosts": [
       "www.gagaoolala.com"
     ],
+    "pathPattern": "^(?!/[^/]+/verticals/watch(?:/|$))",
     "urlPattern": "\\.vtt",
     "format": "webvtt",
     "mount": {
@@ -1591,7 +1595,8 @@ export const PORTED_SUBTITLE_SPECS: readonly PortedSubtitleSpec[] = [
       "www.billboard.com"
     ],
     "mount": {
-      "containerSelector": "video[aria-label=\"Connatix video player\"]"
+      "videoSelector": "video[aria-label=\"Connatix video player\"]",
+      "containerSelector": ".cnx-main-container, .cnx-player-wrapper"
     }
   },
   {

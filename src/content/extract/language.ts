@@ -1,6 +1,5 @@
-import { normalizeLang } from "../../shared/lang";
+import { isSameLang, normalizeLang } from "../../shared/lang";
 import type { LangCode, TranslationLanguagePair } from "../../shared/types";
-import { isSameLang } from "../../shared/lang";
 
 type DetectableLanguage = Exclude<LangCode, "auto" | "zh-TW">;
 
@@ -61,6 +60,18 @@ const STOPWORDS: Readonly<Record<DetectableLanguage, readonly string[]>> = {
 
 const LATIN_LANGUAGES = ["en", "fr", "de", "es", "it", "pt", "vi"] as const;
 
+const TRADITIONAL_ONLY_CHARS = new Set(
+  Array.from(
+    "這為說時會來國們經對開關點學體發與從進過還後機業實動當頭問見長應義無間書記電總結話產圖題場讓認區網組員類氣廣報導變數處現術環節選購覽際軟資檔畫設計測試顯譯語瀏視錯誤載尋歷專門傳統維護權證據條規則標準確議論評價質優勢態響聯繫號碼鍵盤頁籤錄訊儲續斷僅雖卻並樣種該給覺聽讀寫講談聲樂歡謝請幫辦務館廠鐵銀錢幣費稅賣買貨運輸遠離邊飛鳥魚龍馬車東華臺灣歲舊齊雙單獨衆眾兩萬億筆紙習練驗識藝醫藥農漁軍戰勝敗競爭賽獎勵譽責嚴肅緊難簡複雜亂穩衛療養營銷創築構裝備觸隱刪補擴縮壓釋執於個裡",
+  ),
+);
+
+const SIMPLIFIED_ONLY_CHARS = new Set(
+  Array.from(
+    "这为说时会来国们经对开关点学体发与从进过还机业实动当头问见长应义无间书记电总结话产图题场让认区网组员类气广报导变数处现术环节选购览际软资档画设计测试显译语浏视错误载寻历专门传统维护权证据条规则标确议论评价质优势态响联号码键盘页签录讯储续断仅虽却样种该给觉听读写讲谈声乐欢谢请帮办务馆厂铁银钱币费税买卖货运输远离边飞鸟鱼龙马车东华湾岁旧齐双单独众两万亿笔纸习练验识艺医药农渔军战胜败竞争赛奖励誉责严肃紧难简复杂乱稳卫疗养营销创筑构装备触隐删补扩缩压释执个",
+  ),
+);
+
 interface ScriptCounts {
   latin: number;
   han: number;
@@ -69,6 +80,15 @@ interface ScriptCounts {
   cyrillic: number;
   arabic: number;
   thai: number;
+}
+
+/** Strip URLs, emails, and Markdown link targets before language detection. */
+export function stripNoiseForDetection(text: string): string {
+  return text
+    .replace(/\]\([^)\s]+\)/g, "]")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\bwww\.\S+/gi, " ")
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " ");
 }
 
 function countScripts(text: string): ScriptCounts {
@@ -93,6 +113,16 @@ function countScripts(text: string): ScriptCounts {
   return counts;
 }
 
+function detectChineseVariant(text: string): "zh-CN" | "zh-TW" {
+  let tradCount = 0;
+  let simpCount = 0;
+  for (const ch of text) {
+    if (TRADITIONAL_ONLY_CHARS.has(ch)) tradCount += 1;
+    else if (SIMPLIFIED_ONLY_CHARS.has(ch)) simpCount += 1;
+  }
+  return tradCount > simpCount ? "zh-TW" : "zh-CN";
+}
+
 function countStopwords(text: string, language: DetectableLanguage): number {
   const lower = text.toLocaleLowerCase();
   if (["zh-CN", "ja", "ko", "th"].includes(language)) {
@@ -106,26 +136,21 @@ function countStopwords(text: string, language: DetectableLanguage): number {
   return words.reduce((score, word) => score + (stopwords.has(word) ? 1 : 0), 0);
 }
 
-function scriptLanguage(counts: ScriptCounts, total: number): LangCode | null {
+function scriptLanguage(
+  text: string,
+  counts: ScriptCounts,
+  total: number,
+): LangCode | null {
   if (counts.kana >= 1 && counts.kana / total >= 0.03) return "ja";
   if (counts.hangul / total >= 0.2) return "ko";
-  if (counts.han / total >= 0.35) return "zh-CN";
+  if (counts.han / total >= 0.35) return detectChineseVariant(text);
   if (counts.cyrillic / total >= 0.45) return "ru";
   if (counts.arabic / total >= 0.45) return "ar";
   if (counts.thai / total >= 0.45) return "th";
   return null;
 }
 
-/** Detect the supported source languages without sending page text off-device. */
-export function detectTextLanguage(text: string): LangCode {
-  const counts = countScripts(text);
-  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
-  if (total < 2) return "auto";
-
-  const scripted = scriptLanguage(counts, total);
-  if (scripted) return scripted;
-  if (counts.latin / total < 0.6) return "auto";
-
+function detectLatinStopwords(text: string): LangCode {
   const scores = LATIN_LANGUAGES.map((language) => ({
     language,
     score: countStopwords(text, language),
@@ -134,6 +159,197 @@ export function detectTextLanguage(text: string): LangCode {
   const next = scores[1];
   if (!best || best.score < 2 || best.score === next?.score) return "auto";
   return best.language;
+}
+
+/** Detect the supported source languages without sending page text off-device. */
+export function detectTextLanguage(text: string): LangCode {
+  const cleaned = stripNoiseForDetection(text);
+  const counts = countScripts(cleaned);
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  if (total < 2) return "auto";
+
+  const scripted = scriptLanguage(cleaned, counts, total);
+  if (scripted) return scripted;
+  if (counts.latin / total < 0.6) return "auto";
+
+  return detectLatinStopwords(cleaned);
+}
+
+interface ChromeLanguageDetectorInstance {
+  detect(
+    input: string,
+  ): Promise<Array<{ detectedLanguage: string; confidence: number }>>;
+}
+
+interface ChromeLanguageDetectorStatic {
+  availability?: () => Promise<string>;
+  create?: () => Promise<ChromeLanguageDetectorInstance>;
+}
+
+const ENHANCED_DETECT_TIMEOUT_MS = 1_000;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
+}
+
+let cachedDetectorApi: ChromeLanguageDetectorStatic | undefined;
+let cachedDetectorPromise:
+  | Promise<ChromeLanguageDetectorInstance | null>
+  | undefined;
+
+async function getBuiltInLanguageDetector(): Promise<ChromeLanguageDetectorInstance | null> {
+  const api = (
+    globalThis as unknown as {
+      LanguageDetector?: ChromeLanguageDetectorStatic;
+    }
+  ).LanguageDetector;
+  if (!api || typeof api.create !== "function") return null;
+
+  if (api !== cachedDetectorApi) {
+    cachedDetectorApi = api;
+    cachedDetectorPromise = (async () => {
+      try {
+        if (typeof api.availability === "function") {
+          const status = await withTimeout(
+            api.availability(),
+            ENHANCED_DETECT_TIMEOUT_MS,
+          );
+          if (status !== "available" && status !== "readily") {
+            return null;
+          }
+        }
+        return await withTimeout(api.create!(), ENHANCED_DETECT_TIMEOUT_MS);
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return (await cachedDetectorPromise) ?? null;
+}
+
+async function sendDetectLanguageToBackground(
+  text: string,
+): Promise<{ lang?: string; reliable?: boolean } | null> {
+  const rt = globalThis as unknown as {
+    browser?: {
+      runtime?: {
+        sendMessage?: (msg: unknown) => Promise<unknown>;
+      };
+    };
+    chrome?: {
+      runtime?: {
+        lastError?: unknown;
+        sendMessage?: (
+          msg: unknown,
+          callback?: (response: unknown) => void,
+        ) => Promise<unknown> | void;
+      };
+    };
+  };
+  const message = { type: "detectLanguage", text };
+  try {
+    if (typeof rt.browser?.runtime?.sendMessage === "function") {
+      const res = await withTimeout(
+        Promise.resolve(rt.browser.runtime.sendMessage(message)),
+        ENHANCED_DETECT_TIMEOUT_MS,
+      );
+      return (res as { lang?: string; reliable?: boolean }) ?? null;
+    }
+    if (typeof rt.chrome?.runtime?.sendMessage === "function") {
+      const request = new Promise<{ lang?: string; reliable?: boolean } | null>(
+        (resolve) => {
+          let settled = false;
+          const finish = (value: unknown): void => {
+            if (settled) return;
+            settled = true;
+            resolve((value as { lang?: string; reliable?: boolean }) ?? null);
+          };
+          try {
+            const maybePromise = rt.chrome!.runtime!.sendMessage!(
+              message,
+              (response) => {
+                if (rt.chrome?.runtime?.lastError) {
+                  finish(null);
+                  return;
+                }
+                finish(response);
+              },
+            );
+            if (
+              maybePromise &&
+              typeof (maybePromise as Promise<unknown>).then === "function"
+            ) {
+              void (maybePromise as Promise<unknown>).then(finish, () =>
+                finish(null),
+              );
+            }
+          } catch {
+            finish(null);
+          }
+        },
+      );
+      return await withTimeout(request, ENHANCED_DETECT_TIMEOUT_MS);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Enhanced async language detector:
+ * 1. Fast local script + zh-CN/zh-TW check (instant for non-Latin scripts),
+ * 2. Chrome built-in `LanguageDetector` API when available,
+ * 3. Background `detectLanguage` (`chrome.i18n.detectLanguage` CLD3),
+ * 4. Local stopword fallback.
+ */
+export async function detectLanguageEnhanced(text: string): Promise<LangCode> {
+  const cleaned = stripNoiseForDetection(text).trim();
+  const counts = countScripts(cleaned);
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  if (total < 2) return "auto";
+
+  const scripted = scriptLanguage(cleaned, counts, total);
+  if (scripted) return scripted;
+
+  const sample = cleaned.slice(0, 1000);
+
+  if ("LanguageDetector" in globalThis) {
+    try {
+      const detector = await getBuiltInLanguageDetector();
+      if (detector) {
+        const results = await withTimeout(
+          detector.detect(sample),
+          ENHANCED_DETECT_TIMEOUT_MS,
+        );
+        const top = results?.[0];
+        if (top && top.confidence >= 0.5) {
+          const normalized = normalizeLang(top.detectedLanguage);
+          if (normalized !== "auto") return normalized;
+        }
+      }
+    } catch {
+      // Fall through to background CLD3 / local stopwords.
+    }
+  }
+
+  const bgResult = await sendDetectLanguageToBackground(sample);
+  if (bgResult?.reliable && bgResult.lang) {
+    const normalized = normalizeLang(bgResult.lang);
+    if (normalized !== "auto") return normalized;
+  }
+
+  if (counts.latin / total < 0.6) return "auto";
+  return detectLatinStopwords(cleaned);
 }
 
 const IGNORED_SAMPLE_TAGS = new Set([
@@ -163,10 +379,14 @@ function extractVisibleText(root: Element | null, limit: number): string {
     }
     if (node.nodeType !== 1) return;
     const element = node as Element;
+    const imtAttr = element.getAttribute("data-imt");
     if (
       IGNORED_SAMPLE_TAGS.has(element.tagName) ||
       element.hasAttribute("hidden") ||
-      element.getAttribute("aria-hidden") === "true"
+      element.getAttribute("aria-hidden") === "true" ||
+      (imtAttr !== null && imtAttr !== "source") ||
+      element.hasAttribute("data-byok") ||
+      element.hasAttribute("data-byok-spinner")
     ) {
       return;
     }
@@ -206,6 +426,30 @@ export function detectPageLanguage(doc: Document, sampleLimit = 4000): LangCode 
 
   if (declared !== "auto") return declared;
   return detectTextLanguage(primarySample || bodySample);
+}
+
+/** Async enhanced page-level language detection for controller startup & state reporting. */
+export async function detectPageLanguageEnhanced(
+  doc: Document,
+  sampleLimit = 4000,
+): Promise<LangCode> {
+  const declared = normalizeLang(doc.documentElement.lang);
+  const primaryContainer = doc.querySelector("main, article, [role='main']");
+  const primarySample = extractVisibleText(primaryContainer, sampleLimit);
+  if (primarySample.length >= PAGE_SAMPLE_MIN_CHARS) {
+    const primaryDetected = await detectLanguageEnhanced(primarySample);
+    if (primaryDetected !== "auto") return primaryDetected;
+  }
+
+  const bodySample = extractVisibleText(doc.body, sampleLimit);
+  if (bodySample.length >= PAGE_SAMPLE_MIN_CHARS) {
+    const bodyDetected = await detectLanguageEnhanced(bodySample);
+    if (bodyDetected !== "auto") return bodyDetected;
+  }
+
+  if (declared !== "auto") return declared;
+  const fallbackSample = primarySample || bodySample;
+  return fallbackSample ? detectLanguageEnhanced(fallbackSample) : "auto";
 }
 
 /** Decide whether a paragraph already uses the configured target language. */

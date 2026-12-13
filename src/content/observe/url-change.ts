@@ -158,6 +158,29 @@ function createController(win: Window): UrlController {
   return controller;
 }
 
+/**
+ * Trigger a URL check for any active `onUrlChange` listeners on `win`.
+ * Used by mutation observers as a cross-browser fallback when MAIN-world
+ * `history.pushState` is not intercepted by isolated-world monkey-patching.
+ */
+export function notifyUrlCheck(win: Window = window): void {
+  const controller = controllers.get(win);
+  if (!controller || controller.listeners.size === 0) return;
+  let currentHref: string;
+  try {
+    currentHref = win.location.href;
+  } catch {
+    return;
+  }
+  const currentBase = currentHref.split("#")[0];
+  for (const listener of controller.listeners) {
+    if (listener.lastUrl.split("#")[0] !== currentBase) {
+      controller.notify(currentHref);
+      return;
+    }
+  }
+}
+
 /** Subscribe to debounced history, popstate, Navigation API, background SPA, and hash URL changes. */
 export function onUrlChange(
   callback: (url: string) => void,

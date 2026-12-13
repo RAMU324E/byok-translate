@@ -4,7 +4,8 @@ const CONTENT_SOURCE = "imt-subtitle-content";
 const MAIN_SOURCE = "imt-subtitle-main";
 const PROBE_DISPOSE_KEY = "__imtYouTubeCaptionProbeDispose";
 const MAX_CAPTURE_CHARS = 8_000_000;
-const YOUTUBE_TIMEDTEXT_RE = /(?:youtube\.com|youtubekids\.com)\/api\/timedtext/i;
+const YOUTUBE_TIMEDTEXT_RE =
+  /(?:youtube\.com|youtubekids\.com|youtube-nocookie\.com|youtubeeducation\.com)\/api\/timedtext/i;
 
 interface YouTubeCaptionTrack {
   baseUrl?: unknown;
@@ -220,6 +221,7 @@ installMainWorldInterceptor(pageWindow);
 if (!pageWindow[PROBE_DISPOSE_KEY]) {
   let disposed = false;
   let probeInFlight = false;
+  let activeBridgeId: string | undefined;
 
   const fetchCaptionText = async (url: string): Promise<string | null> => {
     if (!nativeFetch) return null;
@@ -271,11 +273,35 @@ if (!pageWindow[PROBE_DISPOSE_KEY]) {
   const onMessage = (event: MessageEvent<unknown>): void => {
     if (event.source !== pageWindow || !isRecord(event.data)) return;
     if (event.data.source !== CONTENT_SOURCE) return;
+    const incomingBridgeId =
+      typeof event.data.bridgeId === "string" && event.data.bridgeId
+        ? event.data.bridgeId
+        : undefined;
+    if (event.data.type === "configure") {
+      if (incomingBridgeId) {
+        activeBridgeId = incomingBridgeId;
+      }
+      return;
+    }
     if (event.data.type === "dispose") {
+      if (
+        activeBridgeId &&
+        incomingBridgeId &&
+        incomingBridgeId !== activeBridgeId
+      ) {
+        return;
+      }
       dispose();
       return;
     }
     if (event.data.type === "probe-youtube-captions") {
+      if (
+        activeBridgeId &&
+        incomingBridgeId &&
+        incomingBridgeId !== activeBridgeId
+      ) {
+        return;
+      }
       const videoId =
         typeof event.data.videoId === "string" ? event.data.videoId : undefined;
       void runProbe(videoId);

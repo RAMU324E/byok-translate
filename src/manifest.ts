@@ -5,7 +5,7 @@ export default defineManifest({
   default_locale: "zh_CN",
   name: "__MSG_extName__",
   description: "__MSG_extDesc__",
-  version: "0.3.4",
+  version: "0.3.5",
   icons: {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -50,6 +50,14 @@ export default defineManifest({
       js: ["src/content/index.ts"],
       run_at: "document_start",
       all_frames: true,
+      match_about_blank: true,
+      match_origin_as_fallback: true,
+    } as {
+      matches: string[];
+      js: string[];
+      run_at: "document_start";
+      all_frames: boolean;
+      match_about_blank: boolean;
     },
   ],
   web_accessible_resources: [

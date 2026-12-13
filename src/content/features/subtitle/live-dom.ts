@@ -348,6 +348,7 @@ export interface LiveDomSubtitleOptions {
   document?: Document;
   openPort?: () => ContentTranslatePort;
   rule?: LiveSubtitleRule;
+  hasActiveSession?: () => boolean;
 }
 
 /**
@@ -605,6 +606,11 @@ export function initLiveDomSubtitles(
 
   const processCaptionElement = (element: Element): void => {
     if (disposed || !element.isConnected) return;
+    if (options.hasActiveSession?.()) {
+      findInjectedNode(element)?.remove();
+      lastTranslatedText.delete(element);
+      return;
+    }
     const from = normalizeLang(ctx.config.sourceLanguage);
     const to = normalizeLang(ctx.config.targetLanguage);
     if (to === "auto") return;
@@ -656,10 +662,32 @@ export function initLiveDomSubtitles(
         if (inFlightElementText.get(element) === sourceText) {
           inFlightElementText.delete(element);
         }
-        if (disposed || !element.isConnected || !translation) return;
-        if (extractLiveCaptionText(element) !== sourceText) return;
-        renderTranslation(element, translation);
-        lastTranslatedText.set(element, sourceText);
+        if (
+          disposed ||
+          !element.isConnected ||
+          !translation ||
+          options.hasActiveSession?.()
+        ) {
+          return;
+        }
+        const currentText = extractLiveCaptionText(element);
+        if (currentText === sourceText) {
+          renderTranslation(element, translation);
+          lastTranslatedText.set(element, sourceText);
+          return;
+        }
+        if (currentText.startsWith(sourceText)) {
+          const alreadyRendered = lastTranslatedText.get(element);
+          if (
+            !alreadyRendered ||
+            alreadyRendered.length < sourceText.length ||
+            !currentText.startsWith(alreadyRendered)
+          ) {
+            renderTranslation(element, translation);
+            lastTranslatedText.set(element, sourceText);
+          }
+          scheduleScan();
+        }
       })
       .catch(() => {
         if (inFlightElementText.get(element) === sourceText) {
@@ -668,8 +696,22 @@ export function initLiveDomSubtitles(
       });
   };
 
+  const clearAllInjectedNodes = (): void => {
+    for (const node of safeQuerySelectorAll(
+      doc,
+      `[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`,
+    )) {
+      node.remove();
+    }
+  };
+
   const scanCaptions = (): void => {
     if (disposed) return;
+    syncObservedContainers();
+    if (options.hasActiveSession?.()) {
+      clearAllInjectedNodes();
+      return;
+    }
     const elements = findCaptionElements(
       doc,
       validContainerSelector,
@@ -699,22 +741,84 @@ export function initLiveDomSubtitles(
     }, delay);
   };
 
-  const observerTarget = doc.body ?? doc.documentElement;
-  const observer = new MutationObserver((records) => {
+  const observedContainers = new Set<Element>();
+  const containerObserver = new MutationObserver((records) => {
     if (disposed) return;
     if (records.every(isSelfOnlyMutationRecord)) return;
     scheduleScan();
   });
 
+  const resolveObserveTargets = (): Element[] => {
+    if (validContainerSelector) {
+      return safeQuerySelectorAll(doc, validContainerSelector).filter(
+        (el) => !isInjectedCaptionNode(el),
+      );
+    }
+    return findCaptionElements(doc, "", validTextSelectors);
+  };
+
+  const syncObservedContainers = (): boolean => {
+    if (disposed) return false;
+    const current = new Set(resolveObserveTargets());
+    let changed = false;
+    for (const existing of observedContainers) {
+      if (!existing.isConnected || !current.has(existing)) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed && current.size !== observedContainers.size) {
+      changed = true;
+    }
+    if (!changed) return false;
+
+    containerObserver.disconnect();
+    observedContainers.clear();
+    for (const el of current) {
+      observedContainers.add(el);
+      containerObserver.observe(el, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
+    return true;
+  };
+
+  const hasExpiredCooldown = (): boolean => {
+    if (failedCooldown.size === 0) return false;
+    const now = Date.now();
+    for (const expiresAt of failedCooldown.values()) {
+      if (now >= expiresAt) return true;
+    }
+    return false;
+  };
+
+  const observerTarget = doc.body ?? doc.documentElement;
+  const bodyObserver = new MutationObserver((records) => {
+    if (disposed) return;
+    if (records.every(isSelfOnlyMutationRecord)) return;
+    const containersChanged = syncObservedContainers();
+    if (
+      containersChanged ||
+      observedContainers.size === 0 ||
+      hasExpiredCooldown()
+    ) {
+      scheduleScan();
+    }
+  });
+
   if (observerTarget) {
-    observer.observe(observerTarget, {
+    // Watch body for childList only (no heavy characterData on full document.body);
+    // once caption containers mount, containerObserver observes them directly with characterData.
+    bodyObserver.observe(observerTarget, {
       childList: true,
       subtree: true,
-      characterData: true,
     });
   }
 
   // Pick up captions that were already mounted before initialization.
+  syncObservedContainers();
   scheduleScan();
 
   return () => {
@@ -725,7 +829,9 @@ export function initLiveDomSubtitles(
       debounceTimer = undefined;
     }
     debounceWindowStart = undefined;
-    observer.disconnect();
+    bodyObserver.disconnect();
+    containerObserver.disconnect();
+    observedContainers.clear();
     const activePort = port;
     resetPort("Live DOM subtitle translator disposed.");
     if (activePort) {
@@ -738,12 +844,7 @@ export function initLiveDomSubtitles(
     inFlightText.clear();
     failedCooldown.clear();
     cache.clear();
-    for (const node of safeQuerySelectorAll(
-      doc,
-      `[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`,
-    )) {
-      node.remove();
-    }
+    clearAllInjectedNodes();
     styleEl?.remove();
     styleEl = undefined;
   };

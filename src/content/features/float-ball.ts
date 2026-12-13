@@ -34,6 +34,32 @@ function labelForUpscaleModel(model: MangaUpscaleModel): string {
   return t(labelKey);
 }
 
+function formatRetryFailedLabel(count: number, uiLanguage?: string): string {
+  try {
+    const raw = (
+      t as (
+        key: string,
+        values?: Record<string, string | number>,
+      ) => string | undefined
+    )("floatBall.retryFailed");
+    if (
+      typeof raw === "string" &&
+      raw.trim().length > 0 &&
+      raw !== "floatBall.retryFailed"
+    ) {
+      return raw.includes("{count}")
+        ? raw.replaceAll("{count}", String(count))
+        : `${raw} (${count})`;
+    }
+  } catch {
+    // Key may not yet exist in i18n table; use locale-aware fallback.
+  }
+  if (uiLanguage === "en") {
+    return `Retry failed (${count})`;
+  }
+  return `重试失败段 (${count})`;
+}
+
 export const FLOAT_BALL_POSITION_KEY = "floatBallPos";
 export const FLOAT_BALL_TRANSLATE_MANGA_EVENT = "byok:translate-manga";
 export const FLOAT_BALL_PICK_IMAGE_EVENT = "byok:pick-manga-image";
@@ -862,6 +888,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       </div>
       <div class="menu" role="menu" hidden>
         <button type="button" role="menuitem" data-action="toggle-mode">${t("floatBall.switchToTranslationOnly")}</button>
+        <button type="button" role="menuitem" data-action="retry-failed" hidden></button>
         <button type="button" role="menuitem" data-action="translate-manga">${t("floatBall.translateManga")}</button>
         <button type="button" role="menuitem" data-action="pick-image">${t("floatBall.pickImage")}</button>
         <button type="button" role="menuitem" data-action="export-manga-pdf" hidden></button>
@@ -898,6 +925,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const menu = shadow.querySelector<HTMLElement>(".menu")!;
   const toggleModeBtn = menu.querySelector<HTMLButtonElement>(
     '[data-action="toggle-mode"]',
+  )!;
+  const retryFailedBtn = menu.querySelector<HTMLButtonElement>(
+    '[data-action="retry-failed"]',
   )!;
   const translateMangaBtn = menu.querySelector<HTMLButtonElement>(
     '[data-action="translate-manga"]',
@@ -940,6 +970,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   let neverSites = [...(ctx.config.neverTranslateSites ?? [])];
 
   let ballBusy = false;
+  let reportedErrorCount: number | null = null;
   let mangaMounted = false;
   let mangaActive = false;
   let mangaBusy = false;
@@ -1186,6 +1217,20 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     }
   };
 
+  const resolveErrorCount = (): number => {
+    const stateCtx = ctx as FeatureContext & {
+      getPageState?: () => { errors?: number } | undefined;
+    };
+    const fromCtx = stateCtx.getPageState?.()?.errors;
+    if (typeof fromCtx === "number" && Number.isFinite(fromCtx)) {
+      return Math.max(0, Math.floor(fromCtx));
+    }
+    if (reportedErrorCount !== null) {
+      return reportedErrorCount;
+    }
+    return document.querySelectorAll('[data-imt="error"]').length;
+  };
+
   const syncMenuLabels = (): void => {
     const hostname = window.location.hostname;
     const isAlways = Boolean(hostname) && alwaysSites.includes(hostname);
@@ -1195,6 +1240,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       currentMode === "translation"
         ? t("floatBall.switchToDual")
         : t("floatBall.switchToTranslationOnly");
+
+    const errorCount = resolveErrorCount();
+    retryFailedBtn.hidden = errorCount <= 0;
+    if (errorCount > 0) {
+      retryFailedBtn.textContent = formatRetryFailedLabel(
+        errorCount,
+        ctx.config.uiLanguage,
+      );
+    }
     alwaysSiteBtn.textContent = isAlways
       ? t("floatBall.cancelAlwaysSite")
       : t("floatBall.alwaysSite");
@@ -1779,6 +1833,37 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       return;
     }
 
+    if (action === "retry-failed") {
+      const retryCtx = ctx as FeatureContext & {
+        retryAllFailed?: () => void;
+      };
+      if (typeof retryCtx.retryAllFailed === "function") {
+        retryCtx.retryAllFailed();
+      } else {
+        const retryEvent = new CustomEvent("imt:page-controller-command", {
+          detail: { command: "retryAllFailed" },
+          cancelable: true,
+        });
+        const notPrevented = window.dispatchEvent(retryEvent);
+        if (notPrevented) {
+          try {
+            void (
+              browser.runtime.sendMessage as (
+                message: unknown,
+              ) => Promise<unknown>
+            )({
+              type: "pageControllerCommand",
+              command: "retryAllFailed",
+            }).catch(() => undefined);
+          } catch {
+            // ignore in detached or mocked contexts
+          }
+        }
+      }
+      pulseBusy();
+      return;
+    }
+
     if (action === "translate-manga") {
       triggerMangaTranslate();
       return;
@@ -1881,8 +1966,30 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     drag = undefined;
   };
 
-  const onPageStateChanged = (): void => {
-    if (!disposed) syncBallState(false);
+  const onPageStateChanged = (event: Event): void => {
+    if (disposed) return;
+    if (event instanceof CustomEvent && event.detail && typeof event.detail === "object") {
+      const detail = event.detail as {
+        active?: unknown;
+        errors?: unknown;
+        state?: { errors?: unknown };
+      };
+      const errorsVal =
+        typeof detail.errors === "number"
+          ? detail.errors
+          : typeof detail.state?.errors === "number"
+            ? detail.state.errors
+            : undefined;
+      if (errorsVal !== undefined && Number.isFinite(errorsVal)) {
+        reportedErrorCount = Math.max(0, Math.floor(errorsVal));
+      } else if (detail.active === false) {
+        reportedErrorCount = 0;
+      } else if (detail.active === true) {
+        reportedErrorCount = null;
+      }
+    }
+    syncMenuLabels();
+    syncBallState(false);
   };
 
   const onMangaExportState = (event: Event): void => {
@@ -1915,12 +2022,21 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     _sender?: unknown,
     sendResponse?: (response?: unknown) => void,
   ): void => {
-    if (
-      disposed ||
-      !msg ||
-      typeof msg !== "object" ||
-      (msg as { type?: unknown }).type !== "byok_float_ball_restore_page"
-    ) {
+    if (disposed || !msg || typeof msg !== "object") {
+      return;
+    }
+    const msgType = (msg as { type?: unknown }).type;
+    if (msgType === "pageTranslationState") {
+      const errorsVal = (
+        msg as { state?: { errors?: unknown } }
+      ).state?.errors;
+      if (typeof errorsVal === "number" && Number.isFinite(errorsVal)) {
+        reportedErrorCount = Math.max(0, Math.floor(errorsVal));
+        syncMenuLabels();
+      }
+      return;
+    }
+    if (msgType !== "byok_float_ball_restore_page") {
       return;
     }
     clearHiddenDockPages();

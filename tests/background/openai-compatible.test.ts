@@ -65,7 +65,8 @@ describe("OpenAICompatibleService", () => {
       max_tokens: 500,
     });
     expect(body.messages[0].content).toContain("en>zh-CN Page term: 术语");
-    expect(body.messages[1].content).toContain('- id: 2\n  text: "second"');
+    expect(body.messages[1].content).toContain("[[p1]]\nsecond");
+    expect(body.messages[1].content).toContain("[[end]]");
   });
 
   it("marks a configured refusal response as an item error", async () => {

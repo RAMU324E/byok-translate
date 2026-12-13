@@ -280,6 +280,7 @@ export interface Rule {
   excludeMatches?: string[];
   selectorMatches?: string[];
   selectors?: string[];
+  additionalSelectors?: string[];
   excludeSelectors?: string[];
   additionalExcludeSelectors?: string[];
   stayOriginalSelectors?: string[];
@@ -302,13 +303,16 @@ export interface Rule {
   stayOriginalTagsRemove?: string[];
   excludeSelectorsRemove?: string[];
   excludeSelectorsRegexes?: Record<string, string[]>;
+  excludeRegexps?: string[];
   globalAttributes?: Record<string, Record<string, string>>;
   urlChangeDelay?: number;
   inlineTags?: string[];
   allBlockTags?: string[];
   isTranslateTitle?: boolean;
   paragraphMinTextCount?: number;
+  paragraphMinWordCount?: number;
   blockMinTextCount?: number;
+  blockMinWordCount?: number;
   lineBreakMaxTextCount?: number;
   targetWrapperTag?: string;
   wrapperPrefix?: WrapperAffix;
@@ -325,6 +329,8 @@ export interface Rule {
   likePreSelectors?: string[];
   isTransformPreTagNewLine?: boolean;
   advanceTransformPreTagNewLine?: boolean;
+  translationOnlySelectors?: string[];
+  aiStreamingSelectors?: string[];
 }
 
 export interface RemoteRuleSubscription {
@@ -373,6 +379,7 @@ export interface Config {
     languageAliases: Record<string, string[]>;
     showTargetBar: boolean;
     autoTargetLanguage: boolean;
+    mode?: "replace" | "dual";
   };
   hover: {
     enabled: boolean;
@@ -428,6 +435,7 @@ export interface Config {
   videoSubtitlePreTranslation: boolean;
   mainFrameMinTextCount: number;
   contextWordLimit: number;
+  aiContextEnhancement?: boolean;
   translationFontSize?: string | number;
   translationColor?: string;
   translationLineHeight?: string | number;

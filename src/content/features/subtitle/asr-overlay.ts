@@ -10,6 +10,7 @@ import "./byok-video.js";
 import type { SubtitleCue } from "../../../shared/subtitle-types";
 import { t } from "../../../ui/shared/i18n";
 import { getCuratedVideoSiteMount } from "./adapters";
+import { isDescendantThroughShadow } from "./renderer";
 
 interface ByokVideoApi {
   isPlayableVideoElement(video: HTMLVideoElement): boolean;
@@ -42,6 +43,15 @@ const COMMON_PLAYER_CONTAINER_SELECTOR = [
   "#video_player",
   ".fp-player",
 ].join(", ");
+
+function getFullscreenElement(): Element | null {
+  return (
+    document.fullscreenElement ??
+    (document as Document & { webkitFullscreenElement?: Element | null })
+      .webkitFullscreenElement ??
+    null
+  );
+}
 
 /** Show a brief warm terracotta-accented status toast for subtitle actions. */
 export function showSubtitleNotice(msg: string, isErr = false): void {
@@ -80,20 +90,29 @@ export function showSubtitleNotice(msg: string, isErr = false): void {
     "box-shadow:0 8px 24px rgba(20,12,8,0.28)",
     "pointer-events:none",
   ].join(";");
+  const fsEl = getFullscreenElement();
   const mountRoot =
-    document.fullscreenElement instanceof HTMLElement
-      ? document.fullscreenElement
-      : document.documentElement;
+    fsEl instanceof HTMLElement ? fsEl : document.documentElement;
   mountRoot.append(el);
   window.setTimeout(() => el.remove(), 3400);
 }
 
+function isValidMountContainer(
+  candidate: Element | null,
+  video: HTMLVideoElement,
+): candidate is HTMLElement {
+  return (
+    candidate instanceof HTMLElement &&
+    candidate !== video &&
+    candidate.nodeName !== "VIDEO"
+  );
+}
+
 function resolveMountContainer(video: HTMLVideoElement): HTMLElement | null {
-  const fullscreen = document.fullscreenElement;
+  const fullscreen = getFullscreenElement();
   if (
-    fullscreen instanceof HTMLElement &&
-    fullscreen !== video &&
-    fullscreen.contains(video)
+    isValidMountContainer(fullscreen, video) &&
+    isDescendantThroughShadow(fullscreen, video)
   ) {
     return fullscreen;
   }
@@ -102,7 +121,7 @@ function resolveMountContainer(video: HTMLVideoElement): HTMLElement | null {
   if (curated?.containerSelector) {
     try {
       const matched = video.closest(curated.containerSelector);
-      if (matched instanceof HTMLElement) return matched;
+      if (isValidMountContainer(matched, video)) return matched;
     } catch {
       // Ignore invalid selector and fall back.
     }
@@ -110,21 +129,60 @@ function resolveMountContainer(video: HTMLVideoElement): HTMLElement | null {
 
   try {
     const common = video.closest(COMMON_PLAYER_CONTAINER_SELECTOR);
-    if (common instanceof HTMLElement) return common;
+    if (isValidMountContainer(common, video)) return common;
   } catch {
     // Ignore selector errors.
   }
 
-  return video.parentElement;
+  return isValidMountContainer(video.parentElement, video)
+    ? video.parentElement
+    : null;
 }
 
-function ensurePositionedContainer(container: HTMLElement): void {
+interface SavedPositionState {
+  count: number;
+  originalInlinePosition: string;
+}
+
+const modifiedContainerPositions = new WeakMap<
+  HTMLElement,
+  SavedPositionState
+>();
+
+function acquirePositionedContainer(container: HTMLElement): boolean {
+  const existing = modifiedContainerPositions.get(container);
+  if (existing) {
+    existing.count += 1;
+    return true;
+  }
   try {
     if (window.getComputedStyle(container).position === "static") {
+      const originalInlinePosition = container.style.position;
       container.style.position = "relative";
+      modifiedContainerPositions.set(container, {
+        count: 1,
+        originalInlinePosition,
+      });
+      return true;
     }
   } catch {
     // Ignore detached or restricted element styles.
+  }
+  return false;
+}
+
+function releasePositionedContainer(container: HTMLElement | undefined): void {
+  if (!container) return;
+  const saved = modifiedContainerPositions.get(container);
+  if (!saved) return;
+  saved.count -= 1;
+  if (saved.count <= 0) {
+    modifiedContainerPositions.delete(container);
+    try {
+      container.style.position = saved.originalInlinePosition;
+    } catch {
+      // Ignore detached or restricted element styles.
+    }
   }
 }
 
@@ -132,6 +190,8 @@ export interface AsrOverlayOptions {
   enabled: boolean;
   onTrackReady(media: HTMLMediaElement, cues: SubtitleCue[]): void;
   onToggleVisibility?: (media: HTMLMediaElement, visible: boolean) => boolean;
+  hasNativeSession?: (media: HTMLMediaElement) => boolean;
+  isSessionVisible?: (media: HTMLMediaElement) => boolean;
   getCurrentCues?: (
     media: HTMLMediaElement,
   ) => readonly (SubtitleCue & { translation?: string })[];
@@ -143,16 +203,39 @@ interface MountedAsrState {
   baseCues: SubtitleCue[];
   status: "idle" | "busy" | "active" | "hidden";
   mediaKey: string;
+  positionedContainer?: HTMLElement;
   activePort?: { disconnect(): void };
   cleanupListeners(): void;
 }
 
+function normalizePageUrlForSourceKey(href: string): string {
+  try {
+    const parsed = new URL(href);
+    parsed.hash = "";
+    parsed.searchParams.delete("t");
+    return parsed.toString();
+  } catch {
+    return href.split("#")[0] ?? href;
+  }
+}
+
 function getVideoSourceKey(video: HTMLVideoElement): string {
-  return `${window.location.href}\u0000${video.currentSrc || video.getAttribute("src") || video.src || ""}`;
+  return `${normalizePageUrlForSourceKey(window.location.href)}\u0000${video.currentSrc || video.getAttribute("src") || video.src || ""}`;
+}
+
+function isYouTubeInlinePreviewVideo(video: HTMLVideoElement): boolean {
+  try {
+    return Boolean(video.closest("#inline-preview-player"));
+  } catch {
+    return false;
+  }
 }
 
 function isDecorativeLoopVideo(video: HTMLVideoElement): boolean {
-  return Boolean(video.loop && video.muted && !video.controls);
+  return (
+    Boolean(video.loop && video.muted && !video.controls) ||
+    isYouTubeInlinePreviewVideo(video)
+  );
 }
 
 function nodeContainsVideo(node: Node): boolean {
@@ -179,8 +262,11 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
   ): void => {
     const container = resolveMountContainer(video);
     if (!container) return;
-    ensurePositionedContainer(container);
     if (state.host.parentElement !== container) {
+      releasePositionedContainer(state.positionedContainer);
+      state.positionedContainer = acquirePositionedContainer(container)
+        ? container
+        : undefined;
       container.append(state.host);
     }
   };
@@ -225,6 +311,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       state.activePort = undefined;
     }
     state.host.remove();
+    releasePositionedContainer(state.positionedContainer);
+    state.positionedContainer = undefined;
     mounted.delete(video);
   };
 
@@ -255,7 +343,9 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
     if (disposed || mounted.has(video) || isDecorativeLoopVideo(video)) return;
     const container = resolveMountContainer(video);
     if (!container) return;
-    ensurePositionedContainer(container);
+    const positionedContainer = acquirePositionedContainer(container)
+      ? container
+      : undefined;
 
     const host = document.createElement("div");
     host.dataset.byok = "video-asr-btn";
@@ -360,6 +450,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       baseCues: [],
       status: "idle",
       mediaKey: getVideoSourceKey(video),
+      positionedContainer,
       cleanupListeners: () => {
         video.removeEventListener("emptied", onSourceChange);
         video.removeEventListener("loadstart", onSourceChange);
@@ -481,7 +572,23 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         return;
       }
 
-      if (state.status === "active") {
+      if (opts.hasNativeSession?.(video)) {
+        const nextVisible = !(
+          opts.isSessionVisible?.(video) ?? state.status === "active"
+        );
+        if (opts.onToggleVisibility?.(video, nextVisible)) {
+          state.status = nextVisible ? "active" : "hidden";
+          applyButtonVisual(btn, state.status);
+          showSubtitleNotice(
+            nextVisible
+              ? t("subtitle.asrRestoredNotice")
+              : t("subtitle.asrHiddenNotice"),
+          );
+          return;
+        }
+      }
+
+      if (state.status === "active" && state.baseCues.length) {
         opts.onToggleVisibility?.(video, false);
         state.status = "hidden";
         applyButtonVisual(btn, "hidden");
@@ -498,6 +605,20 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
         applyButtonVisual(btn, "active");
         showSubtitleNotice(t("subtitle.asrRestoredNotice"));
         return;
+      }
+
+      if (!opts.hasNativeSession && opts.onToggleVisibility) {
+        const nextVisible = state.status === "hidden";
+        if (opts.onToggleVisibility(video, nextVisible)) {
+          state.status = nextVisible ? "active" : "hidden";
+          applyButtonVisual(btn, state.status);
+          showSubtitleNotice(
+            nextVisible
+              ? t("subtitle.asrRestoredNotice")
+              : t("subtitle.asrHiddenNotice"),
+          );
+          return;
+        }
       }
 
       requestAsr(false);
@@ -614,6 +735,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
   }
 
   document.addEventListener("fullscreenchange", onFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", onFullscreenChange);
   document.addEventListener("loadedmetadata", onMediaEvent, true);
   document.addEventListener("play", onMediaEvent, true);
   window.addEventListener("popstate", onRouteChange);
@@ -629,6 +751,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
     }
     observer?.disconnect();
     document.removeEventListener("fullscreenchange", onFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     document.removeEventListener("loadedmetadata", onMediaEvent, true);
     document.removeEventListener("play", onMediaEvent, true);
     window.removeEventListener("popstate", onRouteChange);
@@ -642,10 +765,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): () => void {
       }
     }
     activePorts.clear();
-    for (const [video, state] of mounted) {
-      state.cleanupListeners();
-      state.host.remove();
-      mounted.delete(video);
+    for (const [video, state] of [...mounted]) {
+      unmountVideo(video, state);
     }
   };
 }

@@ -16,6 +16,7 @@ interface AssDialogueLine {
 
 const ASS_LEADING_TAGS_RE = /^(?:\{[^}]*\})+/;
 const ASS_OVERRIDE_TAG_RE = /\{[^}]*\}/g;
+const ASS_VECTOR_DRAWING_RE = /\{[^}]*\\p[1-9]\d*/;
 
 function extractAssText(rawText: string): {
   leadingTags: string;
@@ -25,7 +26,8 @@ function extractAssText(rawText: string): {
   const leadingTags = leadingMatch ? leadingMatch[0] : "";
   const cleanText = rawText
     .replace(ASS_OVERRIDE_TAG_RE, "")
-    .replace(/\\[Nn]/g, "\n");
+    .replace(/\\[Nn]/g, "\n")
+    .replace(/\\h/g, " ");
   return { leadingTags, cleanText };
 }
 
@@ -121,6 +123,10 @@ export function parseAss(input: string): AssDocument {
     const start = parseAssTimestamp(fields[startIndex] ?? "");
     const end = parseAssTimestamp(fields[endIndex] ?? "");
     const rawText = fields[textIndex] ?? "";
+    if (ASS_VECTOR_DRAWING_RE.test(rawText)) {
+      lines.push({ type: "raw", value: line });
+      continue;
+    }
     const { leadingTags, cleanText } = extractAssText(rawText);
     if (start === null || end === null || end <= start || !cleanText.trim()) {
       lines.push({ type: "raw", value: line });
@@ -154,10 +160,9 @@ export function serializeAss(
     const cue = cues[line.cueIndex] ?? document.cues[line.cueIndex];
     const sourceAss =
       cue.text === line.cleanText ? line.rawText : escapeAssText(cue.text);
-    const translatedAss =
-      cue.translation !== undefined
-        ? escapeAssText(cue.translation)
-        : undefined;
+    const translatedAss = cue.translation
+      ? escapeAssText(cue.translation)
+      : undefined;
     const restoredTranslation =
       translatedAss !== undefined
         ? line.leadingTags && !translatedAss.startsWith(line.leadingTags)

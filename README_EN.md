@@ -108,13 +108,13 @@
 ### 1. Install the Extension (Desktop Chrome / Edge & Android Phone / Tablet)
 
 **Desktop (Chrome / Edge)**:
-1. Download `byok-translate-v0.3.4.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
+1. Download `byok-translate-v0.3.5.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
-- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.3.4.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
-- **Mises / Lemur Browser**: Load `byok-translate-v0.3.4.zip` or `.crx` directly from the browser's extensions page.
+- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.3.5.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
+- **Mises / Lemur Browser**: Load `byok-translate-v0.3.5.zip` or `.crx` directly from the browser's extensions page.
 - Touch tips: Tap the edge dock to translate, **long-press the edge dock** for the quick menu, **double-tap** any translated manga image to toggle the original, and tap **Text** in the popup to open quick translation in a mobile tab. Mobile manga concurrency is automatically capped (3 on phones, 5 on tablets) to prevent OOM kills.
 
 Or build from source (requires Node.js 20+ and pnpm via `corepack`):

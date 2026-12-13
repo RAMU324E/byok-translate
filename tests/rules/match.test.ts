@@ -56,7 +56,7 @@ describe("globToRegExp", () => {
 });
 
 describe("mergeRules", () => {
-  it("appends additional fields and overrides ordinary fields", () => {
+  it("appends safety/CSS fields and additional* fields while replacing selectors and scalar fields", () => {
     const base: Rule = {
       matches: ["<all_urls>"],
       selectors: ["main"],
@@ -69,6 +69,7 @@ describe("mergeRules", () => {
       base,
       {
         selectors: ["article"],
+        additionalSelectors: [".subtitle"],
         additionalExcludeSelectors: [".first"],
         paragraphMinTextCount: 4,
       },
@@ -80,11 +81,12 @@ describe("mergeRules", () => {
 
     expect(merged).toMatchObject({
       matches: ["<all_urls>"],
-      selectors: ["article"],
+      selectors: ["article", ".subtitle"],
       excludeSelectors: [".base", ".first", ".second"],
-      injectedCss: [".override {}"],
+      injectedCss: [".base {}", ".override {}"],
       paragraphMinTextCount: 4,
     });
+    expect(merged.additionalSelectors).toBeUndefined();
     expect(merged.additionalExcludeSelectors).toBeUndefined();
     expect(base.excludeSelectors).toEqual([".base"]);
   });
@@ -98,18 +100,81 @@ describe("mergeRules", () => {
     expect(merged.shadowRootSelectors).toEqual(["custom-shell"]);
   });
 
+  it("preserves baseline safety protections when site rules define excludeSelectors or stayOriginalTags", () => {
+    const merged = mergeRules(generalRule, {
+      id: "site-with-exclusions",
+      matches: ["*://example.com/*"],
+      excludeSelectors: [".site-ad", ".notranslate"],
+      additionalExcludeSelectors: [".site-banner"],
+      stayOriginalTags: ["G-EMOJI", "code"],
+      stayOriginalSelectors: [".custom-formula"],
+    });
+
+    expect(merged.excludeSelectors).toEqual(
+      expect.arrayContaining([
+        ".notranslate",
+        "[translate='no']",
+        ".prism-code",
+        ".material-icons",
+        ".site-ad",
+        ".site-banner",
+      ]),
+    );
+    expect(
+      merged.excludeSelectors?.filter((s) => s === ".notranslate"),
+    ).toHaveLength(1);
+    expect(merged.stayOriginalTags).toEqual(
+      expect.arrayContaining(["CODE", "KBD", "VAR", "TIME", "math", "G-EMOJI"]),
+    );
+    expect(
+      merged.stayOriginalTags?.filter((t) => t.toUpperCase() === "CODE"),
+    ).toHaveLength(1);
+    expect(merged.stayOriginalSelectors).toEqual(
+      expect.arrayContaining([
+        ".katex",
+        ".katex-mathml",
+        ".MathJax",
+        "mjx-container",
+        ".custom-formula",
+      ]),
+    );
+    expect(merged.excludeTags).toContain("TEMPLATE");
+  });
+
+  it("still allows explicit removal via excludeSelectorsRemove after additive merge", () => {
+    const merged = mergeRules(generalRule, {
+      id: "site-unlocking-notranslate",
+      matches: ["*://example.com/*"],
+      excludeSelectors: [".site-sidebar"],
+      excludeSelectorsRemove: [".notranslate", "[translate='no']"],
+    });
+
+    expect(merged.excludeSelectors).toContain(".site-sidebar");
+    expect(merged.excludeSelectors).toContain(".prism-code");
+    expect(merged.excludeSelectors).not.toContain(".notranslate");
+    expect(merged.excludeSelectors).not.toContain("[translate='no']");
+    expect(merged.excludeSelectors).not.toContain("[translate='no' i]");
+  });
+
   it("applies ordinary overrides before additions regardless of key order", () => {
     const override: Partial<Rule> = {
+      additionalSelectors: [".appended-root"],
+      selectors: [".replacement-root"],
       additionalExcludeSelectors: [".appended"],
-      excludeSelectors: [".replacement"],
+      excludeSelectors: [".site-exclusion"],
     };
 
     const merged = mergeRules(
-      { matches: ["<all_urls>"], excludeSelectors: [".base"] },
+      { matches: ["<all_urls>"], selectors: [".base-root"], excludeSelectors: [".base"] },
       override,
     );
 
-    expect(merged.excludeSelectors).toEqual([".replacement", ".appended"]);
+    expect(merged.selectors).toEqual([".replacement-root", ".appended-root"]);
+    expect(merged.excludeSelectors).toEqual([
+      ".base",
+      ".site-exclusion",
+      ".appended",
+    ]);
   });
 
   it("shallow-merges object-valued fields", () => {
@@ -173,6 +238,49 @@ describe("mergeRules", () => {
     expect(merged.excludeSelectors).not.toContain("[translate='no' i]");
     expect(merged.excludeSelectors).not.toContain("[translate='no']");
     expect(generalRule.excludeSelectors).toContain("[translate='no' i]");
+  });
+
+  it("appends atomicBlockSelectors, shadowRootSelectors, translationOnlySelectors, and aiStreamingSelectors while replacing likePreSelectors", () => {
+    const merged = mergeRules(
+      generalRule,
+      {
+        id: "site-base",
+        matches: ["*://example.com/*"],
+        likePreSelectors: [".custom-pre"],
+        atomicBlockSelectors: [".card-body", "x-p"],
+        shadowRootSelectors: ["app-shell"],
+        translationOnlySelectors: [".carousel-title"],
+        aiStreamingSelectors: [".streaming"],
+      },
+      {
+        id: "site-override",
+        matches: ["*://example.com/*"],
+        likePreSelectors: [".note-body"],
+        atomicBlockSelectors: [".quote-body"],
+        shadowRootSelectors: ["dialog-host"],
+        translationOnlySelectors: [".compact-pill"],
+        aiStreamingSelectors: ["[data-is-streaming='true']"],
+      },
+    );
+
+    expect(merged.likePreSelectors).toEqual([".note-body"]);
+    expect(merged.likePreSelectors).not.toContain("pre");
+    expect(merged.atomicBlockSelectors).toEqual([
+      "relin-hc",
+      "x-p",
+      "app-keyword-content",
+      ".card-body",
+      ".quote-body",
+    ]);
+    expect(merged.shadowRootSelectors).toEqual(["app-shell", "dialog-host"]);
+    expect(merged.translationOnlySelectors).toEqual([
+      ".carousel-title",
+      ".compact-pill",
+    ]);
+    expect(merged.aiStreamingSelectors).toEqual([
+      ".streaming",
+      "[data-is-streaming='true']",
+    ]);
   });
 
   it("merges excludeSelectorsRegexes and globalAttributes cleanly without mutating base", () => {
@@ -264,22 +372,98 @@ describe("matchRule", () => {
     );
   });
 
-  it("requires selectorMatches to be confirmed by the caller", () => {
-    const rules: Rule[] = [
+  it("keeps wildcard <all_urls> / *://*/* / https://*/* selectorMatches rules selector-gated while using OR semantics for specific-domain rules", () => {
+    const wildcardRules: Rule[] = [
       {
-        id: "article-layout",
-        matches: ["*://example.com/*"],
+        id: "wildcard-all-urls",
+        matches: ["<all_urls>"],
         selectorMatches: ["article", ".story"],
+        selectors: ["article"],
+      },
+      {
+        id: "wildcard-star-scheme",
+        matches: ["*://*/*"],
+        selectorMatches: [".star-marker"],
+        selectors: [".star-marker"],
+      },
+      {
+        id: "wildcard-https-scheme",
+        matches: ["https://*/*"],
+        selectorMatches: [".https-marker"],
+        selectors: [".https-marker"],
+      },
+      {
+        id: "wildcard-http-scheme",
+        matches: ["http://*/*"],
+        selectorMatches: [".http-marker"],
+        selectors: [".http-marker"],
+      },
+    ];
+
+    expect(matchRule("https://example.com/post", wildcardRules).id).toBe(
+      "general",
+    );
+    expect(matchRule("http://example.com/post", wildcardRules).id).toBe(
+      "general",
+    );
+    expect(
+      matchRule("https://example.com/post", wildcardRules, {
+        hasSelector: (selector) => selector === ".story",
+      }).id,
+    ).toBe("wildcard-all-urls");
+    expect(
+      matchRule("https://example.com/post", wildcardRules, {
+        hasSelector: (selector) => selector === ".star-marker",
+      }).id,
+    ).toBe("wildcard-star-scheme");
+    expect(
+      matchRule("https://example.com/post", wildcardRules, {
+        hasSelector: (selector) => selector === ".https-marker",
+      }).id,
+    ).toBe("wildcard-https-scheme");
+    expect(
+      matchRule("http://example.com/post", wildcardRules, {
+        hasSelector: (selector) => selector === ".http-marker",
+      }).id,
+    ).toBe("wildcard-http-scheme");
+
+    const domainOrRules: Rule[] = [
+      {
+        id: "domain-or-selector",
+        matches: ["*://example.com/*"],
+        excludeMatches: ["*://blocked.example/*"],
+        selectorMatches: [".story"],
         selectors: ["article"],
       },
     ];
 
-    expect(matchRule("https://example.com/post", rules).id).toBe("general");
+    // URL matches -> activates immediately without needing DOM selectorMatches
+    const urlMatchedBg = matchRule("https://example.com/post", domainOrRules);
+    expect(urlMatchedBg.id).toBe("domain-or-selector");
+    document.body.innerHTML = "<main><p>No .story selector here</p></main>";
+    expect(applySelectorCandidates(urlMatchedBg, document).id).toBe(
+      "domain-or-selector",
+    );
+
+    // Unlisted domain -> deferred until DOM selectorMatches hits
+    const otherDomainBg = matchRule("https://other.example/post", domainOrRules);
+    expect(otherDomainBg.id).toBe("general");
+    expect(applySelectorCandidates(otherDomainBg, document).id).toBe("general");
+    document.body.innerHTML = '<div class="story"><p>Story body</p></div>';
+    expect(applySelectorCandidates(otherDomainBg, document).id).toBe(
+      "domain-or-selector",
+    );
+
+    // excludeMatches ALWAYS wins even when selectorMatches matches the DOM
+    const excludedBg = matchRule("https://blocked.example/post", domainOrRules);
+    expect(excludedBg.id).toBe("general");
+    expect(applySelectorCandidates(excludedBg, document).id).toBe("general");
     expect(
-      matchRule("https://example.com/post", rules, {
+      matchRule("https://blocked.example/post", domainOrRules, {
         hasSelector: (selector) => selector === ".story",
       }).id,
-    ).toBe("article-layout");
+    ).toBe("general");
+    document.body.innerHTML = "";
   });
 
   it("provides a document-backed selector matcher for content scripts", () => {
@@ -332,17 +516,144 @@ describe("matchRule", () => {
     expect(withUser.excludeSelectors).toContain(".user-control");
   });
 
-  it("activates builtin selectorMatches rules in content DOM via applySelectorCandidates", () => {
+  it("activates builtin selectorMatches rules via OR semantics (domain hit or custom-domain DOM hit)", () => {
+    // Domain in matches -> immediate match even before DOM selector check
+    const listedBg = matchRule("https://mastodon.social/@user/1");
+    expect(listedBg.id).toBe("ported-mastodon");
+    document.body.innerHTML = "<main><p>Shell before hydration</p></main>";
+    expect(applySelectorCandidates(listedBg, document).id).toBe(
+      "ported-mastodon",
+    );
+
+    // Custom Mastodon domain -> activates via DOM selectorMatches
+    const customMastodonBg = matchRule("https://fosstodon.org/@user/1");
+    expect(customMastodonBg.id).toBe("general");
+    expect(applySelectorCandidates(customMastodonBg, document).id).toBe(
+      "general",
+    );
     document.body.innerHTML = '<div id="mastodon"><p>Toot content</p></div>';
-    const backgroundRule = matchRule("https://mastodon.social/@user/1");
-    expect(backgroundRule.id).toBe("general");
+    expect(applySelectorCandidates(customMastodonBg, document).id).toBe(
+      "ported-mastodon",
+    );
 
-    const resolved = applySelectorCandidates(backgroundRule, document);
-    expect(resolved.id).toBe("ported-mastodon");
+    // excludeMatches blocks Mastodon rule even when div#mastodon is present
+    const excludedMastodonBg = matchRule("https://www.r-project.org/");
+    expect(applySelectorCandidates(excludedMastodonBg, document).id).toBe(
+      "general",
+    );
+    document.body.innerHTML = "";
+  });
 
-    document.body.innerHTML = "<main><p>Plain site</p></main>";
-    const plainResolved = applySelectorCandidates(backgroundRule, document);
-    expect(plainResolved.id).toBe("general");
+  it("supports builtin OR semantics for custom-domain Substack, Notion, Perplexity, v1-notranslate, v1-presites, and prevents misfires", () => {
+    // Custom-domain Substack
+    document.head.innerHTML =
+      '<link href="https://substackcdn.com/bundle/app.js" rel="preload">';
+    document.body.innerHTML = "<article><p>Newsletter post</p></article>";
+    const substackBg = matchRule("https://custom-newsletter.example/p/hello");
+    expect(substackBg.id).toBe("general");
+    const substackResolved = applySelectorCandidates(substackBg, document);
+    expect(substackResolved.id).toBe("ported-substack");
+    expect(substackResolved.excludeSelectors).toContain(".publication-footer");
+    document.head.innerHTML = "";
+
+    // Custom-domain Notion
+    document.body.innerHTML = '<div class="notion-app"><p>Doc</p></div>';
+    const notionBg = matchRule("https://docs.custom-company.example/guide");
+    expect(notionBg.id).toBe("general");
+    const notionResolved = applySelectorCandidates(notionBg, document);
+    expect(notionResolved.id).toBe("ported-notion");
+    expect(notionResolved.excludeSelectors).toContain(".notion-code-block");
+
+    // Unlisted page with <html translate="no"> activates v1-notranslate
+    document.documentElement.setAttribute("translate", "no");
+    document.body.innerHTML = "<main><p>Content</p></main>";
+    const notranslateBg = matchRule("https://unlisted-app.example/page");
+    expect(notranslateBg.id).toBe("general");
+    const notranslateResolved = applySelectorCandidates(notranslateBg, document);
+    expect(notranslateResolved.id).toBe("v1-notranslate");
+    expect(notranslateResolved.excludeSelectors).not.toContain(".notranslate");
+    expect(notranslateResolved.excludeSelectors).not.toContain(
+      "[translate='no']",
+    );
+
+    // v1-notranslate excludeMatches prevents activation on Springer eproofing
+    const springerBg = matchRule(
+      "https://eproofing.springer.com/article/journals/123",
+    );
+    const springerResolved = applySelectorCandidates(springerBg, document);
+    expect(springerResolved.id).not.toBe("v1-notranslate");
+    expect(springerResolved.excludeSelectors).toContain(".notranslate");
+    document.documentElement.removeAttribute("translate");
+
+    // Perplexity matches v1-notranslate via URL (OR semantics) AND merges ported-perplexity while keeping PRE excluded
+    const perplexityBg = matchRule("https://www.perplexity.ai/search/123");
+    expect(perplexityBg.id).toBe("ported-perplexity");
+    expect(perplexityBg.excludeSelectors).not.toContain(".notranslate");
+    expect(perplexityBg.excludeTags).toContain("PRE");
+    expect(perplexityBg.stayOriginalSelectors).toContain("a.citation");
+    const perplexityResolved = applySelectorCandidates(perplexityBg, document);
+    expect(perplexityResolved.id).toBe("ported-perplexity");
+    expect(perplexityResolved.excludeSelectors).not.toContain(".notranslate");
+    expect(perplexityResolved.excludeTags).toContain("PRE");
+
+    // ChatGPT and Claude with ProseMirror[translate=no] must NOT activate v1-notranslate
+    document.body.innerHTML = '<div class="ProseMirror" translate="no"></div>';
+    for (const url of [
+      "https://chatgpt.com/c/1",
+      "https://claude.ai/chat/1",
+    ]) {
+      const resolved = applySelectorCandidates(matchRule(url), document);
+      expect(resolved.excludeSelectors, url).toContain(".notranslate");
+      expect(resolved.excludeSelectors, url).toContain("[translate='no']");
+      expect(resolved.excludeTags, url).toContain("PRE");
+    }
+
+    // v1-presites: URL match on lwn.net AND selector match on unlisted pre.changelog
+    const lwnRule = matchRule("https://lwn.net/Articles/12345/");
+    expect(lwnRule.id).toBe("v1-presites");
+    expect(lwnRule.excludeTags).not.toContain("PRE");
+    document.body.innerHTML = '<pre class="changelog">v1.0 release notes</pre>';
+    const changelogBg = matchRule("https://pkg.example/releases");
+    const changelogResolved = applySelectorCandidates(changelogBg, document);
+    expect(changelogResolved.id).toBe("v1-presites");
+    expect(changelogResolved.excludeTags).not.toContain("PRE");
+
+    // v1-txt must NOT fire on ordinary HTML pages with sibling body > pre, only plain-text body > pre:only-child
+    const exampleBg = matchRule("https://example.com/");
+    document.body.innerHTML = "<main><p>Article</p></main><pre>const x = 1;</pre>";
+    const htmlWithPreResolved = applySelectorCandidates(exampleBg, document);
+    expect(htmlWithPreResolved.id).toBe("general");
+    expect(htmlWithPreResolved.excludeTags).toContain("PRE");
+    document.body.innerHTML = "<pre>Plain text document body</pre>";
+    const plainTxtResolved = applySelectorCandidates(exampleBg, document);
+    expect(plainTxtResolved.id).toBe("v1-txt");
+    expect(plainTxtResolved.excludeTags).not.toContain("PRE");
+
+    // v1-fix-header must NOT misfire on ordinary sites with <header><nav>
+    document.body.innerHTML =
+      '<header><nav><a href="/">Home</a></nav><h1>Site</h1></header><article><header><h2>Title</h2></header><p>Body</p></article>';
+    const genericBg = matchRule("https://generic-blog.example/post");
+    const genericResolved = applySelectorCandidates(genericBg, document);
+    expect(genericResolved.id).toBe("general");
+    expect(genericResolved.excludeSelectors).toContain(".notranslate");
+
+    // Tailwind [class*='line-clamp-'] must NOT trigger v1-autoheight or ported-you-search on generic sites
+    document.body.innerHTML = '<div class="line-clamp-2">Card text</div>';
+    const tailwindResolved = applySelectorCandidates(exampleBg, document);
+    expect(tailwindResolved.id).toBe("general");
+    expect(tailwindResolved.injectedCss?.join("\n") ?? "").not.toContain(
+      "[style*='max-height']",
+    );
+    expect(tailwindResolved.excludeSelectors).toContain(".notranslate");
+    expect(tailwindResolved.excludeSelectors).toContain("[translate='no']");
+
+    // ported-arxiv must NOT leak onto non-arXiv PDF pages
+    document.body.innerHTML =
+      '<embed type="application/pdf" src="https://example.com/doc.pdf">';
+    const pdfResolved = applySelectorCandidates(genericBg, document);
+    expect(pdfResolved.id).toBe("general");
+    expect(pdfResolved.enableRichTranslate).toBe(true);
+    document.body.innerHTML = "";
   });
 
   it("preserves exact builtin < remote < user precedence with zero duplicate additional* entries in applySelectorCandidates", () => {
@@ -447,10 +758,14 @@ describe("validateRule", () => {
       validateRule({
         id: "extended",
         matches: ["*://example.com/*"],
+        additionalSelectors: ["article .summary"],
         excludeTagsRemove: ["PRE"],
         stayOriginalTagsRemove: ["CODE"],
         excludeSelectorsRemove: [".notranslate"],
         excludeSelectorsRegexes: { "p span": ["^[A-Z0-9]{20,}$"] },
+        excludeRegexps: ["^\\d+\\s+MIN\\s+READ$"],
+        paragraphMinWordCount: 2,
+        blockMinWordCount: 4,
         globalAttributes: { ".notranslate": { class: "" } },
         urlChangeDelay: 1500,
       }),
@@ -460,6 +775,20 @@ describe("validateRule", () => {
       validateRule({
         matches: ["*://example.com/*"],
         urlChangeDelay: -10,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateRule({
+        matches: ["*://example.com/*"],
+        paragraphMinWordCount: -1,
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateRule({
+        matches: ["*://example.com/*"],
+        blockMinWordCount: -1,
       }).ok,
     ).toBe(false);
   });

@@ -193,7 +193,7 @@ describe("TranslationScheduler", () => {
     expect(output).toEqual(["术语甲", "术语乙"]);
   });
 
-  it("retries a network failure once and then uses the fallback service", async () => {
+  it("retries a network failure twice and then uses the fallback service", async () => {
     const primary = new FakeService(
       "primary",
       10,
@@ -218,6 +218,7 @@ describe("TranslationScheduler", () => {
       cache: memoryCache(),
       services: [primary, fallback],
       fallbackServices: { primary: "fallback" },
+      retryDelayMs: 5,
     });
     const output: Array<{ id: string; text?: string }> = [];
 
@@ -230,7 +231,7 @@ describe("TranslationScheduler", () => {
       }),
     );
 
-    expect(primary.calls).toHaveLength(2);
+    expect(primary.calls).toHaveLength(3);
     expect(fallback.calls).toHaveLength(1);
     expect(output).toEqual([{ id: "a", text: "fallback:source" }]);
   });
@@ -476,6 +477,7 @@ describe("TranslationScheduler", () => {
       cache,
       services: [timeoutService, fallback],
       fallbackServices: { primary: "fallback" },
+      retryDelayMs: 5,
     });
 
     const output: Array<{ id: string; text?: string }> = [];
@@ -492,10 +494,14 @@ describe("TranslationScheduler", () => {
       }),
     );
 
-    // Primary deduplicated ["dup", "dup", "unique"] -> ["dup", "unique"] and retried once on TIMEOUT
+    // Primary deduplicated ["dup", "dup", "unique"] -> ["dup", "unique"], retried twice on TIMEOUT,
+    // then bisected unique texts into ["dup"] and ["unique"] without duplicating "dup" calls.
     expect(timeoutService.calls).toEqual([
       ["dup", "unique"],
       ["dup", "unique"],
+      ["dup", "unique"],
+      ["dup"],
+      ["unique"],
     ]);
     // Fallback re-chunked to maxBatchSize=1
     expect(fallback.calls.every((chunk) => chunk.length === 1)).toBe(true);
@@ -615,5 +621,273 @@ describe("TranslationScheduler", () => {
     });
     expect(await cache.count()).toBe(0);
     expect(createIndex).toHaveBeenCalledWith("ts", "ts");
+  });
+
+  it("delivers valid items immediately and recovers missing/corrupted items via recursive bisection", async () => {
+    const deliveries: Array<Array<{ id: string; text?: string }>> = [];
+    const primary = new FakeService(
+      "primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => {
+        if (texts.length === 4) {
+          return {
+            texts: ["译1", "", "译3", ""],
+            errors: [
+              undefined,
+              new TranslateError("parse", "missing 2", { serviceId: "primary" }),
+              undefined,
+              new TranslateError("parse", "missing 4", { serviceId: "primary" }),
+            ],
+          };
+        }
+        if (texts.length === 2) {
+          return {
+            texts: ["", ""],
+            errors: [
+              new TranslateError("parse", "corrupted 2", { serviceId: "primary" }),
+              new TranslateError("parse", "corrupted 4", { serviceId: "primary" }),
+            ],
+          };
+        }
+        return { texts: texts.map((text) => `单条:${text}`) };
+      },
+    );
+    const scheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [primary],
+      retryDelayMs: 5,
+    });
+
+    await scheduler.translateParagraphs(
+      request({
+        items: [
+          { id: "p1", text: "one" },
+          { id: "p2", text: "two" },
+          { id: "p3", text: "three" },
+          { id: "p4", text: "four" },
+        ],
+        onResult: (batch) => {
+          deliveries.push(batch);
+        },
+      }),
+    );
+
+    // First delivery immediately streams the 2 valid items from the initial batch!
+    expect(deliveries[0]).toEqual([
+      { id: "p1", text: "译1" },
+      { id: "p3", text: "译3" },
+    ]);
+    const byId = new Map(deliveries.flat().map((r) => [r.id, r.text]));
+    expect(byId.get("p2")).toBe("单条:two");
+    expect(byId.get("p4")).toBe("单条:four");
+    expect(primary.calls).toContainEqual(["two"]);
+    expect(primary.calls).toContainEqual(["four"]);
+  });
+
+  it("isolates a single CONTENT_BLOCKED paragraph via bisection and routes only that item to fallback", async () => {
+    const primary = new FakeService(
+      "primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => {
+        if (texts.includes("blocked-item")) {
+          throw new TranslateError("refused", "content_filter", {
+            serviceId: "primary",
+            retryable: false,
+          });
+        }
+        return { texts: texts.map((text) => `ok:${text}`) };
+      },
+    );
+    const fallback = new FakeService(
+      "fallback",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => ({
+        texts: texts.map((text) => `fb:${text}`),
+      }),
+    );
+    const scheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [primary, fallback],
+      fallbackServices: { primary: "fallback" },
+      retryDelayMs: 5,
+    });
+
+    const delivered: Array<{ id: string; text?: string; error?: unknown }> = [];
+    await scheduler.translateParagraphs(
+      request({
+        items: [
+          { id: "1", text: "safe-1" },
+          { id: "2", text: "safe-2" },
+          { id: "3", text: "blocked-item" },
+          { id: "4", text: "safe-4" },
+        ],
+        onResult: (batch) => {
+          delivered.push(...batch);
+        },
+      }),
+    );
+
+    expect(fallback.calls).toEqual([["blocked-item"]]);
+    const byId = new Map(delivered.map((r) => [r.id, r.text]));
+    expect(byId.get("1")).toBe("ok:safe-1");
+    expect(byId.get("2")).toBe("ok:safe-2");
+    expect(byId.get("3")).toBe("fb:blocked-item");
+    expect(byId.get("4")).toBe("ok:safe-4");
+  });
+
+  it("isolates single same_text item to fallback without penalizing the rest of the batch", async () => {
+    const primary = new FakeService(
+      "primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => ({
+        texts: texts.map((t) => (t === "Untranslated phrase" ? t : `译:${t}`)),
+      }),
+    );
+    const fallback = new FakeService(
+      "fallback",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => ({
+        texts: texts.map((t) => `回退:${t}`),
+      }),
+    );
+    const scheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [primary, fallback],
+      fallbackServices: { primary: "fallback" },
+      retryDelayMs: 5,
+    });
+
+    const delivered: Array<{ id: string; text?: string }> = [];
+    await scheduler.translateParagraphs(
+      request({
+        items: [
+          { id: "1", text: "Hello world" },
+          { id: "2", text: "Untranslated phrase" },
+        ],
+        onResult: (batch) => {
+          delivered.push(...batch);
+        },
+      }),
+    );
+
+    expect(fallback.calls).toEqual([["Untranslated phrase"]]);
+    const byId = new Map(delivered.map((r) => [r.id, r.text]));
+    expect(byId.get("1")).toBe("译:Hello world");
+    expect(byId.get("2")).toBe("回退:Untranslated phrase");
+  });
+
+  it("filters glossary entries per batch and decouples cache keys from page context unless aiContextEnhancement is enabled", async () => {
+    const receivedGlossaries: Array<Array<{ k: string; v: string }> | undefined> = [];
+    const primary = new FakeService(
+      "primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts, glossary }) => {
+        receivedGlossaries.push(glossary);
+        return { texts: texts.map((t) => `译:${t}`) };
+      },
+    );
+    const cache = memoryCache();
+    const scheduler = new TranslationScheduler({
+      cache,
+      services: [primary],
+      configProvider: async () =>
+        ({
+          cache: { enabled: true, maxAgeDays: 30 },
+          aiContextEnhancement: false,
+        }) as never,
+    });
+
+    const bigGlossary = [
+      { k: "Kubernetes", v: "Kubernetes" },
+      { k: "Transformer", v: "变换器" },
+      { k: "UnrelatedTerm1", v: "无关1" },
+      { k: "UnrelatedTerm2", v: "无关2" },
+    ];
+
+    // Page A: only "Transformer" appears in text.
+    await scheduler.translateParagraphs(
+      request({
+        items: [{ id: "1", text: "The Transformer architecture scales well." }],
+        glossary: bigGlossary,
+        context: { title: "Page A", summary: "Summary from Page A about ML" },
+      }),
+    );
+    expect(receivedGlossaries[0]).toEqual([{ k: "Transformer", v: "变换器" }]);
+
+    // Page B with different title/summary hits the local cache when aiContextEnhancement is off!
+    const hitsOnPageB: Array<{ id: string; text?: string }> = [];
+    await scheduler.translateParagraphs(
+      request({
+        items: [{ id: "2", text: "The Transformer architecture scales well." }],
+        glossary: bigGlossary,
+        context: { title: "Page B", summary: "Completely different page summary" },
+        onResult: (batch) => {
+          hitsOnPageB.push(...batch);
+        },
+      }),
+    );
+    expect(primary.calls).toHaveLength(1);
+    expect(hitsOnPageB).toEqual([
+      { id: "2", text: "译:The Transformer architecture scales well." },
+    ]);
+
+    // When aiContextEnhancement is explicitly active, different context uses a separate cache key.
+    await scheduler.translateParagraphs(
+      request({
+        items: [{ id: "3", text: "The Transformer architecture scales well." }],
+        glossary: bigGlossary,
+        context: { title: "Page C", summary: "Enhanced page context" },
+        aiContextEnhancement: true,
+      }),
+    );
+    expect(primary.calls).toHaveLength(2);
+  });
+
+  it("propagates verified newTerms on TranslateResultMessage", async () => {
+    const primary = new FakeService(
+      "primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 1 },
+      async ({ texts }) =>
+        ({
+          texts: texts.map(() => "注意力机制很强"),
+          newTerms: [{ k: "Attention", v: "注意力机制" }],
+        }) as ServiceTranslateResult,
+    );
+    const scheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [primary],
+    });
+    const messages: Array<{ newTerms?: Array<{ k: string; v: string }> }> = [];
+
+    await scheduler.translate(
+      {
+        type: "translate",
+        requestId: "req-terms",
+        tabId: 1,
+        paragraphs: [{ id: "p1", text: "Attention is strong" }],
+        from: "en",
+        to: "zh-CN",
+        service: "primary",
+      },
+      (msg) => {
+        messages.push(msg);
+      },
+    );
+
+    expect(messages[0]?.newTerms).toEqual([{ k: "Attention", v: "注意力机制" }]);
   });
 });

@@ -53,6 +53,7 @@ export interface TranslateResultMessage {
   requestId: string;
   results: ParagraphTranslationResult[];
   done: boolean;
+  newTerms?: GlossaryEntry[];
 }
 
 /** Cancel all work for a tab, or one request when requestId is present. */
@@ -247,6 +248,30 @@ export interface ControllerCommandMessage {
 }
 
 /** Notification pushed from background webNavigation when a tab's SPA history URL changes. */
+export interface DetectLanguageMessage {
+  type: "detectLanguage";
+  text: string;
+}
+
+export interface DetectLanguageResult {
+  lang: LangCode;
+  reliable: boolean;
+}
+
+export interface AnalyzePageContextMessage {
+  type: "analyzePageContext";
+  title: string;
+  sample: string;
+  to: LangCode;
+  service?: string;
+}
+
+export interface AnalyzePageContextResult {
+  summary?: string;
+  styleGuide?: string;
+  terms?: GlossaryEntry[];
+}
+
 export interface SpaUrlChangedMessage {
   type: "imt:spa-url-changed";
   url: string;
@@ -287,6 +312,8 @@ export type Msg =
   | SidePanelSelectionMessage
   | ToggleVideoSubtitlePreTranslationMessage
   | PageTranslationStateMessage
+  | DetectLanguageMessage
+  | AnalyzePageContextMessage
   | ControllerCommandMessage
   | SpaUrlChangedMessage
   | TranslatePortMessage
@@ -310,7 +337,9 @@ export type BackgroundRequest =
   | AssistantRequestMessage
   | GetAssistantCapabilitiesMessage
   | OpenSidePanelMessage
-  | PageTranslationStateMessage;
+  | PageTranslationStateMessage
+  | DetectLanguageMessage
+  | AnalyzePageContextMessage;
 
 /** Acknowledgement for work submitted to a scheduler. */
 export interface TranslateAcknowledgement {
@@ -359,7 +388,11 @@ export type BackgroundResponse<T extends BackgroundRequest> =
                               ? OpenSidePanelResult
                               : T extends PageTranslationStateMessage
                                 ? PageTranslationStateAcknowledgement
-                                : never;
+                                : T extends DetectLanguageMessage
+                                  ? DetectLanguageResult
+                                  : T extends AnalyzePageContextMessage
+                                    ? AnalyzePageContextResult
+                                    : never;
 
 /** Messages sent directly to a tab's content script. */
 export type TabMessage =

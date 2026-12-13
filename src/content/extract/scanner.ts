@@ -1,13 +1,23 @@
-import type { Paragraph, Rule } from "../../shared/types";
+import { isBlockedSiteUrl } from "../../shared/blocked-sites";
+import type { Paragraph, PlaceholderStyle, Rule } from "../../shared/types";
 import type {
   AdvancedPageRule,
   AdvancedParagraph,
 } from "../../shared/j-types";
+import { getInPlaceOriginalValue } from "../render/inject";
 import { isBlockElement } from "./block-detect";
 import { encode } from "./placeholder";
 import { isPreLikeElement } from "./pre-like";
 
-const DEFAULT_PLACEHOLDER_STYLE = { open: "{", close: "}" } as const;
+const DEFAULT_PLACEHOLDER_STYLE: PlaceholderStyle = { open: "{", close: "}" };
+
+export interface ExtractParagraphsOptions {
+  placeholderStyle?: PlaceholderStyle;
+  shouldSkipSubtree?: (element: Element) => boolean;
+  onSkippedHidden?: (element: Element) => void;
+  onShadowRoot?: (shadowRoot: ShadowRoot, host: Element) => void;
+  onAdoptableIframe?: (iframe: HTMLIFrameElement, doc: Document) => void;
+}
 
 const CURRENCY_PREFIX =
   "(?:[$€£¥￥₽₩₹₱₫฿₺₪₴₦₸¢]|(?:US|CA|C|AU|A|NZ|HK|SG|S|R|NT|MX)\\$|USD|EUR|GBP|JPY|CNY|RUB|KRW|INR|CAD|AUD|NZD|CHF|HKD|TWD|SGD|SEK|NOK|DKK|PLN|CZK|HUF|RON|UAH|TRY|ILS|AED|SAR|QAR|KWD|EGP|ZAR|NGN|BRL|MXN|ARS|CLP|COP|THB|VND|IDR|MYR|PHP|PKR|BDT|KZT)";
@@ -21,6 +31,16 @@ const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
   ),
   // Pure email addresses (e.g. "user@example.com")
   /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
+  // Pure URLs (e.g. "https://example.com/path", "www.example.com")
+  /^https?:\/\/\S+$/i,
+  /^www\.\S+$/i,
+  // Pure @handle mentions (e.g. "@openai", "@user.name @team")
+  /^(?:@[\w.-]+\s*)+$/,
+  // Pure version tokens (e.g. "v0.3.4", "v1.2.3-rc.1", "2.0.1+build.5")
+  /^v?\d+(?:\.\d+){1,3}(?:-[0-9a-zA-Z.-]+)?(?:\+[0-9a-zA-Z.-]+)?$/i,
+  // Pure ISO timestamps and 12-hour clock strings (e.g. "2026-12-13T10:30:00Z", "10:30 AM")
+  /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i,
+  /^\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)$/i,
   // Pure relative age chips (e.g. "5 hrs ago", "2 days ago", "3m ago")
   /^\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago$/i,
   // Pure read-time chips (e.g. "3 MIN READ", "5 min read")
@@ -29,8 +49,10 @@ const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
   /^[a-zA-Z]$/,
   // Zero-width or whitespace-only text
   /^[\s\u200B\u200C\u200D\u2060\uFEFF]+$/,
-  // Single UTF-16 surrogate-pair emoji
-  /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/,
+  // Multi-codepoint / ZWJ / flag / repeated emoji-only strings
+  /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200D\uFE0E\uFE0F\s\p{P}]+$/u,
+  // Strings containing no letters or ideographs (pure numbers, percentages, dates, timestamps, ratios, punctuation)
+  /^[^\p{L}]+$/u,
   // Bullet or separator-only text (e.g. "•••", "·", "•")
   /^[\uE821•·↓\s]+$/,
   // Pure HTML tag strings (e.g. "<div>", "</div>", "<canvas id=0>", "&lt;div&gt;")
@@ -38,8 +60,22 @@ const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
   /^&lt;\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^&<>]*)?\/?&gt;$/,
 ];
 
+// Scripts that do not delimit words with spaces (CJK, Hangul, Thai, Lao, Khmer, Myanmar).
+const NON_SPACE_DELIMITED_SCRIPT_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
 function isNonTranslatableText(text: string): boolean {
   return NO_TRANSLATE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function meetsMinWordCount(text: string, minWordCount?: number): boolean {
+  if (!minWordCount || minWordCount <= 0) return true;
+  if (NON_SPACE_DELIMITED_SCRIPT_RE.test(text)) return true;
+  const wordCount = text
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /\p{L}/u.test(token)).length;
+  return wordCount >= minWordCount;
 }
 
 type CheckVisibilityElement = Element & {
@@ -88,6 +124,18 @@ function parseExcludeRegex(pattern: string): RegExp | null {
   return compiled;
 }
 
+function matchesExcludeRegexps(
+  text: string,
+  patterns?: readonly string[],
+): boolean {
+  if (!patterns?.length) return false;
+  for (const pattern of patterns) {
+    const regex = parseExcludeRegex(pattern);
+    if (regex?.test(text)) return true;
+  }
+  return false;
+}
+
 function matchesExcludeSelectorRegex(
   element: Element,
   regexMap?: Record<string, string[]>,
@@ -133,7 +181,82 @@ function isContentEditableElement(element: Element): boolean {
   return value !== null && value.toLowerCase() !== "false";
 }
 
-function isVisible(element: Element): boolean {
+const ZERO_CLIP_RE =
+  /^rect\(\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*\)$/i;
+const HIDDEN_CLIP_PATH_RE =
+  /^inset\(\s*(?:50%|100%)(?:\s+(?:50%|100%)){0,3}\s*\)$/i;
+const SR_ONLY_CLASSES = [
+  "sr-only",
+  "visually-hidden",
+  "visuallyhidden",
+  "screen-reader-text",
+] as const;
+
+function isClippedOrOnePixelHidden(
+  style: CSSStyleDeclaration | undefined | null,
+): boolean {
+  if (!style) return false;
+  if (style.clip && ZERO_CLIP_RE.test(style.clip.trim())) {
+    return true;
+  }
+  if (style.clipPath && HIDDEN_CLIP_PATH_RE.test(style.clipPath.trim())) {
+    return true;
+  }
+  if (
+    style.width === "1px" &&
+    style.height === "1px" &&
+    (style.overflow === "hidden" || style.overflow === "clip")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isAccessibilityOrVisuallyHidden(element: Element): boolean {
+  if (element.getAttribute("aria-hidden")?.toLowerCase() === "true") {
+    return true;
+  }
+  for (const cls of SR_ONLY_CLASSES) {
+    if (element.classList.contains(cls)) return true;
+  }
+  const inlineStyle = (element as HTMLElement).style;
+  if (isClippedOrOnePixelHidden(inlineStyle)) {
+    return true;
+  }
+  try {
+    const computed =
+      element.ownerDocument.defaultView?.getComputedStyle(element);
+    if (isClippedOrOnePixelHidden(computed)) {
+      return true;
+    }
+  } catch {
+    // Detached jsdom nodes may not have a usable Window.
+  }
+  return false;
+}
+
+function isDynamicSkippedElement(element: Element): boolean {
+  return element.getAttribute("data-imt-dynamic-skip") === "true";
+}
+
+export function isVisible(element: Element): boolean {
+  if (element.classList.contains("imt-source-hidden")) {
+    const parent = parentElementCrossingShadow(element);
+    return parent ? isVisible(parent) : true;
+  }
+
+  // `<option>` inside a closed `<select>` reports `checkVisibility() === false`
+  // or `display: none` in browsers even when the `<select>` itself is visible.
+  if (element.tagName.toUpperCase() === "OPTION") {
+    if (element.hasAttribute("hidden") || isAccessibilityOrVisuallyHidden(element)) {
+      return false;
+    }
+    const select = element.closest("select");
+    if (select) {
+      return isVisible(select);
+    }
+  }
+
   let isContents =
     (element as HTMLElement).style?.display?.toLowerCase() === "contents";
   if (!isContents) {
@@ -152,10 +275,20 @@ function isVisible(element: Element): boolean {
   // even though their children render normally (e.g. BBC News / Tailwind grids).
   if (!isContents && typeof checkVisibility === "function") {
     try {
-      return checkVisibility.call(element, {
-        checkOpacity: true,
-        checkVisibilityCSS: true,
-      });
+      if (
+        !checkVisibility.call(element, {
+          checkOpacity: true,
+          checkVisibilityCSS: true,
+        })
+      ) {
+        return false;
+      }
+      let current: Element | null = element;
+      while (current) {
+        if (isAccessibilityOrVisuallyHidden(current)) return false;
+        current = parentElementCrossingShadow(current);
+      }
+      return true;
     } catch {
       // Older browsers and jsdom use the computed-style fallback below.
     }
@@ -164,6 +297,7 @@ function isVisible(element: Element): boolean {
   let current: Element | null = element;
   while (current) {
     if (current.hasAttribute("hidden")) return false;
+    if (isAccessibilityOrVisuallyHidden(current)) return false;
 
     const inlineStyle = (current as HTMLElement).style;
     if (
@@ -208,7 +342,8 @@ function shouldSkipPreLikeElement(element: Element, rule: Rule): boolean {
       matchesAny(current, rule.excludeSelectors ?? []) ||
       matchesExcludeSelectorRegex(current, rule.excludeSelectorsRegexes) ||
       isContentEditableElement(current) ||
-      current.hasAttribute("data-imt")
+      isDynamicSkippedElement(current) ||
+      isImtElement(current)
     ) {
       return true;
     }
@@ -218,31 +353,187 @@ function shouldSkipPreLikeElement(element: Element, rule: Rule): boolean {
   return false;
 }
 
-function shouldSkipElement(element: Element, rule: Rule): boolean {
-  if (!isVisible(element)) return true;
-
+function isExcludedWithoutVisibility(
+  element: Element,
+  rule: Rule,
+  options?: { allowIframeSelf?: boolean },
+): boolean {
   let current: Element | null = element;
   while (current) {
+    const skipIframe =
+      current.tagName.toUpperCase() === "IFRAME" &&
+      !(options?.allowIframeSelf && current === element);
     if (
-      current.tagName.toUpperCase() === "IFRAME" ||
+      skipIframe ||
       hasTag(current, rule.excludeTags ?? []) ||
       matchesAny(current, rule.excludeSelectors ?? []) ||
       matchesExcludeSelectorRegex(current, rule.excludeSelectorsRegexes) ||
       isContentEditableElement(current) ||
-      current.hasAttribute("data-imt")
+      isDynamicSkippedElement(current) ||
+      isImtElement(current)
     ) {
       return true;
     }
     current = parentElementCrossingShadow(current);
   }
-
   return false;
+}
+
+function shouldSkipElement(
+  element: Element,
+  rule: Rule,
+  memo?: Map<Element, boolean>,
+  onSkippedHidden?: (element: Element) => void,
+): boolean {
+  const cached = memo?.get(element);
+  if (cached !== undefined) return cached;
+
+  const visible = isVisible(element);
+  let skip = !visible;
+  if (!skip) {
+    skip = isExcludedWithoutVisibility(element, rule);
+  } else if (
+    onSkippedHidden &&
+    !isAccessibilityOrVisuallyHidden(element) &&
+    !isExcludedWithoutVisibility(element, rule)
+  ) {
+    onSkippedHidden(element);
+  }
+
+  memo?.set(element, skip);
+  return skip;
+}
+
+const IFRAME_BAILOUT_HOSTS: readonly string[] = [
+  "challenges.cloudflare.com",
+  "login.dingtalk.com",
+  "open.weixin.qq.com",
+  "js.stripe.com",
+  "doubleclick.net",
+  "googlesyndication.com",
+  "pubmatic.com",
+  "criteo.com",
+  "taboola.com",
+  "outbrain.com",
+  "imasdk.googleapis.com",
+];
+
+function parseHtmlDimension(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed.endsWith("%")) return null;
+  const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(trimmed);
+  return match ? Number(match[1]) : null;
+}
+
+function isTinyTrackingIframe(element: Element): boolean {
+  const attrW = parseHtmlDimension(element.getAttribute("width"));
+  const attrH = parseHtmlDimension(element.getAttribute("height"));
+  if ((attrW !== null && attrW <= 1) || (attrH !== null && attrH <= 1)) {
+    return true;
+  }
+  const inlineStyle = (element as HTMLElement).style;
+  const styleW = parseHtmlDimension(inlineStyle?.width ?? null);
+  const styleH = parseHtmlDimension(inlineStyle?.height ?? null);
+  if ((styleW !== null && styleW <= 1) || (styleH !== null && styleH <= 1)) {
+    return true;
+  }
+  if (typeof element.getBoundingClientRect === "function") {
+    const rect = element.getBoundingClientRect();
+    if (
+      (rect.width > 0 || rect.height > 0) &&
+      (rect.width <= 1 || rect.height <= 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBailoutOrBlockedIframeUrl(
+  rawUrl: string | null | undefined,
+  baseUri?: string,
+): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed === "about:blank" ||
+    trimmed === "about:srcdoc" ||
+    trimmed.startsWith("about:")
+  ) {
+    return false;
+  }
+  let resolved = trimmed;
+  try {
+    resolved = baseUri ? new URL(trimmed, baseUri).href : new URL(trimmed).href;
+  } catch {
+    // Keep raw string for substring checks.
+  }
+  if (resolved.includes("/cdn-cgi/challenge-platform/")) {
+    return true;
+  }
+  if (isBlockedSiteUrl(resolved)) {
+    return true;
+  }
+  try {
+    const hostname = new URL(resolved).hostname.toLowerCase();
+    for (const domain of IFRAME_BAILOUT_HOSTS) {
+      if (hostname === domain || hostname.endsWith(`.${domain}`)) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore non-hierarchical URLs.
+  }
+  return false;
+}
+
+function tryGetAdoptableIframeDocument(
+  element: Element,
+  rule: Rule,
+  onSkippedHidden?: (element: Element) => void,
+): Document | null {
+  if (element.tagName.toUpperCase() !== "IFRAME") return null;
+  if (isExcludedWithoutVisibility(element, rule, { allowIframeSelf: true })) {
+    return null;
+  }
+  if (isTinyTrackingIframe(element)) {
+    return null;
+  }
+  const srcAttr = element.getAttribute("src");
+  if (
+    isBailoutOrBlockedIframeUrl(srcAttr, element.ownerDocument?.baseURI)
+  ) {
+    return null;
+  }
+  if (!isVisible(element)) {
+    if (onSkippedHidden && !isAccessibilityOrVisuallyHidden(element)) {
+      onSkippedHidden(element);
+    }
+    return null;
+  }
+  try {
+    const iframeDoc = (element as HTMLIFrameElement).contentDocument;
+    if (!iframeDoc || !iframeDoc.body) return null;
+    if (iframeDoc.documentElement?.getAttribute("data-imt-frame-managed") === "1") {
+      return null;
+    }
+    const iframeHref = iframeDoc.defaultView?.location?.href;
+    if (isBailoutOrBlockedIframeUrl(iframeHref)) {
+      return null;
+    }
+    return iframeDoc;
+  } catch {
+    return null;
+  }
 }
 
 function isStayOriginal(element: Element, rule: Rule): boolean {
   return (
     hasTag(element, rule.stayOriginalTags ?? []) ||
-    matchesAny(element, rule.stayOriginalSelectors ?? [])
+    matchesAny(element, rule.stayOriginalSelectors ?? []) ||
+    element.classList.contains("texhtml")
   );
 }
 
@@ -275,11 +566,44 @@ function containsBlockDescendant(
 }
 
 function isImtElement(node: Node): boolean {
-  return node.nodeType === 1 && (node as Element).hasAttribute("data-imt");
+  if (node.nodeType !== 1) return false;
+  const el = node as Element;
+  if (el.hasAttribute("data-byok") || el.hasAttribute("data-byok-spinner")) {
+    return true;
+  }
+  const imt = el.getAttribute("data-imt");
+  return imt !== null && imt !== "source";
 }
 
 function filterSourceNodes(nodes: Iterable<Node>): Node[] {
-  return Array.from(nodes).filter((node) => !isImtElement(node));
+  const result: Node[] = [];
+  for (const node of nodes) {
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      if (el.hasAttribute("data-byok") || el.hasAttribute("data-byok-spinner")) {
+        continue;
+      }
+      const imt = el.getAttribute("data-imt");
+      if (imt === "source") {
+        result.push(...filterSourceNodes(node.childNodes));
+        continue;
+      }
+      if (imt !== null) continue;
+    }
+    result.push(node);
+  }
+  return result;
+}
+
+function hasAssignedSlotNodes(element: Element): boolean {
+  if (element.tagName.toUpperCase() !== "SLOT") return false;
+  const slot = element as HTMLSlotElement;
+  if (typeof slot.assignedNodes !== "function") return false;
+  try {
+    return slot.assignedNodes({ flatten: true }).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function isBreak(node: Node): boolean {
@@ -290,16 +614,27 @@ function isBreak(node: Node): boolean {
   );
 }
 
-function plainText(nodes: readonly Node[], rule: Rule): string {
+function plainText(
+  nodes: readonly Node[],
+  rule: Rule,
+  options?: { includeStayOriginal?: boolean; skipMemo?: Map<Element, boolean> },
+): string {
+  const includeStayOriginal = options?.includeStayOriginal === true;
+  const skipMemo = options?.skipMemo;
   const read = (node: Node): string => {
-    if (node.nodeType === 3) return node.nodeValue ?? "";
+    if (node.nodeType === 3) {
+      return getInPlaceOriginalValue(node) ?? node.nodeValue ?? "";
+    }
     if (node.nodeType !== 1 && node.nodeType !== 11) return "";
     if (node.nodeType === 11) {
       return Array.from(node.childNodes, read).join("");
     }
 
     const element = node as Element;
-    if (shouldSkipElement(element, rule) || isStayOriginal(element, rule)) {
+    if (
+      shouldSkipElement(element, rule, skipMemo) ||
+      (!includeStayOriginal && isStayOriginal(element, rule))
+    ) {
       return "";
     }
     if (element.tagName === "BR") return "\n";
@@ -331,6 +666,19 @@ function elementPath(element: Element): string {
     if (root.nodeType === 11 && "host" in root) {
       parts.unshift("#shadow-root");
       current = (root as ShadowRoot).host;
+    } else if (root.nodeType === 9) {
+      let frameEl: Element | null = null;
+      try {
+        frameEl = (root as Document).defaultView?.frameElement ?? null;
+      } catch {
+        frameEl = null;
+      }
+      if (frameEl) {
+        parts.unshift("#iframe");
+        current = frameEl;
+      } else {
+        current = null;
+      }
     } else {
       current = null;
     }
@@ -390,13 +738,30 @@ function splitAtBreaks(nodes: readonly Node[]): Node[][] {
 const stableContainerTextIds = new WeakMap<Element, Map<string, string>>();
 
 /** Extract independently translatable paragraphs from a DOM subtree. */
-export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
+export function extractParagraphs(
+  root: Node,
+  rule: Rule,
+  options: ExtractParagraphsOptions = {},
+): Paragraph[] {
   const paragraphs: Paragraph[] = [];
   const idCounts = new Map<string, number>();
   const containerCounts = new Map<Element, number>();
   const blockDescendantMemo = new Map<Element, boolean>();
+  const skipMemo = new Map<Element, boolean>();
+  const visitedDocs = new Set<Document>();
   const minimumLength = rule.paragraphMinTextCount ?? 2;
   const advancedRule = rule as AdvancedPageRule;
+  const placeholderStyle = options.placeholderStyle ?? DEFAULT_PLACEHOLDER_STYLE;
+  const shouldSkipSubtree = options.shouldSkipSubtree;
+  const onSkippedHidden = options.onSkippedHidden;
+  const onShadowRoot = options.onShadowRoot;
+  const onAdoptableIframe = options.onAdoptableIframe;
+
+  if (root.nodeType === 9) {
+    visitedDocs.add(root as Document);
+  } else if (root.ownerDocument) {
+    visitedDocs.add(root.ownerDocument);
+  }
 
   const paragraphId = (container: Element, text: string): string => {
     const containerOccurrence = (containerCounts.get(container) ?? 0) + 1;
@@ -437,15 +802,18 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
   const addParagraph = (container: Element, nodes: readonly Node[]): void => {
     const sourceNodes = filterSourceNodes(nodes);
     if (!sourceNodes.length) return;
-    const sourceText = plainText(sourceNodes, rule).trim();
+    const sourceText = plainText(sourceNodes, rule, { skipMemo }).trim();
     if (sourceText.length < minimumLength) return;
     if (isNonTranslatableText(sourceText)) return;
+    if (matchesExcludeRegexps(sourceText, rule.excludeRegexps)) return;
+    if (!meetsMinWordCount(sourceText, rule.paragraphMinWordCount)) return;
 
     const encoded = encode(
       sourceNodes,
-      DEFAULT_PLACEHOLDER_STYLE,
+      placeholderStyle,
       (element) => isStayOriginal(element, rule),
-      (element) => shouldSkipElement(element, rule),
+      (element) => shouldSkipElement(element, rule, skipMemo),
+      { preserveFormattingWrappers: rule.enableRichTranslate !== false },
     );
     const text = encoded.text.trim();
     if (!text) return;
@@ -477,7 +845,11 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
   const emitPreLike = (element: Element): void => {
     if (shouldSkipPreLikeElement(element, rule)) return;
     const text = readPreLikeText(element);
-    if (text.trim().length < minimumLength) return;
+    const trimmed = text.trim();
+    if (trimmed.length < minimumLength) return;
+    if (isNonTranslatableText(trimmed)) return;
+    if (matchesExcludeRegexps(trimmed, rule.excludeRegexps)) return;
+    if (!meetsMinWordCount(trimmed, rule.paragraphMinWordCount)) return;
     const paragraph: AdvancedParagraph = {
       id: paragraphId(element, text),
       container: element,
@@ -521,7 +893,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
     }
 
     effectiveNodes = filterSourceNodes(effectiveNodes);
-    const totalLength = plainText(effectiveNodes, rule).trim().length;
+    const totalLength = plainText(effectiveNodes, rule, { skipMemo }).trim().length;
     const breakLimit = rule.lineBreakMaxTextCount ?? 0;
     const groups =
       effectiveNodes.some(isBreak) && totalLength > breakLimit
@@ -572,6 +944,26 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
       if (child.nodeType !== 1) continue;
 
       const element = child as Element;
+      if (element.getAttribute("data-imt") === "source") {
+        run.push(...filterSourceNodes(element.childNodes));
+        continue;
+      }
+      if (shouldSkipSubtree?.(element)) continue;
+      if (hasAssignedSlotNodes(element)) continue;
+      if (element.tagName.toUpperCase() === "IFRAME") {
+        const iframeDoc = tryGetAdoptableIframeDocument(
+          element,
+          rule,
+          onSkippedHidden,
+        );
+        if (iframeDoc && !visitedDocs.has(iframeDoc)) {
+          visitedDocs.add(iframeDoc);
+          flush();
+          onAdoptableIframe?.(element as HTMLIFrameElement, iframeDoc);
+          if (iframeDoc.body) visitElement(iframeDoc.body);
+        }
+        continue;
+      }
       if (isPreLikeElement(element, advancedRule)) {
         if (!shouldSkipPreLikeElement(element, rule)) {
           flush();
@@ -579,7 +971,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
         }
         continue;
       }
-      if (shouldSkipElement(element, rule)) continue;
+      if (shouldSkipElement(element, rule, skipMemo, onSkippedHidden)) continue;
       if (isBreak(element) || isStayOriginal(element, rule)) {
         run.push(element);
         continue;
@@ -589,10 +981,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
         emitAtomic(element);
         continue;
       }
-      if (
-        element.shadowRoot &&
-        matchesAny(element, rule.shadowRootSelectors ?? [])
-      ) {
+      if (element.shadowRoot) {
         flush();
         visitElement(element);
         continue;
@@ -612,20 +1001,33 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
   };
 
   const visitShadowRoot = (element: Element): void => {
-    if (
-      element.shadowRoot &&
-      matchesAny(element, rule.shadowRootSelectors ?? [])
-    ) {
+    if (element.shadowRoot) {
+      onShadowRoot?.(element.shadowRoot, element);
       visitChildren(element.shadowRoot, element);
     }
   };
 
   const visitElement = (element: Element): void => {
+    if (shouldSkipSubtree?.(element)) return;
+    if (hasAssignedSlotNodes(element)) return;
+    if (element.tagName.toUpperCase() === "IFRAME") {
+      const iframeDoc = tryGetAdoptableIframeDocument(
+        element,
+        rule,
+        onSkippedHidden,
+      );
+      if (iframeDoc && !visitedDocs.has(iframeDoc)) {
+        visitedDocs.add(iframeDoc);
+        onAdoptableIframe?.(element as HTMLIFrameElement, iframeDoc);
+        if (iframeDoc.body) visitElement(iframeDoc.body);
+      }
+      return;
+    }
     if (isPreLikeElement(element, advancedRule)) {
       emitPreLike(element);
       return;
     }
-    if (shouldSkipElement(element, rule)) return;
+    if (shouldSkipElement(element, rule, skipMemo, onSkippedHidden)) return;
     if (isAtomic(element, rule)) {
       emitAtomic(element);
       return;
@@ -694,6 +1096,10 @@ export function extractTitle(doc: Document, rule?: Rule): Paragraph | null {
 }
 
 /** Phase-0 contract name retained for content bootstrap compatibility. */
-export function scanParagraphs(root: ParentNode, rule: Rule): Paragraph[] {
-  return extractParagraphs(root as Node, rule);
+export function scanParagraphs(
+  root: ParentNode,
+  rule: Rule,
+  options?: ExtractParagraphsOptions,
+): Paragraph[] {
+  return extractParagraphs(root as Node, rule, options);
 }

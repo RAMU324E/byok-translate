@@ -115,6 +115,7 @@ export const newsRules = [
       "footer.bb-global-footer",
       ".vjs-text-track-display",
     ],
+    translationOnlySelectors: ["[data-component='carousel'] article span"],
     id: "ported-bloomberg",
     matches: ["*://www.bloomberg.com/*", "*://bloomberg.com/*"],
   },
@@ -146,8 +147,8 @@ export const newsRules = [
     ],
     additionalExtraBlockSelectors: [".series-nav__link-thumbnail"],
     additionalInjectedCss: [
-      ".immersive-translate-target-wrapper br {display:none;}",
-      ".spcv_list-item .immersive-translate-target-translation-block-wrapper {display:inline-block;margin-top:8px;}",
+      ".imt-target br {display:none;}",
+      ".spcv_list-item .imt-target {display:inline-block;margin-top:8px;}",
     ],
     id: "ported-wsj",
     matches: ["*://www.wsj.com/*", "*://cn.wsj.com/*"],

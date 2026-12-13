@@ -419,12 +419,68 @@ const TARGET_LANGUAGE_SET = new Set(
   TARGET_LANGUAGE_CODES.map((code) => code.toLowerCase()),
 );
 
+function isElementNode(node: unknown): node is Element {
+  return Boolean(
+    node &&
+      typeof node === "object" &&
+      (node as Node).nodeType === 1 &&
+      typeof (node as Element).tagName === "string",
+  );
+}
+
+function isHtmlElementNode(node: unknown): node is HTMLElement {
+  return (
+    isElementNode(node) &&
+    typeof (node as HTMLElement).focus === "function"
+  );
+}
+
+function isInputElement(node: unknown): node is HTMLInputElement {
+  return isElementNode(node) && node.tagName.toUpperCase() === "INPUT";
+}
+
+function isTextAreaElement(node: unknown): node is HTMLTextAreaElement {
+  return isElementNode(node) && node.tagName.toUpperCase() === "TEXTAREA";
+}
+
+function isIframeElement(node: unknown): node is HTMLIFrameElement {
+  return isElementNode(node) && node.tagName.toUpperCase() === "IFRAME";
+}
+
+/** Recursively resolve the deepest focused element across open ShadowRoots and same-origin iframes. */
+export function getDeepActiveElement(
+  root: Document | ShadowRoot = document,
+): Element | null {
+  let active: Element | null = root.activeElement;
+  const visited = new Set<Element>();
+  while (active && !visited.has(active)) {
+    visited.add(active);
+    if (active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    if (isIframeElement(active)) {
+      try {
+        const frameActive = active.contentDocument?.activeElement ?? null;
+        if (frameActive && frameActive !== active) {
+          active = frameActive;
+          continue;
+        }
+      } catch {
+        // Cross-origin iframe cannot be inspected.
+      }
+    }
+    break;
+  }
+  return active;
+}
+
 function findEditable(target: EventTarget | null): EditableField | null {
-  if (!(target instanceof Element)) return null;
+  if (!isElementNode(target)) return null;
   const field = target.closest(
     "input, textarea, [contenteditable]:not([contenteditable='false'])",
   );
-  if (field instanceof HTMLInputElement) {
+  if (isInputElement(field)) {
     const type = (
       field.getAttribute("type") ||
       field.type ||
@@ -433,108 +489,366 @@ function findEditable(target: EventTarget | null): EditableField | null {
     if (NON_TEXT_INPUT_TYPES.has(type)) return null;
     return field;
   }
-  if (
-    field instanceof HTMLTextAreaElement ||
-    field instanceof HTMLElement
-  ) {
+  if (isTextAreaElement(field) || isHtmlElementNode(field)) {
     return field;
   }
   return null;
 }
 
-function fieldValue(field: EditableField): string {
+function resolveEditableFromEvent(event: Event): EditableField | null {
+  const pathFirst = event.composedPath?.()[0] ?? event.target;
+  const direct = findEditable(pathFirst);
+  if (direct) return direct;
   if (
-    field instanceof HTMLInputElement ||
-    field instanceof HTMLTextAreaElement
+    isElementNode(event.target) &&
+    (event.target.shadowRoot || isIframeElement(event.target))
   ) {
+    return findEditable(getDeepActiveElement(event.target.ownerDocument));
+  }
+  return null;
+}
+
+function fieldValue(field: EditableField): string {
+  if (isInputElement(field) || isTextAreaElement(field)) {
     return field.value;
   }
   return field.textContent ?? "";
 }
 
-function disableField(field: EditableField): () => void {
+function isCaretAtEnd(field: EditableField): boolean {
+  if (isInputElement(field) || isTextAreaElement(field)) {
+    const start = field.selectionStart;
+    const end = field.selectionEnd;
+    if (start === null || end === null) return true;
+    return start === end && end === field.value.length;
+  }
+
+  const doc = field.ownerDocument;
+  const selection = doc.defaultView?.getSelection?.();
+  if (!selection || selection.rangeCount === 0) return true;
+  if (!selection.isCollapsed) return false;
+  const range = selection.getRangeAt(0);
+  if (!field.contains(range.endContainer)) return true;
+
+  try {
+    const after = doc.createRange();
+    after.selectNodeContents(field);
+    after.setStart(range.endContainer, range.endOffset);
+    const trailing = after.toString().replace(/[\u200B-\u200D\uFEFF]/g, "");
+    return trailing.length === 0;
+  } catch {
+    return true;
+  }
+}
+
+function readEditorText(field: HTMLElement): string {
+  if (isInputElement(field) || isTextAreaElement(field)) {
+    return field.value;
+  }
+  const inner = field.innerText;
+  if (typeof inner === "string" && inner.length > 0) {
+    return inner;
+  }
+  return field.textContent ?? "";
+}
+
+function normalizeComparableText(value: string): string {
+  return value
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00A0/g, " ")
+    .trim();
+}
+
+function matchesWrittenText(field: HTMLElement, expected: string): boolean {
+  const normExpected = normalizeComparableText(expected);
+  const normActual = normalizeComparableText(readEditorText(field));
+  if (normActual === normExpected) return true;
+  if (normActual.replace(/\n+/g, "\n") === normExpected.replace(/\n+/g, "\n")) {
+    return true;
+  }
+  if (normExpected.includes("\n")) {
+    if (normActual === normExpected.replace(/\n+/g, "")) return true;
+    if (normActual.replace(/\s+/g, " ") === normExpected.replace(/\s+/g, " ")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSingleLineField(field: HTMLElement): boolean {
+  if (isInputElement(field)) return true;
+  if (isTextAreaElement(field)) {
+    return field.rows === 1 || field.getAttribute("rows") === "1";
+  }
+  return false;
+}
+
+function selectAllInEditable(field: HTMLElement): Range {
+  field.focus();
+  const doc = field.ownerDocument;
+  const win = doc.defaultView ?? window;
+  const selection = win.getSelection?.();
+  const range = doc.createRange();
+
+  const isLexical =
+    field.getAttribute("data-lexical-editor") === "true" ||
+    field.closest('[data-lexical-editor="true"]') !== null;
+
+  if (isLexical) {
+    const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    let firstText: Text | null = null;
+    let lastText: Text | null = null;
+    let current = walker.nextNode();
+    while (current) {
+      const textNode = current as Text;
+      const cleaned = (textNode.nodeValue ?? "").replace(
+        /[\u200B-\u200D\uFEFF]/g,
+        "",
+      );
+      if (cleaned.length > 0) {
+        if (!firstText) firstText = textNode;
+        lastText = textNode;
+      }
+      current = walker.nextNode();
+    }
+    if (firstText && lastText) {
+      range.setStart(firstText, 0);
+      range.setEnd(lastText, (lastText.nodeValue ?? "").length);
+    } else {
+      range.selectNodeContents(field);
+    }
+  } else {
+    range.selectNodeContents(field);
+  }
+
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  return range;
+}
+
+function dispatchPasteEvent(field: HTMLElement, text: string): void {
+  const win = field.ownerDocument.defaultView ?? window;
+  const DataTransferCtor = (
+    win as Window & { DataTransfer?: typeof DataTransfer }
+  ).DataTransfer ?? (typeof DataTransfer === "function" ? DataTransfer : undefined);
+  const ClipboardEventCtor = (
+    win as Window & { ClipboardEvent?: typeof ClipboardEvent }
+  ).ClipboardEvent ??
+    (typeof ClipboardEvent === "function" ? ClipboardEvent : undefined);
+
+  let clipboardData: DataTransfer | { getData(type: string): string; setData(type: string, data: string): void; types: string[] };
+  if (typeof DataTransferCtor === "function") {
+    const dt = new DataTransferCtor();
+    dt.setData("text/plain", text);
+    clipboardData = dt;
+  } else {
+    const store = new Map<string, string>([["text/plain", text]]);
+    clipboardData = {
+      types: ["text/plain"],
+      getData: (type: string) => store.get(type) ?? "",
+      setData: (type: string, data: string) => {
+        store.set(type, data);
+      },
+    };
+  }
+
+  let pasteEvent: Event;
+  if (typeof ClipboardEventCtor === "function") {
+    try {
+      pasteEvent = new ClipboardEventCtor("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: clipboardData as DataTransfer,
+      });
+      if (!(pasteEvent as ClipboardEvent).clipboardData) {
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          configurable: true,
+          value: clipboardData,
+        });
+      }
+    } catch {
+      pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(pasteEvent, "clipboardData", {
+        configurable: true,
+        value: clipboardData,
+      });
+    }
+  } else {
+    pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      configurable: true,
+      value: clipboardData,
+    });
+  }
+
+  field.dispatchEvent(pasteEvent);
+}
+
+function copyFallbackToClipboard(text: string): void {
+  try {
+    void navigator.clipboard?.writeText?.(text)?.catch(() => undefined);
+  } catch {
+    // Ignore clipboard unavailability.
+  }
+}
+
+/**
+ * Write translated text into a standard input/textarea or contenteditable rich editor
+ * using a verified 4-stage fallback chain, copying to clipboard and returning false on failure.
+ */
+export function writeTranslatedTextToField(
+  field: HTMLElement,
+  text: string,
+  options?: { mode?: "replace" | "dual"; originalText?: string },
+): boolean {
+  const mode = options?.mode ?? "replace";
+  const originalText = options?.originalText ?? "";
+  const finalText =
+    mode === "dual" && originalText
+      ? `${originalText}${isSingleLineField(field) ? " " : "\n"}${text}`
+      : text;
+
+  if (isInputElement(field) || isTextAreaElement(field)) {
+    field.focus();
+    const fieldWin = (field.ownerDocument?.defaultView ?? window) as Window &
+      typeof globalThis;
+    const proto = isTextAreaElement(field)
+      ? fieldWin.HTMLTextAreaElement?.prototype ?? HTMLTextAreaElement.prototype
+      : fieldWin.HTMLInputElement?.prototype ?? HTMLInputElement.prototype;
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (nativeSetter) {
+      nativeSetter.call(field, finalText);
+    } else {
+      field.value = finalText;
+    }
+    try {
+      field.setSelectionRange(finalText.length, finalText.length);
+    } catch {
+      // Some input types or detached elements reject setSelectionRange.
+    }
+    const InputEventCtor = fieldWin.InputEvent ?? InputEvent;
+    const EventCtor = fieldWin.Event ?? Event;
+    field.dispatchEvent(
+      new InputEventCtor("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: finalText,
+      }),
+    );
+    field.dispatchEvent(new EventCtor("change", { bubbles: true }));
+
+    if (matchesWrittenText(field, finalText)) {
+      return true;
+    }
+    copyFallbackToClipboard(finalText);
+    return false;
+  }
+
+  const doc = field.ownerDocument;
+  const win = doc.defaultView ?? window;
+
+  // Stage 1: Synthetic ClipboardEvent("paste") for Lexical/Draft.js/Slate/ProseMirror.
+  selectAllInEditable(field);
+  try {
+    dispatchPasteEvent(field, finalText);
+  } catch {
+    // Proceed to next stage.
+  }
+  if (matchesWrittenText(field, finalText)) {
+    return true;
+  }
+
+  // Stage 2: document.execCommand("insertText") with CR newline safety.
+  selectAllInEditable(field);
+  try {
+    doc.execCommand("insertText", false, finalText.replace(/\n/g, "\r"));
+  } catch {
+    // Proceed to next stage.
+  }
+  if (matchesWrittenText(field, finalText)) {
+    return true;
+  }
+
+  // Stage 3: Legacy TextEvent ("textInput") for older editors.
+  selectAllInEditable(field);
+  try {
+    const textEvent = doc.createEvent("TextEvent") as Event & {
+      initTextEvent?: (
+        typeArg: string,
+        canBubbleArg?: boolean,
+        cancelableArg?: boolean,
+        viewArg?: Window | null,
+        dataArg?: string,
+      ) => void;
+    };
+    if (typeof textEvent.initTextEvent === "function") {
+      textEvent.initTextEvent("textInput", true, true, win, finalText);
+      field.dispatchEvent(textEvent);
+    }
+  } catch {
+    // Proceed to final fallback stage.
+  }
+  if (matchesWrittenText(field, finalText)) {
+    return true;
+  }
+
+  // Stage 4: Direct safe DOM range replacement + InputEvent/change.
+  try {
+    const range = selectAllInEditable(field);
+    range.deleteContents();
+    const textNode = doc.createTextNode(finalText);
+    range.insertNode(textNode);
+    range.setStartAfter(textNode);
+    range.collapse(true);
+    const selection = win.getSelection?.();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    field.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: finalText,
+      }),
+    );
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  } catch {
+    // Fall through to verification and clipboard fallback.
+  }
+
+  if (matchesWrittenText(field, finalText)) {
+    return true;
+  }
+
+  copyFallbackToClipboard(finalText);
+  return false;
+}
+
+function markFieldBusy(
+  field: EditableField,
+  busyFields: WeakSet<EditableField>,
+): () => void {
   const previousBusy = field.getAttribute("aria-busy");
   field.setAttribute("aria-busy", "true");
+  busyFields.add(field);
 
-  if (
-    field instanceof HTMLInputElement ||
-    field instanceof HTMLTextAreaElement
-  ) {
+  if (isInputElement(field) || isTextAreaElement(field)) {
     const wasDisabled = field.disabled;
     field.disabled = true;
     return () => {
+      busyFields.delete(field);
       field.disabled = wasDisabled;
       if (previousBusy === null) field.removeAttribute("aria-busy");
       else field.setAttribute("aria-busy", previousBusy);
     };
   }
 
-  const contentEditable = field.getAttribute("contenteditable");
-  field.setAttribute("contenteditable", "false");
+  // Never toggle contenteditable="false" on rich editors; use busyFields + aria-busy instead.
   return () => {
-    if (contentEditable === null) field.removeAttribute("contenteditable");
-    else field.setAttribute("contenteditable", contentEditable);
+    busyFields.delete(field);
     if (previousBusy === null) field.removeAttribute("aria-busy");
     else field.setAttribute("aria-busy", previousBusy);
   };
-}
-
-function replaceInputValue(
-  field: HTMLInputElement | HTMLTextAreaElement,
-  translation: string,
-): void {
-  field.focus();
-  try {
-    field.setSelectionRange(0, field.value.length);
-  } catch {
-    // Some input types or detached elements reject setSelectionRange.
-  }
-  let inserted: boolean;
-  try {
-    inserted = document.execCommand("insertText", false, translation);
-  } catch {
-    inserted = false;
-  }
-  if (!inserted) {
-    field.value = translation;
-    field.dispatchEvent(
-      new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: translation,
-      }),
-    );
-  }
-}
-
-function replaceContentEditable(field: HTMLElement, translation: string): void {
-  field.focus();
-  const selection = window.getSelection();
-  const range = document.createRange();
-  range.selectNodeContents(field);
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  let inserted: boolean;
-  try {
-    inserted = document.execCommand("insertText", false, translation);
-  } catch {
-    inserted = false;
-  }
-  if (inserted) return;
-  selection?.deleteFromDocument();
-  const text = document.createTextNode(translation);
-  range.insertNode(text);
-  range.setStartAfter(text);
-  range.collapse(true);
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  field.dispatchEvent(
-    new InputEvent("input", {
-      bubbles: true,
-      inputType: "insertText",
-      data: translation,
-    }),
-  );
 }
 
 /** Install inline translation triggers for editable fields. */
@@ -544,6 +858,7 @@ export function init(ctx: FeatureContext): () => void {
   if (!config.input.enabled) return () => undefined;
 
   const keyTimes = new WeakMap<EditableField, number[]>();
+  const busyFields = new WeakSet<EditableField>();
   const selectedTargets = new WeakMap<
     EditableField,
     LangCode | "auto-target"
@@ -654,7 +969,7 @@ export function init(ctx: FeatureContext): () => void {
   };
 
   const translate = (field: EditableField, rawValue: string): void => {
-    if (pending) return;
+    if (pending || busyFields.has(field)) return;
     const chosenTarget = selectedTargets.get(field);
     const cleanedForDetection = rawValue
       .replace(/\s{3,}$/, "")
@@ -703,7 +1018,7 @@ export function init(ctx: FeatureContext): () => void {
     const operation: PendingTranslation = {
       field,
       cancelled: false,
-      restore: disableField(field),
+      restore: markFieldBusy(field, busyFields),
     };
     pending = operation;
 
@@ -714,13 +1029,21 @@ export function init(ctx: FeatureContext): () => void {
         operation.restore();
         pending = null;
         hideTargetBar();
-        if (
-          field instanceof HTMLInputElement ||
-          field instanceof HTMLTextAreaElement
-        ) {
-          replaceInputValue(field, translation);
-        } else {
-          replaceContentEditable(field, translation);
+        const inputMode: "replace" | "dual" =
+          (config.input as { mode?: unknown }).mode === "dual"
+            ? "dual"
+            : "replace";
+        const written = writeTranslatedTextToField(field, translation, {
+          mode: inputMode,
+          originalText: parsed.text,
+        });
+        if (!written) {
+          showErrorNotice(
+            field,
+            config.uiLanguage === "en"
+              ? "Copied to clipboard"
+              : "已复制到剪贴板",
+          );
         }
       })
       .catch((error: unknown) => {
@@ -784,8 +1107,8 @@ export function init(ctx: FeatureContext): () => void {
     }
     if (event.isComposing || pending) return;
 
-    const field = findEditable(event.target);
-    if (!field) return;
+    const field = resolveEditableFromEvent(event);
+    if (!field || busyFields.has(field)) return;
     const value = fieldValue(field);
 
     if (event.key === "Enter" && matchesStartingTrigger(value, true)) {
@@ -805,6 +1128,10 @@ export function init(ctx: FeatureContext): () => void {
     }
 
     if (!allowTrailing || !value.trim()) return;
+    if (!isCaretAtEnd(field)) {
+      keyTimes.delete(field);
+      return;
+    }
 
     const trailingCount = Math.max(1, config.input.trailingTriggerCount);
     const priorCount = trailingCount - 1;
@@ -844,7 +1171,7 @@ export function init(ctx: FeatureContext): () => void {
   };
 
   const onInput = (event: Event): void => {
-    const field = findEditable(event.target);
+    const field = resolveEditableFromEvent(event);
     if (!field) return;
     if (matchesStartingTrigger(fieldValue(field), false)) {
       showTargetBar(field);
@@ -854,7 +1181,7 @@ export function init(ctx: FeatureContext): () => void {
   };
 
   const onFocusOut = (event: FocusEvent): void => {
-    const field = findEditable(event.target);
+    const field = resolveEditableFromEvent(event);
     if (!field) return;
     if (focusOutTimer !== undefined) clearTimeout(focusOutTimer);
     focusOutTimer = setTimeout(() => {

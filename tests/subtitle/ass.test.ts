@@ -73,4 +73,35 @@ describe("ASS parser and serializer", () => {
     );
     expect(translatedOnly).toContain(",,{\\an8}你好\\N世界\n");
   });
+
+  it("skips ASS vector drawing lines and converts \\h hard spaces to regular spaces", () => {
+    const ass = `[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100 0 100
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8\\p2}m 10 10 l 20 20
+Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,{\\pos(100,200)}Hello\\hworld\\h!
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\p0}Normal text
+`;
+    const doc = parseAss(ass);
+    expect(doc.cues).toEqual([
+      { id: "1", start: 2, end: 4, text: "Hello world !" },
+      { id: "2", start: 5, end: 6, text: "Normal text" },
+    ]);
+
+    const serialized = serializeAss(
+      doc,
+      [
+        { ...doc.cues[0]!, translation: "你好 世界！" },
+        { ...doc.cues[1]!, translation: "普通文本" },
+      ],
+      "bilingual",
+    );
+    expect(serialized).toContain(
+      "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100 0 100",
+    );
+    expect(serialized).toContain(
+      "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8\\p2}m 10 10 l 20 20",
+    );
+    expect(serialized).toContain("{\\pos(100,200)}Hello\\hworld\\h!\\N你好 世界！");
+  });
 });

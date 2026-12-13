@@ -139,7 +139,6 @@ export const socialRules = [
       "shreddit-comment-action-row",
       "faceplate-hovercard",
       "shreddit-post-flair",
-      "faceplate-tracker",
     ],
     additionalInjectedCss: [
       "shreddit-post [slot='title'], a[slot='title'] { -webkit-line-clamp: unset !important; max-height: unset !important; }",
@@ -301,6 +300,7 @@ export const socialRules = [
   },
   {
     isTranslateTitle: false,
+    excludeMatches: ["*://www.r-project.org/*"],
     selectorMatches: ["div#mastodon"],
     selectors: [
       "div.status__content__text",
@@ -398,7 +398,13 @@ export const socialRules = [
   {
     id: "curated-whatsapp-web",
     matches: ["*://web.whatsapp.com/*"],
-    selectors: ["span.selectable-text.copyable-text"],
+    selectors: [
+      "._akbu",
+      "[role=list]",
+      ".copyable-text",
+      ".quoted-mention",
+      "span.selectable-text.copyable-text",
+    ],
     isTranslateTitle: false,
   },
   {

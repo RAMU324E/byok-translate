@@ -4,7 +4,7 @@ import type {
   SubtitleCue,
   SubtitleNetworkFormat,
 } from "../../../shared/subtitle-types";
-import { parseCapturedSubtitle } from "./parsers";
+import { cleanSubtitleText, parseCapturedSubtitle } from "./parsers";
 import { buildPortedSubtitleAdapters } from "./ported-adapters";
 
 export interface SubtitleCueTrack {
@@ -12,6 +12,10 @@ export interface SubtitleCueTrack {
   cues: SubtitleCue[];
   media?: HTMLMediaElement;
   experimental?: boolean;
+  url?: string;
+  lang?: string;
+  isAsr?: boolean;
+  isIncremental?: boolean;
 }
 
 export interface SubtitleCueSource {
@@ -74,35 +78,138 @@ function hostMatches(
   );
 }
 
-function largestMedia(
+const STORYBOARD_VTT_URL_RE =
+  /(?:thumb|thumbnail|storyboard|sprite|trickplay|preview|bif)[^/]*\.vtt(?:$|[?#])/i;
+const INCREMENTAL_VTT_PATH_RE =
+  /(?:^|[/_-])(?:seg(?:ment)?|chunk|frag(?:ment)?)[_-]?\d*[^/]*\.(?:vtt|webvtt)(?:$|[?#])/i;
+
+/** Return true when a VTT URL looks like a thumbnail/storyboard sprite track. */
+export function isStoryboardVttUrl(url: string): boolean {
+  return STORYBOARD_VTT_URL_RE.test(url);
+}
+
+function extractCaptureMetadata(
+  adapterId: string,
+  rawUrl: string,
+): Pick<SubtitleCueTrack, "url" | "lang" | "isAsr" | "isIncremental"> {
+  let lang: string | undefined;
+  let isAsr: boolean | undefined;
+  let isIncremental = false;
+  try {
+    const parsed = new URL(rawUrl, "https://example.invalid");
+    const params = parsed.searchParams;
+    const isYouTubeTimedtext =
+      adapterId === "youtube" ||
+      adapterId === "youtube-subtitle" ||
+      adapterId === "youtubeeducation" ||
+      /\/api\/timedtext/i.test(parsed.pathname);
+    const tlang = params.get("tlang")?.trim();
+    const paramLang = params.get("lang")?.trim();
+    lang = tlang || paramLang || undefined;
+    const kind = params.get("kind")?.trim().toLowerCase();
+    if (kind === "asr") {
+      isAsr = true;
+    } else if (isYouTubeTimedtext) {
+      isAsr = false;
+    }
+    isIncremental =
+      params.has("sq") || INCREMENTAL_VTT_PATH_RE.test(parsed.pathname);
+  } catch {
+    isIncremental = INCREMENTAL_VTT_PATH_RE.test(rawUrl);
+  }
+  return {
+    url: rawUrl,
+    lang,
+    isAsr,
+    isIncremental,
+  };
+}
+
+function mediaCandidateMetrics(
+  el: HTMLMediaElement,
+  viewportW: number,
+  viewportH: number,
+): {
+  isPlaying: boolean;
+  isVisible: boolean;
+  visibleArea: number;
+  totalArea: number;
+} {
+  const rect = el.getBoundingClientRect();
+  const width = Math.max(0, rect.width);
+  const height = Math.max(0, rect.height);
+  const totalArea = width * height;
+  const intersectW = Math.max(
+    0,
+    Math.min(rect.right, viewportW) - Math.max(rect.left, 0),
+  );
+  const intersectH = Math.max(
+    0,
+    Math.min(rect.bottom, viewportH) - Math.max(rect.top, 0),
+  );
+  const visibleArea = intersectW * intersectH;
+  const isVisible = visibleArea > 0;
+  const isPlaying = !el.paused && !el.ended && el.readyState >= 2;
+  return { isPlaying, isVisible, visibleArea, totalArea };
+}
+
+function compareMediaCandidates(
+  a: HTMLMediaElement,
+  b: HTMLMediaElement,
+  viewportW: number,
+  viewportH: number,
+): number {
+  const ma = mediaCandidateMetrics(a, viewportW, viewportH);
+  const mb = mediaCandidateMetrics(b, viewportW, viewportH);
+  const aActiveVisible = ma.isVisible && ma.isPlaying ? 1 : 0;
+  const bActiveVisible = mb.isVisible && mb.isPlaying ? 1 : 0;
+  if (bActiveVisible !== aActiveVisible) return bActiveVisible - aActiveVisible;
+  const aVisible = ma.isVisible ? 1 : 0;
+  const bVisible = mb.isVisible ? 1 : 0;
+  if (bVisible !== aVisible) return bVisible - aVisible;
+  const aPlaying = ma.isPlaying ? 1 : 0;
+  const bPlaying = mb.isPlaying ? 1 : 0;
+  if (bPlaying !== aPlaying) return bPlaying - aPlaying;
+  if (mb.visibleArea !== ma.visibleArea) return mb.visibleArea - ma.visibleArea;
+  return mb.totalArea - ma.totalArea;
+}
+
+export function largestMedia(
   document: Document,
   videoSelector?: string,
 ): HTMLMediaElement | undefined {
+  const win = document.defaultView ?? window;
+  const viewportW =
+    win.innerWidth || document.documentElement?.clientWidth || 1920;
+  const viewportH =
+    win.innerHeight || document.documentElement?.clientHeight || 1080;
+
   if (videoSelector) {
     try {
       const preferred = Array.from(
         document.querySelectorAll<HTMLMediaElement>(videoSelector),
-      ).filter(
-        (el) => el.nodeName === "VIDEO" || el.nodeName === "AUDIO",
-      );
+      ).filter((el) => el.nodeName === "VIDEO" || el.nodeName === "AUDIO");
       if (preferred.length) {
-        preferred.sort((a, b) => {
-          const aRect = a.getBoundingClientRect();
-          const bRect = b.getBoundingClientRect();
-          return bRect.width * bRect.height - aRect.width * aRect.height;
-        });
+        preferred.sort((a, b) =>
+          compareMediaCandidates(a, b, viewportW, viewportH),
+        );
         return preferred[0];
       }
     } catch {
       // Fall back to generic video/audio query.
     }
   }
-  const video = Array.from(document.querySelectorAll("video")).sort((a, b) => {
-    const aRect = a.getBoundingClientRect();
-    const bRect = b.getBoundingClientRect();
-    return bRect.width * bRect.height - aRect.width * aRect.height;
-  })[0];
-  return video ?? document.querySelector("audio") ?? undefined;
+  const videos = Array.from(document.querySelectorAll("video"));
+  if (videos.length) {
+    videos.sort((a, b) => compareMediaCandidates(a, b, viewportW, viewportH));
+    return videos[0];
+  }
+  const audios = Array.from(document.querySelectorAll("audio"));
+  if (audios.length) {
+    audios.sort((a, b) => compareMediaCandidates(a, b, viewportW, viewportH));
+    return audios[0];
+  }
+  return undefined;
 }
 
 interface NetworkAdapterOptions {
@@ -133,13 +240,16 @@ function networkAdapter(
     hook: ({ document, captures }) => ({
       subscribe: (listener) =>
         captures.subscribe(id, (capture) => {
+          if (isStoryboardVttUrl(capture.url)) return;
           const cues = parseCapturedSubtitle(capture.format, capture.body);
           if (cues.length) {
+            const metadata = extractCaptureMetadata(id, capture.url);
             listener({
               adapterId: id,
               cues,
               media: largestMedia(document, mountConfig?.videoSelector),
               experimental: options.experimental,
+              ...metadata,
             });
           }
         }),
@@ -155,61 +265,168 @@ export function textTrackCues(track: Pick<TextTrack, "cues">): SubtitleCue[] {
   for (let index = 0; index < cues.length; index += 1) {
     const cue = cues[index];
     if (!cue || !("text" in cue) || typeof cue.text !== "string") continue;
-    if (cue.endTime <= cue.startTime || !cue.text.trim()) continue;
+    const text = cleanSubtitleText(cue.text);
+    if (cue.endTime <= cue.startTime || !text) continue;
     output.push({
       id: cue.id || String(index + 1),
       start: cue.startTime,
       end: cue.endTime,
-      text: cue.text.trim(),
+      text,
     });
   }
   return output;
+}
+
+function isCaptionTrackKind(kind: string | undefined): boolean {
+  const normalized = (kind ?? "").toLowerCase();
+  return normalized === "subtitles" || normalized === "captions";
 }
 
 function trackSource(document: Document): SubtitleCueSource {
   return {
     subscribe(listener) {
       const modes = new Map<TextTrack, TextTrackMode>();
-      const hashes = new WeakMap<HTMLTrackElement, string>();
-      const listened = new WeakSet<HTMLTrackElement>();
+      const hashes = new WeakMap<TextTrack, string>();
+      const listenedElements = new Set<HTMLTrackElement>();
+      const listenedTracks = new Set<TextTrack>();
+      const listenedTrackLists = new Set<TextTrackList>();
+
+      const emitIfChanged = (
+        track: TextTrack,
+        media: HTMLMediaElement,
+        trackElement?: HTMLTrackElement,
+      ): void => {
+        const cues = textTrackCues(track);
+        if (!cues.length) return;
+        const hash = cues
+          .map((cue) => `${cue.start}|${cue.end}|${cue.text}`)
+          .join("\u0000");
+        if (hashes.get(track) === hash) return;
+        hashes.set(track, hash);
+        const lang =
+          track.language?.trim() || trackElement?.srclang?.trim() || undefined;
+        const url = trackElement?.src || undefined;
+        listener({
+          adapterId: "generic-track",
+          cues,
+          media,
+          url,
+          lang,
+        });
+      };
+
+      const watchTrack = (
+        track: TextTrack,
+        trackElement?: HTMLTrackElement,
+      ): void => {
+        if (
+          !listenedTracks.has(track) &&
+          typeof track.addEventListener === "function"
+        ) {
+          listenedTracks.add(track);
+          track.addEventListener("cuechange", scan);
+        }
+        if (trackElement && !listenedElements.has(trackElement)) {
+          listenedElements.add(trackElement);
+          trackElement.addEventListener("load", scan);
+        }
+      };
 
       const scan = (): void => {
-        for (const element of document.querySelectorAll(
-          "video track, audio track",
-        )) {
-          const trackElement = element as HTMLTrackElement;
-          const kind = trackElement.kind.toLowerCase();
-          if (kind !== "subtitles" && kind !== "captions") continue;
-          let track: TextTrack;
+        const videos = document.getElementsByTagName("video");
+        const audios = document.getElementsByTagName("audio");
+        if (videos.length === 0 && audios.length === 0) return;
+
+        const mediaElements: HTMLMediaElement[] = [
+          ...Array.from(videos),
+          ...Array.from(audios),
+        ];
+
+        for (const media of mediaElements) {
+          const elementByTrack = new Map<TextTrack, HTMLTrackElement>();
+          const orderedTracks: TextTrack[] = [];
+          const seenTracks = new Set<TextTrack>();
+
+          for (const el of media.querySelectorAll("track")) {
+            const trackElement = el as HTMLTrackElement;
+            if (!isCaptionTrackKind(trackElement.kind)) continue;
+            let track: TextTrack;
+            try {
+              track = trackElement.track;
+            } catch {
+              continue;
+            }
+            if (!track) continue;
+            elementByTrack.set(track, trackElement);
+            if (!seenTracks.has(track)) {
+              seenTracks.add(track);
+              orderedTracks.push(track);
+            }
+          }
+
+          let trackList: TextTrackList | undefined;
           try {
-            track = trackElement.track;
+            trackList = media.textTracks;
           } catch {
+            trackList = undefined;
+          }
+          if (trackList) {
+            if (
+              !listenedTrackLists.has(trackList) &&
+              typeof trackList.addEventListener === "function"
+            ) {
+              listenedTrackLists.add(trackList);
+              trackList.addEventListener("change", scan);
+              trackList.addEventListener("addtrack", scan);
+            }
+            for (let i = 0; i < trackList.length; i += 1) {
+              const track = trackList[i];
+              if (!track || !isCaptionTrackKind(track.kind)) continue;
+              if (!seenTracks.has(track)) {
+                seenTracks.add(track);
+                orderedTracks.push(track);
+              }
+            }
+          }
+
+          if (!orderedTracks.length) continue;
+
+          // Inspect active ("showing") or already-loaded ("hidden" with cues) tracks
+          // without forcing "showing" -> "hidden" or triggering loads on disabled tracks.
+          const activeTracks = orderedTracks.filter(
+            (track) =>
+              track.mode === "showing" ||
+              (track.mode === "hidden" && (track.cues?.length ?? 0) > 0),
+          );
+
+          if (activeTracks.length) {
+            for (const track of activeTracks) {
+              const trackElement = elementByTrack.get(track);
+              watchTrack(track, trackElement);
+              emitIfChanged(track, media, trackElement);
+            }
             continue;
           }
-          if (!modes.has(track)) modes.set(track, track.mode);
-          try {
-            track.mode = "hidden";
-          } catch {
-            // A managed player may expose a read-only mode.
+
+          // Fallback: if no track is active yet, load only the explicit `default` track.
+          const defaultTrack = orderedTracks.find(
+            (track) => elementByTrack.get(track)?.default === true,
+          );
+          if (defaultTrack) {
+            const trackElement = elementByTrack.get(defaultTrack);
+            if (defaultTrack.mode === "disabled") {
+              if (!modes.has(defaultTrack)) {
+                modes.set(defaultTrack, defaultTrack.mode);
+              }
+              try {
+                defaultTrack.mode = "hidden";
+              } catch {
+                // A managed player may expose a read-only mode.
+              }
+            }
+            watchTrack(defaultTrack, trackElement);
+            emitIfChanged(defaultTrack, media, trackElement);
           }
-          if (!listened.has(trackElement)) {
-            listened.add(trackElement);
-            trackElement.addEventListener("load", scan);
-          }
-          const cues = textTrackCues(track);
-          const hash = cues
-            .map((cue) => `${cue.start}|${cue.end}|${cue.text}`)
-            .join("\u0000");
-          if (!cues.length || hashes.get(trackElement) === hash) continue;
-          hashes.set(trackElement, hash);
-          listener({
-            adapterId: "generic-track",
-            cues,
-            media:
-              (trackElement.closest(
-                "video, audio",
-              ) as HTMLMediaElement | null) ?? undefined,
-          });
         }
       };
 
@@ -225,6 +442,27 @@ function trackSource(document: Document): SubtitleCueSource {
       return () => {
         observer.disconnect();
         window.clearInterval(interval);
+        for (const el of listenedElements) {
+          el.removeEventListener("load", scan);
+        }
+        listenedElements.clear();
+        for (const track of listenedTracks) {
+          try {
+            track.removeEventListener("cuechange", scan);
+          } catch {
+            // Ignore detached tracks.
+          }
+        }
+        listenedTracks.clear();
+        for (const trackList of listenedTrackLists) {
+          try {
+            trackList.removeEventListener("change", scan);
+            trackList.removeEventListener("addtrack", scan);
+          } catch {
+            // Ignore detached track lists.
+          }
+        }
+        listenedTrackLists.clear();
         for (const [track, mode] of modes) {
           try {
             track.mode = mode;
@@ -246,8 +484,13 @@ const TTML_PATTERN =
 export const SUBTITLE_ADAPTERS: readonly SubtitleAdapter[] = [
   networkAdapter(
     "youtube",
-    ["youtube.com", "youtubekids.com"],
-    "(?:youtube\\.com|youtubekids\\.com)/api/timedtext",
+    [
+      "youtube.com",
+      "youtubekids.com",
+      "youtube-nocookie.com",
+      "youtubeeducation.com",
+    ],
+    "(?:youtube\\.com|youtubekids\\.com|youtube-nocookie\\.com|youtubeeducation\\.com)/api/timedtext",
     "auto",
     {
       mountConfig: {

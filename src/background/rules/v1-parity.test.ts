@@ -35,7 +35,7 @@ describe("v1 full parity builtin webpage rules", () => {
     expect(portedWebRules.length).toBeGreaterThanOrEqual(450);
     expect(BUILTIN_RULE_STATS.total).toBe(builtinRules.length);
     expect(BUILTIN_RULE_STATS.generated).toBe(generatedRules.length);
-    expect(BUILTIN_RULE_STATS.handWritten).toBe(10);
+    expect(BUILTIN_RULE_STATS.handWritten).toBe(12);
 
     const ids = new Set<string>();
     for (const rule of builtinRules) {
@@ -52,6 +52,22 @@ describe("v1 full parity builtin webpage rules", () => {
       for (const pattern of [...rule.matches, ...(rule.excludeMatches ?? [])]) {
         expect(pattern).not.toMatch(
           /immersivetranslate|localhost:38001|_notranslate/i,
+        );
+      }
+      for (const css of [
+        ...(rule.injectedCss ?? []),
+        ...(rule.additionalInjectedCss ?? []),
+      ]) {
+        expect(css, `${rule.id} dead CSS`).not.toMatch(
+          /\.immersive-translate-target|\[imt-state=|\[data-imt-p=/,
+        );
+      }
+      for (const sel of [
+        ...(rule.excludeSelectors ?? []),
+        ...(rule.excludeSelectorsRemove ?? []),
+      ]) {
+        expect(sel, `${rule.id} dead selector`).not.toContain(
+          "[default-translate]",
         );
       }
     }
@@ -74,6 +90,11 @@ describe("v1 full parity builtin webpage rules", () => {
     const xPost = matchRule("https://x.com/user/status/1");
     expect(xPost.id).toBe("twitter");
     expect(xPost.selectors).toContain("[data-testid='tweetText']");
+    expect(xPost.selectors).toContain("[data-testid='UserDescription']");
+    expect(xPost.selectors).toContain(
+      "[data-testid='card.layoutSmall.detail'] > div:nth-child(2)",
+    );
+    expect(xPost.selectors).toContain("[data-testid='twitterArticleReadView']");
     expect(xPost.injectedCss?.join("\n")).toContain("white-space: pre-wrap");
     expect(xPost.isTransformPreTagNewLine).toBe(true);
 
@@ -96,7 +117,15 @@ describe("v1 full parity builtin webpage rules", () => {
 
     const whatsapp = matchRule("https://web.whatsapp.com/");
     expect(whatsapp.id).toBe("curated-whatsapp-web");
-    expect(whatsapp.selectors).toContain("span.selectable-text.copyable-text");
+    expect(whatsapp.selectors).toEqual(
+      expect.arrayContaining([
+        "._akbu",
+        "[role=list]",
+        ".copyable-text",
+        ".quoted-mention",
+        "span.selectable-text.copyable-text",
+      ]),
+    );
 
     const twitch = matchRule("https://www.twitch.tv/shroud");
     expect(twitch.id).toBe("curated-twitch");

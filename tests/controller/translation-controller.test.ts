@@ -6,8 +6,14 @@ const disconnectListeners = vi.hoisted(() => [] as Array<() => void>);
 const controllerStorage = vi.hoisted(() => ({
   values: {} as Record<string, unknown>,
 }));
+const sendMessageImpl = vi.hoisted(() => ({
+  fn: undefined as ((message: unknown) => unknown) | undefined,
+}));
 const browserMock = vi.hoisted(() => ({
   runtime: {
+    sendMessage: vi.fn((message: unknown) =>
+      Promise.resolve(sendMessageImpl.fn ? sendMessageImpl.fn(message) : undefined),
+    ),
     connect: vi.fn(() => ({
       postMessage: vi.fn((message: unknown) => portPosts.push(message)),
       onMessage: {
@@ -41,6 +47,11 @@ vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 
 import { generalRule } from "../../src/background/rules/defaults";
 import { DEFAULT_CONFIG } from "../../src/shared/config";
+import {
+  resolveEffectiveFrameUrl,
+  shouldBailoutFrame,
+} from "../../src/content/controller/index";
+import { createFrameSync } from "../../src/content/controller/frame-sync";
 import { TranslationController } from "../../src/content/controller/translation-controller";
 import { TRANSLATION_OVERRIDES_KEY } from "../../src/content/controller/editable";
 import { extractParagraphs } from "../../src/content/extract/scanner";
@@ -61,8 +72,10 @@ afterEach(() => {
   portListeners.length = 0;
   disconnectListeners.length = 0;
   controllerStorage.values = {};
+  sendMessageImpl.fn = undefined;
   vi.clearAllMocks();
   document.documentElement.lang = "";
+  document.documentElement.removeAttribute("data-imt-mode");
   document.head.replaceChildren();
   document.body.replaceChildren();
 });
@@ -136,6 +149,13 @@ describe("TranslationController", () => {
         request?.paragraphs.map(({ id }) => ({ id, text: "译文" })) ?? [],
       done: true,
     });
+    const articleP = document.querySelector<HTMLElement>("article p");
+    expect(articleP?.getAttribute("data-imt-inplace")).toBe("true");
+    expect(articleP?.textContent).toBe("译文");
+    expect(states).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "done" }),
+    );
+    controller.setMode("dual");
     const target = document.querySelector<HTMLElement>('[data-imt="target"]');
     expect(target?.classList.contains("imt-theme-paper")).toBe(true);
     expect(target?.style.getPropertyValue("--imt-target-font-size")).toBe(
@@ -143,12 +163,6 @@ describe("TranslationController", () => {
     );
     expect(target?.style.getPropertyValue("--imt-target-color")).toBe(
       "#123456",
-    );
-    expect(document.querySelector('[data-imt="source"]')?.classList).toContain(
-      "imt-source-hidden",
-    );
-    expect(states).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "done" }),
     );
     controller.destroy();
   });
@@ -189,39 +203,42 @@ describe("TranslationController", () => {
     };
     document.body.innerHTML = "<pre>  first line\n\tsecond line  </pre>";
     const controller = new TranslationController(advanced, rule);
-    controller.start("whole");
-    for (let index = 0; index < 5; index += 1) await Promise.resolve();
+    try {
+      controller.start("whole");
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
-    const requests = portPosts.filter(
-      (
-        item,
-      ): item is {
-        type: "translate";
-        requestId: string;
-        paragraphs: Array<{ id: string; text: string }>;
-      } => (item as { type?: string }).type === "translate",
-    );
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.paragraphs.map((p) => p.text)).toEqual([
-      "first line",
-      "second line",
-    ]);
-    for (const request of requests) {
-      portListeners[0]?.({
-        type: "translateResult",
-        requestId: request.requestId,
-        results: request.paragraphs.map((source) => ({
-          id: source.id,
-          text: source.text === "first line" ? "一" : "二",
-        })),
-        done: true,
-      });
+      const requests = portPosts.filter(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.paragraphs.map((p) => p.text)).toEqual([
+        "first line",
+        "second line",
+      ]);
+      for (const request of requests) {
+        portListeners[0]?.({
+          type: "translateResult",
+          requestId: request.requestId,
+          results: request.paragraphs.map((source) => ({
+            id: source.id,
+            text: source.text === "first line" ? "一" : "二",
+          })),
+          done: true,
+        });
+      }
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      expect(document.querySelector('[data-imt="target"]')?.textContent).toBe(
+        "  一\n\t二  ",
+      );
+    } finally {
+      controller.destroy();
     }
-    for (let index = 0; index < 5; index += 1) await Promise.resolve();
-    expect(document.querySelector('[data-imt="target"]')?.textContent).toBe(
-      "  一\n\t二  ",
-    );
-    controller.destroy();
   });
 
   it("dispatches imt:page-state-changed and resolves custom1 service shortcut dynamically", async () => {
@@ -698,5 +715,1066 @@ describe("TranslationController", () => {
     expect(document.querySelectorAll('article > p [data-imt="target"]')).toHaveLength(1);
     expect(shadow.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
     controller.destroy();
+  });
+
+  it("self-heals when a virtual list unmounts and remounts a paragraph at the identical DOM path", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      "<article><div id='list'><p>Virtual list item with enough English words to translate.</p></div></article>";
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(firstReq).toBeDefined();
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstReq.paragraphs[0]!.id, text: "首次译文" }],
+      done: true,
+    });
+    expect(document.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "首次译文",
+    );
+
+    // Simulate virtual list unmount + remount at the exact same DOM path with identical text.
+    const list = document.querySelector("#list")!;
+    list.innerHTML = "";
+    await vi.advanceTimersByTimeAsync(150);
+    const remounted = document.createElement("p");
+    remounted.textContent =
+      "Virtual list item with enough English words to translate.";
+    list.append(remounted);
+    await vi.advanceTimersByTimeAsync(250);
+
+    const translateReqs = portPosts.filter(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    );
+    expect(translateReqs).toHaveLength(2);
+    const secondReq = translateReqs[1]!;
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: secondReq.requestId,
+      results: [{ id: secondReq.paragraphs[0]!.id, text: "重挂载译文" }],
+      done: true,
+    });
+    expect(remounted.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "重挂载译文",
+    );
+    controller.destroy();
+  });
+
+  it("evicts detached paragraphs via pruneDisconnected() and cancels orphaned in-flight requests", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <article>
+        <p id="p1">First paragraph that will be detached while in flight.</p>
+        <p id="p2">Second paragraph that stays connected in the article.</p>
+      </article>`;
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(firstReq).toBeDefined();
+    expect(firstReq.paragraphs).toHaveLength(2);
+
+    // Detach BOTH paragraphs while their request is still in-flight, then prune.
+    document.querySelector("#p1")!.remove();
+    document.querySelector("#p2")!.remove();
+
+    const pruned = controller.pruneDisconnected();
+    expect(pruned).toBe(2);
+    expect(controller.state().total).toBe(0);
+    expect(portPosts).toContainEqual({
+      type: "cancel",
+      requestId: firstReq.requestId,
+    });
+
+    controller.destroy();
+  });
+
+  it("self-heals when React wipes rendered target nodes from a still-connected container", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      "<article><p id='react-p'>Connected paragraph whose translation gets wiped by React.</p></article>";
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstReq.paragraphs[0]!.id, text: "初版译文" }],
+      done: true,
+    });
+
+    const p = document.querySelector("#react-p")!;
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe("初版译文");
+
+    // Simulate React reconciliation wiping injected [data-imt] nodes while keeping <p> connected.
+    for (const injected of [...p.querySelectorAll("[data-imt]")]) {
+      injected.remove();
+    }
+    const sibling = document.createElement("span");
+    p.append(sibling);
+    await vi.advanceTimersByTimeAsync(250);
+
+    const translateReqs = portPosts.filter(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    );
+    expect(translateReqs).toHaveLength(2);
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: translateReqs[1]!.requestId,
+      results: [{ id: translateReqs[1]!.paragraphs[0]!.id, text: "自愈译文" }],
+      done: true,
+    });
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe("自愈译文");
+
+    controller.destroy();
+  });
+
+  it("reuses cached mainTarget on mutation rescans and prunes + rescans on SPA route change in update()", async () => {
+    vi.useFakeTimers();
+    const initialHref = window.location.href;
+    document.body.innerHTML =
+      "<main id='route-1'><article><p>First route paragraph with enough English words.</p></article></main>";
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const cfg = config();
+    const controller = new TranslationController(cfg, rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstReq.paragraphs[0]!.id, text: "路由一译文" }],
+      done: true,
+    });
+
+    // Simulate SPA route navigation: replace DOM + pushState + controller.update().
+    try {
+      window.history.pushState({}, "", "/spa-route-2");
+      document.body.innerHTML =
+        "<main id='route-2'><article><p id='r2'>Second route paragraph with enough English words.</p></article></main>";
+      controller.update(cfg, rule);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const translateReqs = portPosts.filter(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      );
+      expect(translateReqs).toHaveLength(2);
+      expect(translateReqs[1]!.paragraphs[0]!.text).toContain(
+        "Second route paragraph",
+      );
+      expect(controller.state().total).toBe(1);
+    } finally {
+      window.history.replaceState({}, "", initialHref);
+      controller.destroy();
+    }
+  });
+
+  it("keeps intact in-place translation-only text across timers and sibling rescans, and re-translates on genuine overwrite", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      "<article><p id='inplace'>Original English sentence that translates in place cleanly.</p></article>";
+    const cfg = Object.assign(config(), {
+      translationMode: "translation" as const,
+    }) as AdvancedPageConfig;
+    const rule = {
+      ...generalRule,
+      isTranslateTitle: false,
+      translationMode: "translation" as const,
+    };
+    const controller = new TranslationController(cfg, rule);
+
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const firstReq = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      expect(firstReq).toBeDefined();
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: firstReq.requestId,
+        results: [
+          {
+            id: firstReq.paragraphs[0]!.id,
+            text: "这是一段完整的原地单语译文。",
+          },
+        ],
+        done: true,
+      });
+
+      const p = document.querySelector("#inplace")!;
+      expect(p.getAttribute("data-imt-inplace")).toBe("true");
+      expect(p.textContent).toBe("这是一段完整的原地单语译文。");
+
+      // Advance > 1000ms to verify in-place characterData mutation did not trigger a revert/rescan loop.
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(p.textContent).toBe("这是一段完整的原地单语译文。");
+
+      // Trigger a sibling mutation inside <article> to force a rescan touching #inplace.
+      const article = document.querySelector("article")!;
+      const sibling = document.createElement("div");
+      article.insertBefore(sibling, p);
+      sibling.remove();
+      await vi.advanceTimersByTimeAsync(300);
+
+      const translateReqsBeforeOverwrite = portPosts.filter(
+        (item) => (item as { type?: string }).type === "translate",
+      );
+      expect(translateReqsBeforeOverwrite).toHaveLength(1);
+      expect(p.textContent).toBe("这是一段完整的原地单语译文。");
+
+      // Genuine React/SPA overwrite of the text node MUST re-translate cleanly.
+      p.firstChild!.nodeValue =
+        "Brand new English sentence written by the page after translation.";
+      await vi.advanceTimersByTimeAsync(300);
+
+      const translateReqsAfterOverwrite = portPosts.filter(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      );
+      expect(translateReqsAfterOverwrite).toHaveLength(2);
+      expect(translateReqsAfterOverwrite[1]!.paragraphs[0]!.text).toContain(
+        "Brand new English sentence",
+      );
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: translateReqsAfterOverwrite[1]!.requestId,
+        results: [
+          {
+            id: translateReqsAfterOverwrite[1]!.paragraphs[0]!.id,
+            text: "页面覆写后的全新译文。",
+          },
+        ],
+        done: true,
+      });
+      expect(p.textContent).toBe("页面覆写后的全新译文。");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("reads original source text when a sibling element is appended to an in-place paragraph and re-translates after source update", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      '<article><p id="dyn">Original React paragraph text for dynamic sibling update.</p></article>';
+    const cfg = Object.assign(config(), {
+      translationMode: "translation" as const,
+    }) as AdvancedPageConfig;
+    const rule = {
+      ...generalRule,
+      isTranslateTitle: false,
+      translationMode: "translation" as const,
+    };
+    const controller = new TranslationController(cfg, rule);
+
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const getReqs = () =>
+        portPosts.filter(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            requestId: string;
+            paragraphs: Array<{ id: string; text: string }>;
+          } => (item as { type?: string }).type === "translate",
+        );
+
+      const req1 = getReqs()[0]!;
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req1.requestId,
+        results: [
+          {
+            id: req1.paragraphs[0]!.id,
+            text: "初始原地译文。",
+          },
+        ],
+        done: true,
+      });
+
+      const p = document.querySelector("#dyn")!;
+      const textNode = p.firstChild as Text;
+      expect(textNode.nodeValue).toBe("初始原地译文。");
+
+      // Appending a sibling element inside the same <p> must send ORIGINAL English text (not double-translated Chinese).
+      const badge = document.createElement("span");
+      badge.textContent = " (edited)";
+      p.appendChild(badge);
+      await vi.advanceTimersByTimeAsync(200);
+
+      const req2 = getReqs()[1]!;
+      expect(req2).toBeDefined();
+      expect(req2.paragraphs[0]!.text).toContain("Original React paragraph text");
+      expect(req2.paragraphs[0]!.text).not.toContain("初始原地译文");
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req2.requestId,
+        results: [
+          {
+            id: req2.paragraphs[0]!.id,
+            text: "带标记译文 {1}（已编辑）{/1}",
+          },
+        ],
+        done: true,
+      });
+
+      // Removing the sibling and mutating the wrapped source Text node must trigger a clean re-translation.
+      badge.remove();
+      textNode.nodeValue = "Completely updated English text after removing badge.";
+      await vi.advanceTimersByTimeAsync(200);
+
+      const req3 = getReqs()[2]!;
+      expect(req3).toBeDefined();
+      expect(req3.paragraphs[0]!.text).toBe(
+        "Completely updated English text after removing badge.",
+      );
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req3.requestId,
+        results: [
+          {
+            id: req3.paragraphs[0]!.id,
+            text: "移除徽章后的最终原地译文。",
+          },
+        ],
+        done: true,
+      });
+      expect(p.getAttribute("data-imt-inplace")).toBe("true");
+      expect(textNode.nodeValue).toBe("移除徽章后的最终原地译文。");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("uses subtractive main-area priority order while translating comments, long bios, and portaled dialogs", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <nav><a href="/a">Home</a><a href="/b">Docs</a></nav>
+      <article id="main-article"><p>Primary article prose that should be prioritized first in main mode.</p></article>
+      <section class="comments"><p>Sibling comment thread below the main article must also be translated.</p></section>
+      <aside class="author-bio"><p>The author is a staff engineer writing extensively about compilers, browser engines, and distributed systems architecture.</p></aside>
+      <div role="dialog"><p>Portaled modal confirmation copy must never be treated as chrome.</p></div>
+      <footer><p>Copyright 2026 Example Inc.</p></footer>`;
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const req = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      expect(req).toBeDefined();
+      const texts = req.paragraphs.map((p) => p.text);
+      // Main article must appear FIRST in queue order.
+      expect(texts[0]).toContain("Primary article prose");
+      expect(texts.join("\n")).toContain("Sibling comment thread");
+      expect(texts.join("\n")).toContain("staff engineer writing extensively");
+      expect(texts.join("\n")).toContain("Portaled modal confirmation copy");
+      expect(texts.join("\n")).not.toContain("Home");
+      expect(texts.join("\n")).not.toContain("Copyright 2026");
+
+      // Dynamically inserted portaled modal outside mainTarget must also translate, while nav mutation stays skipped.
+      portPosts.length = 0;
+      const liveModal = document.createElement("div");
+      liveModal.setAttribute("role", "dialog");
+      liveModal.innerHTML = "<p>Dynamically opened dialog text outside main article.</p>";
+      document.body.append(liveModal);
+      const navItem = document.createElement("a");
+      navItem.textContent = "Pricing";
+      document.querySelector("nav")!.append(navItem);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const mutReq = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      expect(mutReq.paragraphs.map((p) => p.text)).toEqual([
+        "Dynamically opened dialog text outside main article.",
+      ]);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("strips site/chrome exclusions in whole-page mode while keeping universal safety exclusions", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <header><p>Site Header Bar</p></header>
+      <nav><a href="/a">Home Page</a><a href="/b">Documentation</a><a href="/c">Pricing Plans</a></nav>
+      <div class="site-excluded"><p>Site excluded section text.</p></div>
+      <div class="notranslate"><p>Protected notranslate content.</p></div>
+      <div translate="no"><p>Protected translate no content.</p></div>
+      <div class="prism-code"><span>const x = 1;</span></div>
+      <footer><p>Footer Legal Info</p></footer>`;
+    const siteRule = {
+      ...generalRule,
+      isTranslateTitle: false,
+      selectors: [".only-main"],
+      excludeSelectors: [
+        ...(generalRule.excludeSelectors ?? []),
+        "nav",
+        "header",
+        "footer",
+        ".site-excluded",
+      ],
+      excludeSelectorsRegexes: { "p": ["^Site Header"] },
+    };
+    const controller = new TranslationController(config(), siteRule);
+    try {
+      controller.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const req = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      const joined = req.paragraphs.map((p) => p.text).join(" | ");
+      expect(joined).toContain("Site Header Bar");
+      expect(joined).toContain("Home Page");
+      expect(joined).toContain("Site excluded section text.");
+      expect(joined).toContain("Footer Legal Info");
+      expect(joined).not.toContain("Protected notranslate");
+      expect(joined).not.toContain("Protected translate no");
+      expect(joined).not.toContain("const x = 1");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("resolves per-service PlaceholderStyle from getServices for both encoding and decoding", async () => {
+    vi.useFakeTimers();
+    sendMessageImpl.fn = (message: unknown) => {
+      if ((message as { type?: string }).type === "getServices") {
+        return [
+          {
+            id: "google",
+            name: "Google",
+            kind: "google",
+            enabled: true,
+            placeholder: { open: "<b>", close: "</b>" },
+          },
+        ];
+      }
+      return undefined;
+    };
+    document.body.innerHTML = `<article><p>Read <a href="/docs">the guide</a> now.</p></article>`;
+    const cfg = { ...config(), service: "google" };
+    const controller = new TranslationController(cfg, {
+      ...generalRule,
+      isTranslateTitle: false,
+    });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const req = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      expect(req.paragraphs[0]?.text).toBe("Read <b>1</b>the guide<b>/1</b> now.");
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req.requestId,
+        results: [
+          { id: req.paragraphs[0]!.id, text: "立即阅读 <b>1</b>指南<b>/1</b>。" },
+        ],
+        done: true,
+      });
+      const target = document.querySelector('[data-imt="target"]');
+      expect(target?.innerHTML).toBe('立即阅读 <a href="/docs">指南</a>。');
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("auto-observes open Shadow DOM mutations and adopts unmanaged same-origin iframes", async () => {
+    vi.useFakeTimers();
+    const host = document.createElement("live-widget");
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = "<p>Initial shadow paragraph text.</p>";
+
+    const iframe = document.createElement("iframe");
+    document.body.append(host, iframe);
+    const iframeDoc = iframe.contentDocument!;
+    iframeDoc.body.innerHTML = "<p>Initial iframe paragraph text.</p>";
+
+    const controller = new TranslationController(config(), {
+      ...generalRule,
+      isTranslateTitle: false,
+      shadowRootSelectors: [],
+    });
+    try {
+      controller.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const req1 = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      const texts1 = req1.paragraphs.map((p) => p.text);
+      expect(texts1).toContain("Initial shadow paragraph text.");
+      expect(texts1).toContain("Initial iframe paragraph text.");
+      expect(iframeDoc.querySelector('style[data-imt="style"]')).not.toBeNull();
+
+      // Dynamic mutations inside both ShadowRoot and adopted iframe must trigger translation.
+      portPosts.length = 0;
+      const newShadowP = document.createElement("p");
+      newShadowP.textContent = "Dynamically appended shadow paragraph.";
+      shadow.append(newShadowP);
+      const newIframeP = iframeDoc.createElement("p");
+      newIframeP.textContent = "Dynamically appended iframe paragraph.";
+      iframeDoc.body.append(newIframeP);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const mutTexts = portPosts
+        .filter((m): m is { type: "translate"; paragraphs: Array<{ text: string }> } => (m as { type?: string }).type === "translate")
+        .flatMap((m) => m.paragraphs.map((p) => p.text));
+      expect(mutTexts).toContain("Dynamically appended shadow paragraph.");
+      expect(mutTexts).toContain("Dynamically appended iframe paragraph.");
+
+      controller.removeAll();
+      expect(iframeDoc.querySelector('style[data-imt="style"]')).toBeNull();
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("rescans hidden elements when revealed, strips/restores <option> label, handles <body> swap, dynamic <title>, data-imt-mode, and retryAllFailed", async () => {
+    vi.useFakeTimers();
+    document.title = "Initial Page Title";
+    document.body.innerHTML = `
+      <article>
+        <p id="fail-me">This paragraph will fail first and then retry cleanly.</p>
+        <div id="hidden-box" style="display: none"><p>Revealed hidden tab content text.</p></div>
+        <select><option id="opt" value="en" label="English Language">English Language</option></select>
+      </article>`;
+    const controller = new TranslationController(config(), {
+      ...generalRule,
+      isTranslateTitle: true,
+    });
+    try {
+      controller.start("whole");
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("dual");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const getTranslateReqs = () =>
+        portPosts.filter(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            requestId: string;
+            paragraphs: Array<{ id: string; text: string }>;
+          } => (item as { type?: string }).type === "translate",
+        );
+
+      const req1 = getTranslateReqs()[0]!;
+      const failPara = req1.paragraphs.find((p) => p.text.includes("fail first"))!;
+      const optPara = req1.paragraphs.find((p) => p.text === "English Language")!;
+      const titlePara = req1.paragraphs.find((p) => p.text === "Initial Page Title")!;
+
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req1.requestId,
+        results: [
+          {
+            id: failPara.id,
+            error: { code: "NETWORK", message: "offline", retryable: true },
+          },
+          { id: optPara.id, text: "英语" },
+          { id: titlePara.id, text: "初始标题" },
+        ],
+        done: true,
+      });
+
+      // Redundant <option label> must be cleared on render.
+      const optEl = document.getElementById("opt")!;
+      expect(optEl.hasAttribute("label")).toBe(false);
+
+      // retryAllFailed re-queues failed paragraphs.
+      const countBeforeRetry = getTranslateReqs().length;
+      controller.retryAllFailed();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(getTranslateReqs().length).toBe(countBeforeRetry + 1);
+      expect(getTranslateReqs().at(-1)?.paragraphs.map((p) => p.id)).toEqual([
+        failPara.id,
+      ]);
+
+      // data-imt-mode syncs with setMode.
+      controller.setMode("translation");
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe(
+        "translation",
+      );
+
+      // Revealing hidden container triggers rescan & queues its text.
+      const hiddenBox = document.getElementById("hidden-box") as HTMLElement;
+      hiddenBox.style.display = "block";
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(200);
+      const allTexts = getTranslateReqs().flatMap((r) =>
+        r.paragraphs.map((p) => p.text),
+      );
+      expect(allTexts).toContain("Revealed hidden tab content text.");
+
+      // Dynamic SPA <title> update triggers re-translation without clobbering new title.
+      document.title = "Updated SPA Title";
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(document.title).toBe("Updated SPA Title");
+      const titleTexts = getTranslateReqs().flatMap((r) =>
+        r.paragraphs.map((p) => p.text),
+      );
+      expect(titleTexts).toContain("Updated SPA Title");
+
+      // <body> replacement (Turbo/HTMX) re-attaches observer and rescans new body.
+      const nextBody = document.createElement("body");
+      nextBody.innerHTML = "<article><p>Fresh body swapped by Turbo navigation.</p></article>";
+      document.body.replaceWith(nextBody);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(200);
+      const swappedTexts = getTranslateReqs().flatMap((r) =>
+        r.paragraphs.map((p) => p.text),
+      );
+      expect(swappedTexts).toContain("Fresh body swapped by Turbo navigation.");
+
+      // removeAll cleans data-imt-mode and restores stripped option labels.
+      controller.removeAll();
+      expect(document.documentElement.hasAttribute("data-imt-mode")).toBe(false);
+      expect(optEl.getAttribute("label")).toBe("English Language");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("enriches context & glossary via analyzePageContext and merges TranslateResultMessage.newTerms across batches", async () => {
+    vi.useFakeTimers();
+    sendMessageImpl.fn = (message: unknown) => {
+      const msg = message as { type?: string };
+      if (msg.type === "analyzePageContext") {
+        return {
+          summary: "AI technical overview of compiler IR.",
+          styleGuide: "Use concise Chinese engineering terminology.",
+          terms: [{ k: "SSA", v: "静态单赋值" }],
+        };
+      }
+      return undefined;
+    };
+    document.body.innerHTML = `
+      <article>
+        <p id="p1">First paragraph discussing SSA optimization passes in compilers.</p>
+      </article>`;
+    const aiCfg = {
+      ...config(),
+      service: "openai-compatible",
+      aiContextEnhancement: true,
+    };
+    const controller = new TranslationController(aiCfg, {
+      ...generalRule,
+      isTranslateTitle: false,
+    });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const getReqs = () =>
+        portPosts.filter(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            requestId: string;
+            paragraphs: Array<{ id: string; text: string }>;
+            glossary?: Array<{ k: string; v: string }>;
+            context?: { title?: string; summary?: string };
+          } => (item as { type?: string }).type === "translate",
+        );
+
+      const req1 = getReqs()[0]!;
+      expect(req1.context?.summary).toContain("AI technical overview");
+      expect(req1.glossary).toContainEqual({ k: "SSA", v: "静态单赋值" });
+
+      // Background returns newTerms on batch 1 -> batch 2 receives them!
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req1.requestId,
+        results: [{ id: req1.paragraphs[0]!.id, text: "第一段讨论编译器中的静态单赋值优化。" }],
+        newTerms: [{ k: "CFG", v: "控制流图" }],
+        done: true,
+      });
+
+      const p2 = document.createElement("p");
+      p2.textContent = "Second paragraph explaining CFG construction after SSA.";
+      document.querySelector("article")!.append(p2);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const req2 = getReqs()[1]!;
+      expect(req2.glossary).toContainEqual({ k: "SSA", v: "静态单赋值" });
+      expect(req2.glossary).toContainEqual({ k: "CFG", v: "控制流图" });
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("writes translated active input via writeTranslatedTextToField supporting dual mode", async () => {
+    vi.useFakeTimers();
+    const input = document.createElement("textarea");
+    input.value = "Hello world from composer";
+    document.body.append(input);
+    input.focus();
+
+    const cfg = {
+      ...config(),
+      input: { ...config().input, mode: "dual" as const, targetLanguage: "zh-CN" as const },
+    };
+    const controller = new TranslationController(cfg, generalRule);
+    try {
+      controller.translateActiveInput();
+      const req = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req.requestId,
+        results: [{ id: req.paragraphs[0]!.id, text: "来自编辑器的你好世界" }],
+        done: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(input.value).toBe("Hello world from composer\n来自编辑器的你好世界");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("supports recursive frame-sync broadcasts (including Shadow DOM iframes), bailout checks, and effective URL resolution", () => {
+    // 1. Recursive frame-sync: intermediate frame receives from parent and re-broadcasts to child + shadow iframe.
+    const host = document.createElement("frame-host");
+    const shadow = host.attachShadow({ mode: "open" });
+    const shadowIframe = document.createElement("iframe");
+    shadow.append(shadowIframe);
+    const directIframe = document.createElement("iframe");
+    document.body.append(directIframe, host);
+
+    const directPost = vi.spyOn(directIframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    const shadowPost = vi.fn();
+    Object.defineProperty(shadowIframe, "contentWindow", {
+      configurable: true,
+      value: { postMessage: shadowPost },
+    });
+
+    let midListener: ((event: MessageEvent<unknown>) => void) | undefined;
+    const parentWin = { postMessage: vi.fn() };
+    const topWin = { postMessage: vi.fn() };
+    const midWindow = {
+      top: topWin,
+      parent: parentWin,
+      document,
+      addEventListener: vi.fn((_name: string, cb: (event: MessageEvent<unknown>) => void) => {
+        midListener = cb;
+      }),
+      removeEventListener: vi.fn(),
+    } as unknown as Window;
+
+    const onMidCmd = vi.fn();
+    const midSync = createFrameSync(midWindow, onMidCmd);
+    midListener?.({
+      data: {
+        channel: "imt:page-controller",
+        kind: "command",
+        command: "retryAllFailed",
+      },
+      source: parentWin,
+    } as unknown as MessageEvent<unknown>);
+
+    expect(onMidCmd).toHaveBeenCalledWith("retryAllFailed");
+    expect(directPost).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "retryAllFailed" }),
+      "*",
+    );
+    expect(shadowPost).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "retryAllFailed" }),
+      "*",
+    );
+    midSync.dispose();
+
+    // 2. Bailout checks for Cloudflare challenge, OAuth, ad/payment hosts, and 1x1 hidden frameElement.
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://example.com/cdn-cgi/challenge-platform/h/b", hostname: "example.com" },
+      } as unknown as Window),
+    ).toBe(true);
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://challenges.cloudflare.com/turnstile", hostname: "challenges.cloudflare.com" },
+      } as unknown as Window),
+    ).toBe(true);
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://js.stripe.com/v3/controller.html", hostname: "js.stripe.com" },
+      } as unknown as Window),
+    ).toBe(true);
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://login.dingtalk.com/oauth2", hostname: "login.dingtalk.com" },
+      } as unknown as Window),
+    ).toBe(true);
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://article.example.com/embed", hostname: "article.example.com" },
+        frameElement: { clientWidth: 1, clientHeight: 1 },
+      } as unknown as Window),
+    ).toBe(true);
+    expect(
+      shouldBailoutFrame({
+        top: {},
+        location: { href: "https://article.example.com/embed", hostname: "article.example.com" },
+        frameElement: { clientWidth: 640, clientHeight: 480 },
+      } as unknown as Window),
+    ).toBe(false);
+
+    // 3. Effective URL resolution for about:blank / srcdoc / blob: child frames.
+    expect(
+      resolveEffectiveFrameUrl(
+        {
+          location: { href: "about:srcdoc", ancestorOrigins: ["https://docs.example.com"] },
+          parent: { location: { href: "https://docs.example.com/guide" } },
+        } as unknown as Window,
+        { referrer: "" } as Document,
+      ),
+    ).toBe("https://docs.example.com/guide");
+    expect(
+      resolveEffectiveFrameUrl(
+        {
+          location: { href: "about:blank" },
+          parent: null,
+        } as unknown as Window,
+        { referrer: "https://news.example.com/story" } as Document,
+      ),
+    ).toBe("https://news.example.com/story");
+  });
+
+  it("preserves <article><header><h1> and <footer> inside mainTarget, supports restoreParagraph, injects themes.css into adopted iframes, shares one ResizeObserver, and attaches title observer after head insertion", async () => {
+    vi.useFakeTimers();
+    let resizeObserverInstances = 0;
+    const observedByResize: Element[] = [];
+    class FakeResizeObserver {
+      constructor(private readonly cb: ResizeObserverCallback) {
+        resizeObserverInstances += 1;
+      }
+      observe(el: Element): void {
+        observedByResize.push(el);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+      trigger(el: Element): void {
+        this.cb(
+          [{ target: el, contentRect: { width: 100, height: 20 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver as unknown as typeof ResizeObserver);
+
+    try {
+      document.body.innerHTML = `
+        <article id="story">
+          <header><h1>Short Article Title</h1></header>
+          <nav><a href="/1">Step 1</a><a href="/2">Step 2</a></nav>
+          <p id="body-p">This is the main body paragraph with enough English words for translation.</p>
+          <footer><p>Written by Staff</p></footer>
+        </article>
+        <div id="h1" style="display: none"><p>Hidden panel one.</p></div>
+        <div id="h2" style="display: none"><p>Hidden panel two.</p></div>`;
+      const iframe = document.createElement("iframe");
+      document.body.append(iframe);
+      const iframeDoc = iframe.contentDocument!;
+      iframeDoc.body.innerHTML = "<p>Adopted iframe paragraph needing themes.css.</p>";
+
+      const cfgWithCss = {
+        ...config(),
+        globalCustomCss: ".adopted-iframe-theme { color: blue; }",
+      };
+      const controller = new TranslationController(cfgWithCss, {
+        ...generalRule,
+        isTranslateTitle: true,
+      });
+      try {
+        controller.start("main");
+        await vi.advanceTimersByTimeAsync(150);
+
+        // Only ONE shared ResizeObserver must be constructed for multiple hidden elements.
+        expect(resizeObserverInstances).toBe(1);
+        expect(observedByResize.length).toBeGreaterThanOrEqual(2);
+
+        // Adopted iframe must receive styles via injectStyles(iframeDoc, extraCss).
+        const iframeStyle = iframeDoc.querySelector('style[data-imt="style"]');
+        expect(iframeStyle?.textContent).toContain(".adopted-iframe-theme");
+
+        const req = portPosts.find(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            requestId: string;
+            paragraphs: Array<{ id: string; text: string }>;
+          } => (item as { type?: string }).type === "translate",
+        )!;
+        const texts = req.paragraphs.map((p) => p.text);
+        expect(texts).toContain("Short Article Title");
+        expect(texts).toContain("Written by Staff");
+        expect(texts).not.toContain("Step 1");
+
+        // Render and verify restoreParagraph cleans only the targeted container & updates state.
+        portListeners[0]?.({
+          type: "translateResult",
+          requestId: req.requestId,
+          results: req.paragraphs.map(({ id }) => ({ id, text: "已译内容" })),
+          done: true,
+        });
+        const bodyP = document.getElementById("body-p")!;
+        expect(bodyP.querySelector('[data-imt="target"]')).not.toBeNull();
+        const totalBeforeRestore = controller.state().total;
+        controller.restoreParagraph(bodyP);
+        expect(bodyP.querySelector('[data-imt="target"]')).toBeNull();
+        expect(controller.state().total).toBe(totalBeforeRestore - 1);
+
+        // Adding a <title> dynamically when none existed at init must attach the title observer.
+        const titleEl = document.createElement("title");
+        titleEl.textContent = "Late Head Title";
+        document.head.append(titleEl);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+        titleEl.textContent = "Updated Late Title";
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+        const allSent = portPosts
+          .filter((m): m is { type: "translate"; paragraphs: Array<{ text: string }> } => (m as { type?: string }).type === "translate")
+          .flatMap((m) => m.paragraphs.map((p) => p.text));
+        expect(allSent).toContain("Updated Late Title");
+      } finally {
+        controller.destroy();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

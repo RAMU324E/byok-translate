@@ -1,13 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("webextension-polyfill", () => ({
+  default: {
+    runtime: {
+      sendMessage: vi.fn().mockResolvedValue(undefined),
+    },
+    i18n: {
+      detectLanguage: vi.fn().mockResolvedValue({ languages: [] }),
+    },
+  },
+}));
+
 import type { FeatureContext } from "../../src/content/features/context";
 import {
   detectReplyContextLanguage,
+  getDeepActiveElement,
   init,
   isTripleSpaceTrigger,
   parseTranslationInput,
   resolveAutoTargetLanguage,
   resolveInputTargetLanguage,
+  writeTranslatedTextToField,
 } from "../../src/content/features/input-translate";
 
 const originalLocationDescriptor = Object.getOwnPropertyDescriptor(
@@ -792,5 +805,257 @@ describe("input translation", () => {
     });
     disposeEditable();
     expect(document.querySelector('[data-imt="input-error"]')).toBeNull();
+  });
+
+  it("writeTranslatedTextToField supports dual/replace modes, native setters, and 4-stage verified contenteditable fallback", () => {
+    // 1) Single-line <input> dual mode uses space separator and fires input + change.
+    const input = document.createElement("input");
+    input.value = "hello";
+    document.body.append(input);
+    const inputEvents: string[] = [];
+    input.addEventListener("input", () => inputEvents.push("input"));
+    input.addEventListener("change", () => inputEvents.push("change"));
+
+    expect(
+      writeTranslatedTextToField(input, "你好", {
+        mode: "dual",
+        originalText: "hello",
+      }),
+    ).toBe(true);
+    expect(input.value).toBe("hello 你好");
+    expect(inputEvents).toEqual(["input", "change"]);
+
+    // 2) 1-row textarea uses space; multi-row textarea uses newline.
+    const oneRowTa = document.createElement("textarea");
+    oneRowTa.rows = 1;
+    document.body.append(oneRowTa);
+    expect(
+      writeTranslatedTextToField(oneRowTa, "你好", {
+        mode: "dual",
+        originalText: "hello",
+      }),
+    ).toBe(true);
+    expect(oneRowTa.value).toBe("hello 你好");
+
+    const multiTa = document.createElement("textarea");
+    multiTa.rows = 3;
+    document.body.append(multiTa);
+    expect(
+      writeTranslatedTextToField(multiTa, "你好", {
+        mode: "dual",
+        originalText: "hello",
+      }),
+    ).toBe(true);
+    expect(multiTa.value).toBe("hello\n你好");
+
+    // 3) Stage 1: Lexical contenteditable handled via paste event stops before execCommand.
+    const lexical = document.createElement("div");
+    lexical.setAttribute("contenteditable", "true");
+    lexical.setAttribute("data-lexical-editor", "true");
+    lexical.innerHTML = "<p><span>\u200B</span><span>old text</span></p>";
+    document.body.append(lexical);
+    const execSpy = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execSpy,
+    });
+    lexical.addEventListener("paste", (event) => {
+      const text = (event as ClipboardEvent).clipboardData?.getData("text/plain");
+      if (text) {
+        lexical.textContent = text;
+      }
+    });
+    expect(writeTranslatedTextToField(lexical, "stage-1-paste")).toBe(true);
+    expect(lexical.textContent).toBe("stage-1-paste");
+    expect(execSpy).not.toHaveBeenCalled();
+
+    // 4) Stage 2: execCommand("insertText") converts \n -> \r and verifies DOM update.
+    const execEditable = document.createElement("div");
+    execEditable.setAttribute("contenteditable", "true");
+    execEditable.textContent = "initial";
+    document.body.append(execEditable);
+    execSpy.mockImplementation((_cmd: string, _ui: boolean, value: string) => {
+      execEditable.textContent = value;
+      return true;
+    });
+    expect(writeTranslatedTextToField(execEditable, "line1\nline2")).toBe(true);
+    expect(execSpy).toHaveBeenCalledWith("insertText", false, "line1\rline2");
+
+    // 5) Stage 3: TextEvent fallback when stages 1 & 2 do not mutate DOM.
+    execSpy.mockReturnValue(false);
+    const textEventEditable = document.createElement("div");
+    textEventEditable.setAttribute("contenteditable", "true");
+    textEventEditable.textContent = "before";
+    document.body.append(textEventEditable);
+    const origCreateEvent = document.createEvent.bind(document);
+    vi.spyOn(document, "createEvent").mockImplementation((type: string) => {
+      if (type === "TextEvent") {
+        const evt = new Event("textInput", { bubbles: true, cancelable: true }) as Event & {
+          data?: string;
+          initTextEvent?: (
+            t: string,
+            b: boolean,
+            c: boolean,
+            v: Window | null,
+            d: string,
+          ) => void;
+        };
+        evt.initTextEvent = (_t, _b, _c, _v, d) => {
+          evt.data = d;
+        };
+        return evt;
+      }
+      return origCreateEvent(type);
+    });
+    textEventEditable.addEventListener("textInput", (e) => {
+      textEventEditable.textContent = (e as Event & { data?: string }).data ?? "";
+    });
+    expect(writeTranslatedTextToField(textEventEditable, "stage-3-textevent")).toBe(true);
+    expect(textEventEditable.textContent).toBe("stage-3-textevent");
+
+    // 6) Failure fallback: when all 4 stages cannot mutate a locked editor, copies to clipboard and returns false.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const locked = document.createElement("div");
+    locked.setAttribute("contenteditable", "true");
+    Object.defineProperty(locked, "textContent", {
+      configurable: true,
+      get: () => "immutable",
+      set: () => undefined,
+    });
+    document.body.append(locked);
+    expect(writeTranslatedTextToField(locked, "copied-fallback")).toBe(false);
+    expect(writeText).toHaveBeenCalledWith("copied-fallback");
+  });
+
+  it("never toggles contenteditable='false' during in-flight translation, pierces shadow/iframe activeElement, and checks caret at end for trailing triggers", async () => {
+    // 1) contenteditable stays "true" while request is in flight, using aria-busy="true".
+    let resolveTranslation!: (value: string) => void;
+    const translateText = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveTranslation = resolve;
+        }),
+    );
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    editable.textContent = "//hello rich";
+    document.body.append(editable);
+    const dispose = init(context(translateText));
+
+    editable.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+    );
+    expect(editable.getAttribute("contenteditable")).toBe("true");
+    expect(editable.getAttribute("aria-busy")).toBe("true");
+
+    resolveTranslation("你好富文本");
+    await vi.waitFor(() => expect(editable.textContent).toBe("你好富文本"));
+    expect(editable.getAttribute("contenteditable")).toBe("true");
+    expect(editable.hasAttribute("aria-busy")).toBe(false);
+    dispose();
+
+    // 2) getDeepActiveElement pierces open ShadowRoot and same-origin iframe.
+    const shadowHost = document.createElement("div");
+    document.body.append(shadowHost);
+    const shadow = shadowHost.attachShadow({ mode: "open" });
+    const shadowInput = document.createElement("input");
+    shadow.append(shadowInput);
+    shadowInput.focus();
+    expect(getDeepActiveElement(document)).toBe(shadowInput);
+
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const frameInput = iframe.contentDocument!.createElement("input");
+    iframe.contentDocument!.body.append(frameInput);
+    Object.defineProperty(document, "activeElement", {
+      configurable: true,
+      get: () => iframe,
+    });
+    frameInput.focus();
+    expect(getDeepActiveElement(document)).toBe(frameInput);
+    Reflect.deleteProperty(document, "activeElement");
+
+    // 3) Trailing triple-space does NOT trigger when caret is in the middle of text.
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const midInput = document.createElement("textarea");
+    midInput.value = "hello  world";
+    document.body.append(midInput);
+    midInput.setSelectionRange(7, 7);
+    const midTranslate = vi.fn().mockResolvedValue("should-not-run");
+    const disposeMid = init(context(midTranslate));
+
+    midInput.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: " " }),
+    );
+    vi.advanceTimersByTime(200);
+    midInput.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: " " }),
+    );
+    vi.advanceTimersByTime(200);
+    midInput.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: " " }),
+    );
+    await Promise.resolve();
+    expect(midTranslate).not.toHaveBeenCalled();
+    disposeMid();
+  });
+
+  it("accepts multi-line whitespace/newline normalization in Stage 1, honors config.input.mode='dual', and supports cross-realm iframe inputs", async () => {
+    // 1) Multi-line rich editor (e.g. ProseMirror/Lexical) inserting extra blank lines passes Stage 1 verification without falling back to Stage 2/4.
+    const rich = document.createElement("div");
+    rich.setAttribute("contenteditable", "true");
+    rich.textContent = "old";
+    document.body.append(rich);
+    const execSpy = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execSpy,
+    });
+    rich.addEventListener("paste", (event) => {
+      const text = (event as ClipboardEvent).clipboardData?.getData("text/plain") ?? "";
+      // Simulate editor expanding single \n into double \n\n paragraphs.
+      rich.textContent = text.replace(/\n/g, "\n\n");
+    });
+    expect(writeTranslatedTextToField(rich, "first line\nsecond line")).toBe(true);
+    expect(execSpy).not.toHaveBeenCalled();
+
+    // 2) config.input.mode === "dual" writes original + translation on // Enter trigger.
+    const dualInput = document.createElement("input");
+    dualInput.value = "//hello world";
+    document.body.append(dualInput);
+    const translateText = vi.fn().mockResolvedValue("你好世界");
+    const disposeDual = init({
+      ...context(translateText),
+      config: {
+        sourceLanguage: "auto",
+        targetLanguage: "zh-CN",
+        input: { enabled: true, mode: "dual" },
+      } as unknown as FeatureContext["config"],
+    });
+    dualInput.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
+    );
+    await vi.waitFor(() => expect(dualInput.value).toBe("hello world 你好世界"));
+    disposeDual();
+
+    // 3) Cross-realm same-origin iframe <input> works with writeTranslatedTextToField.
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const frameDoc = iframe.contentDocument!;
+    const frameInput = frameDoc.createElement("input");
+    frameInput.value = "orig";
+    frameDoc.body.append(frameInput);
+    expect(
+      writeTranslatedTextToField(frameInput, "译文", {
+        mode: "dual",
+        originalText: "orig",
+      }),
+    ).toBe(true);
+    expect(frameInput.value).toBe("orig 译文");
   });
 });

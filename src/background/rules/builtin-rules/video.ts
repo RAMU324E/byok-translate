@@ -20,7 +20,6 @@ export const videoRules = [
       ".ytp-caption-window-container",
       "text",
       ".imt-caption-container",
-      "ytd-live-chat-frame",
       ".ytm-badge-and-byline-item-byline",
       ".captions-text",
       ".ytp-caption-segment",
@@ -29,7 +28,7 @@ export const videoRules = [
     wrapperSuffix: "",
     atomicBlockSelectors: [".comment-text"],
     injectedCss: [
-      ".immersive-translate-target-wrapper img { width: 16px; height: 16px }",
+      ".imt-target img { width: 16px; height: 16px }",
       ".shortsLockupViewModelHostMetadataTitle,h4.compact-media-item-headline {max-height:unset !important;line-clamp:unset !important;overflow:unset !important;-webkit-line-clamp:unset !important;}",
       ".comment-text {max-height:unset;}",
       ".details,.subhead,.video-card-title,.media-item-headline {max-height:unset!important;-webkit-line-clamp:unset!important;}",
@@ -38,7 +37,12 @@ export const videoRules = [
     additionalMutationExcludeSelectors: [".imt-caption-container *"],
     additionalExtraBlockSelectors: [".caption-visual-line"],
     id: "ported-youtube",
-    matches: ["*://youtube.com/*", "*://*.youtube.com/*"],
+    matches: [
+      "*://youtube.com/*",
+      "*://*.youtube.com/*",
+      "*://*.youtubekids.com/*",
+      "*://*.youtube-nocookie.com/*",
+    ],
   },
   {
     additionalExcludeSelectors: [
@@ -65,7 +69,11 @@ export const videoRules = [
     additionalExcludeSelectors: [".player-timedtext", ".source-cue"],
     additionalMutationExcludeSelectors: [".player-timedtext *"],
     id: "ported-netflix",
-    matches: ["*://www.netflix.com/browse*", "*://www.netflix.com/title*"],
+    matches: [
+      "*://www.netflix.com/browse*",
+      "*://www.netflix.com/title*",
+      "*://www.netflix.com/watch*",
+    ],
   },
   {
     additionalExcludeSelectors: ["#dv-web-player"],

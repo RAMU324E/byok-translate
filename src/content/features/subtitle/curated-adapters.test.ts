@@ -105,4 +105,31 @@ describe("curated v1 video site subtitle & ASR adapters", () => {
     expect(rule.siteId).toBe("hanime1");
     expect(rule.quickButtonRule.appendSelector).toBe(".plyr__controls");
   });
+
+  it("ignores storyboard VTT captures on curated adapters and forbids video element containerSelectors", () => {
+    document.body.innerHTML =
+      '<div class="plyr--video"><div class="plyr__video-wrapper"><video id="player"></video></div></div>';
+    const adapter = matchingSubtitleAdapters("https://hanime1.me/watch?v=1").find(
+      (a) => a.id === "hanime1",
+    )!;
+    const hub = new SubtitleCaptureHub();
+    const listener = vi.fn();
+    const unsub = adapter.hook({ document, captures: hub }).subscribe(listener);
+
+    hub.emit({
+      adapterId: "hanime1",
+      format: "auto",
+      url: "https://cdn.hanime1.me/thumbs/preview_sprite.vtt",
+      body: "WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nthumb.jpg#xywh=0,0,160,90\n",
+    });
+    expect(listener).not.toHaveBeenCalled();
+    unsub();
+
+    for (const candidate of SUBTITLE_ADAPTERS) {
+      const container = candidate.mountConfig?.containerSelector;
+      if (!container) continue;
+      expect(container, candidate.id).not.toContain(".vjs-tech");
+      expect(container, candidate.id).not.toMatch(/^video\[/i);
+    }
+  });
 });

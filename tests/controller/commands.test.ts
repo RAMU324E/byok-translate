@@ -17,6 +17,7 @@ function actions(): PageControllerActions {
     toggleMask: vi.fn(),
     toggleHoverDirectly: vi.fn(),
     toggleVideoSubtitlePreTranslation: vi.fn(),
+    retryAllFailed: vi.fn(),
     translateWithService: vi.fn(),
   };
 }
@@ -33,6 +34,7 @@ describe("page controller commands", () => {
     expect(target.toggleMask).toHaveBeenCalledOnce();
     expect(target.toggleHoverDirectly).toHaveBeenCalledOnce();
     expect(target.toggleVideoSubtitlePreTranslation).toHaveBeenCalledOnce();
+    expect(target.retryAllFailed).toHaveBeenCalledOnce();
     expect(target.translateWithService).toHaveBeenCalledTimes(9);
     expect(target.translateWithService).toHaveBeenCalledWith("openai-compatible");
     expect(target.translateWithService).toHaveBeenCalledWith("custom3");

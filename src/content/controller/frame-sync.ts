@@ -43,6 +43,28 @@ export function frameHasEnoughText(doc: Document, minimum = 50): boolean {
   return length >= Math.max(0, minimum);
 }
 
+function collectChildIframes(root: Document | ShadowRoot): HTMLIFrameElement[] {
+  const frames: HTMLIFrameElement[] = [];
+  const seen = new Set<HTMLIFrameElement>();
+
+  const visit = (node: ParentNode): void => {
+    for (const frame of node.querySelectorAll("iframe")) {
+      if (!seen.has(frame)) {
+        seen.add(frame);
+        frames.push(frame);
+      }
+    }
+    for (const element of node.querySelectorAll("*")) {
+      if (element.shadowRoot) {
+        visit(element.shadowRoot);
+      }
+    }
+  };
+
+  visit(root);
+  return frames;
+}
+
 export function createFrameSync(
   win: Window,
   onCommand: (command: PageCommandId) => void,
@@ -51,10 +73,34 @@ export function createFrameSync(
   const isTop = win.top === win;
   const frameId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   const frameSources = new Map<string, Window>();
+
+  const broadcastToChildren = (command: PageCommandId): void => {
+    const message: FrameCommandEnvelope = {
+      channel: CHANNEL,
+      kind: "command",
+      command,
+    };
+    const doc = win.document;
+    if (!doc) return;
+    for (const frame of collectChildIframes(doc)) {
+      try {
+        frame.contentWindow?.postMessage(message, "*");
+      } catch {
+        // Ignore inaccessible child frames.
+      }
+    }
+  };
+
   const listener = (event: MessageEvent<unknown>): void => {
     if (!isEnvelope(event.data)) return;
-    if (!isTop && event.data.kind === "command" && event.source === win.top) {
+    if (
+      !isTop &&
+      event.data.kind === "command" &&
+      event.source != null &&
+      (event.source === win.parent || event.source === win.top)
+    ) {
       onCommand(event.data.command);
+      broadcastToChildren(event.data.command);
     } else if (isTop && event.data.kind === "state") {
       if (event.source && "closed" in event.source) {
         frameSources.set(event.data.frameId, event.source as Window);
@@ -68,10 +114,7 @@ export function createFrameSync(
     isTop,
     broadcast(command) {
       if (!isTop) return;
-      const message: FrameCommandEnvelope = { channel: CHANNEL, kind: "command", command };
-      for (const frame of win.document.querySelectorAll("iframe")) {
-        frame.contentWindow?.postMessage(message, "*");
-      }
+      broadcastToChildren(command);
     },
     report(state) {
       if (isTop) return;

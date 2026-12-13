@@ -1,6 +1,7 @@
 import type { Rule } from "../../shared/types";
 
 const ADDITIONAL_FIELDS = {
+  additionalSelectors: "selectors",
   additionalExcludeSelectors: "excludeSelectors",
   additionalStayOriginalSelectors: "stayOriginalSelectors",
   additionalAtomicBlockSelectors: "atomicBlockSelectors",
@@ -11,6 +12,33 @@ const ADDITIONAL_FIELDS = {
   additionalInjectedCss: "injectedCss",
   additionalGlossaries: "glossaries",
 } as const satisfies Partial<Record<keyof Rule, keyof Rule>>;
+
+/**
+ * Safety-critical protection, layout, and CSS arrays append & deduplicate onto
+ * the inherited baseline instead of replacing it, so site rules never wipe
+ * `generalRule` protections (`.notranslate`, `[translate='no']`, code blocks,
+ * icon fonts, MathML/LaTeX). Explicit removal remains available via `*Remove`.
+ */
+const ADDITIVE_ARRAY_FIELDS = new Set<keyof Rule>([
+  "excludeSelectors",
+  "excludeTags",
+  "mutationExcludeSelectors",
+  "stayOriginalTags",
+  "stayOriginalSelectors",
+  "extraBlockSelectors",
+  "extraInlineSelectors",
+  "injectedCss",
+  "excludeRegexps",
+  "atomicBlockSelectors",
+  "shadowRootSelectors",
+  "translationOnlySelectors",
+  "aiStreamingSelectors",
+]);
+
+const CASE_INSENSITIVE_TAG_FIELDS = new Set<keyof Rule>([
+  "excludeTags",
+  "stayOriginalTags",
+]);
 
 const REMOVE_FIELDS = {
   excludeTagsRemove: { target: "excludeTags", caseInsensitive: true },
@@ -29,6 +57,8 @@ const INTERNAL_SELECTOR_KEYS = new Set(["__selectorPlan"]);
 export interface SelectorRulePlan {
   base: Rule;
   orderedRules: Rule[];
+  /** Indices in `orderedRules` that already matched via URL and stay active regardless of DOM selectors. */
+  alwaysActiveIndices?: number[];
 }
 
 export interface RuleWithSelectorCandidates extends Rule {
@@ -107,10 +137,39 @@ function mergeGlobalAttributes(
   return merged;
 }
 
+function appendUniqueArray(
+  existing: unknown,
+  incoming: readonly unknown[],
+  caseInsensitive: boolean,
+): unknown[] {
+  const merged = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set<string>();
+  for (const item of merged) {
+    if (typeof item === "string") {
+      seen.add(caseInsensitive ? item.toUpperCase() : item);
+    }
+  }
+  for (const item of incoming) {
+    if (typeof item === "string") {
+      const key = caseInsensitive ? item.toUpperCase() : item;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    merged.push(item);
+  }
+  return merged;
+}
+
 /**
  * Merge rules from lowest to highest priority.
- * `additional*` arrays append to their target field, `*Remove` arrays filter
- * matching entries out of their target field, ordinary arrays replace, and
+ * Safety/protection/CSS/behavior arrays (`excludeSelectors`, `excludeTags`,
+ * `mutationExcludeSelectors`, `stayOriginalTags`, `stayOriginalSelectors`,
+ * `extraBlockSelectors`, `extraInlineSelectors`, `injectedCss`,
+ * `excludeRegexps`, `atomicBlockSelectors`, `shadowRootSelectors`,
+ * `translationOnlySelectors`, `aiStreamingSelectors`) append and deduplicate
+ * onto the baseline; `additional*` arrays append to their target field;
+ * `*Remove` arrays filter matching entries out of their target field; other
+ * arrays (such as `selectors` and `likePreSelectors`) replace; and
  * object-valued fields merge cleanly.
  */
 export function mergeRules(base: Rule, ...overrides: Partial<Rule>[]): Rule {
@@ -129,6 +188,15 @@ export function mergeRules(base: Rule, ...overrides: Partial<Rule>[]): Rule {
 
       const existing = result[rawKey];
       if (
+        ADDITIVE_ARRAY_FIELDS.has(rawKey as keyof Rule) &&
+        Array.isArray(value)
+      ) {
+        result[rawKey] = appendUniqueArray(
+          existing,
+          value,
+          CASE_INSENSITIVE_TAG_FIELDS.has(rawKey as keyof Rule),
+        );
+      } else if (
         rawKey === "excludeSelectorsRegexes" &&
         isPlainObject(existing) &&
         isPlainObject(value)
@@ -153,9 +221,16 @@ export function mergeRules(base: Rule, ...overrides: Partial<Rule>[]): Rule {
       if (!target || !Array.isArray(value)) continue;
 
       const existing = result[target];
-      result[target] = Array.isArray(existing)
-        ? [...existing, ...value]
-        : [...value];
+      result[target] =
+        target === "glossaries"
+          ? Array.isArray(existing)
+            ? [...existing, ...value]
+            : [...value]
+          : appendUniqueArray(
+              existing,
+              value,
+              CASE_INSENSITIVE_TAG_FIELDS.has(target),
+            );
     }
 
     for (const [rawKey, value] of Object.entries(rule)) {
@@ -202,13 +277,16 @@ function documentHasSelector(doc: Document, selector: string): boolean {
 /** Report whether a background-returned rule carries pending selector-gated rules. */
 export function hasSelectorCandidates(rule: Rule): boolean {
   const plan = (rule as RuleWithSelectorCandidates).__selectorPlan;
-  return Boolean(
-    plan?.orderedRules.some((candidate) => Boolean(candidate.selectorMatches?.length)),
+  if (!plan) return false;
+  const alwaysActive = new Set(plan.alwaysActiveIndices ?? []);
+  return plan.orderedRules.some(
+    (candidate, index) =>
+      !alwaysActive.has(index) && Boolean(candidate.selectorMatches?.length),
   );
 }
 
 /**
- * Evaluate any URL-matched `selectorMatches` candidate rules carried from the
+ * Evaluate any pending `selectorMatches` candidate rules carried from the
  * background against the live content-script DOM without bundling `builtinRules`,
  * preserving strict builtin < remote < user and within-tier precedence with zero
  * double-merging of `additional*` fields.
@@ -222,8 +300,10 @@ export function applySelectorCandidates(
     return mergeRules(rawRule);
   }
 
+  const alwaysActive = new Set(plan.alwaysActiveIndices ?? []);
   const active = plan.orderedRules.filter(
-    (candidate) =>
+    (candidate, index) =>
+      alwaysActive.has(index) ||
       !candidate.selectorMatches?.length ||
       candidate.selectorMatches.some((selector) =>
         documentHasSelector(doc, selector),

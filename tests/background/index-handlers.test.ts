@@ -1,0 +1,360 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const browserStub = vi.hoisted(() => {
+  const noopListener = () => ({ addListener: vi.fn(), removeListener: vi.fn() });
+  const stub = {
+    runtime: {
+      id: "test-ext-id",
+      getURL: vi.fn((p: string) => `chrome-extension://test-ext-id/${p}`),
+      onMessage: noopListener(),
+      onConnect: noopListener(),
+      onInstalled: noopListener(),
+      onStartup: noopListener(),
+      openOptionsPage: vi.fn(),
+    },
+    storage: {
+      local: {
+        get: vi.fn().mockResolvedValue({}),
+        set: vi.fn().mockResolvedValue(undefined),
+      },
+      onChanged: noopListener(),
+    },
+    commands: { onCommand: noopListener() },
+    contextMenus: {
+      onClicked: noopListener(),
+      create: vi.fn(),
+      removeAll: vi.fn().mockResolvedValue(undefined),
+    },
+    tabs: {
+      query: vi.fn().mockResolvedValue([]),
+      sendMessage: vi.fn().mockResolvedValue(undefined),
+      create: vi.fn().mockResolvedValue(undefined),
+      onRemoved: noopListener(),
+      onUpdated: noopListener(),
+    },
+    webNavigation: {
+      onCommitted: noopListener(),
+      onHistoryStateUpdated: noopListener(),
+      onBeforeNavigate: noopListener(),
+    },
+    action: {
+      setBadgeText: vi.fn().mockResolvedValue(undefined),
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      setTitle: vi.fn().mockResolvedValue(undefined),
+    },
+    alarms: {
+      create: vi.fn(),
+      onAlarm: noopListener(),
+    },
+    i18n: {
+      detectLanguage: vi.fn(),
+    },
+  };
+  (globalThis as unknown as { chrome?: unknown }).chrome = stub;
+  return stub;
+});
+
+vi.mock("webextension-polyfill", () => ({ default: browserStub }));
+
+import { DEFAULT_CONFIG } from "../../src/shared/config";
+import type { Config, ServiceConfig } from "../../src/shared/types";
+import type { TranslationService } from "../../src/background/services/base";
+import {
+  clearPageContextCache,
+  handleAnalyzePageContext,
+  handleDetectLanguage,
+} from "../../src/background/index";
+import { t, type UiLocale } from "../../src/ui/shared/i18n";
+
+beforeEach(() => {
+  clearPageContextCache();
+  browserStub.i18n.detectLanguage.mockReset();
+});
+
+describe("background detectLanguage & analyzePageContext handlers", () => {
+  it("maps CLD3 zh-Hant/zh-TW/zh-HK to zh-TW and zh-Hans/zh-CN/zh to zh-CN", async () => {
+    const trad = await handleDetectLanguage("這是一段繁體中文測試文字", {
+      detectLanguage: async () => ({
+        isReliable: true,
+        languages: [{ language: "zh-Hant", percentage: 98 }],
+      }),
+    });
+    expect(trad).toEqual({ lang: "zh-TW", reliable: true });
+
+    const hk = await handleDetectLanguage("香港繁體", {
+      detectLanguage: async () => ({
+        isReliable: true,
+        languages: [{ language: "zh-HK", percentage: 90 }],
+      }),
+    });
+    expect(hk).toEqual({ lang: "zh-TW", reliable: true });
+
+    const simp = await handleDetectLanguage("这是一段简体中文测试文字", {
+      detectLanguage: async () => ({
+        isReliable: true,
+        languages: [{ language: "zh-Hans", percentage: 96 }],
+      }),
+    });
+    expect(simp).toEqual({ lang: "zh-CN", reliable: true });
+
+    const plainZh = await handleDetectLanguage("中文测试", {
+      detectLanguage: async () => ({
+        isReliable: false,
+        languages: [{ language: "zh", percentage: 80 }],
+      }),
+    });
+    expect(plainZh).toEqual({ lang: "zh-CN", reliable: false });
+
+    const hantRegional = await handleDetectLanguage("臺灣正體中文", {
+      detectLanguage: async () => ({
+        isReliable: true,
+        languages: [{ language: "zh-Hant-TW", percentage: 97 }],
+      }),
+    });
+    expect(hantRegional).toEqual({ lang: "zh-TW", reliable: true });
+
+    const romanized = await handleDetectLanguage("konnichiwa sekai", {
+      detectLanguage: async () => ({
+        isReliable: true,
+        languages: [{ language: "ja-Latn", percentage: 99 }],
+      }),
+    });
+    expect(romanized).toEqual({ lang: "auto", reliable: false });
+
+    const nonString = await handleDetectLanguage(null as unknown as string);
+    expect(nonString).toEqual({ lang: "auto", reliable: false });
+  });
+
+  it("falls back to local heuristic when CLD3 is unavailable, throws, or returns und/empty", async () => {
+    const res = await handleDetectLanguage("これは日本語の文章です", {
+      detectLanguage: async () => {
+        throw new Error("CLD3 unavailable");
+      },
+    });
+    expect(res).toEqual({ lang: "ja", reliable: false });
+
+    const fromUnd = await handleDetectLanguage("これは日本語の文章です", {
+      detectLanguage: async () => ({
+        isReliable: false,
+        languages: [{ language: "und", percentage: 100 }],
+      }),
+    });
+    expect(fromUnd).toEqual({ lang: "ja", reliable: false });
+  });
+
+  it("analyzes page context via active AI service with thinking disabled and caches by title+sample+to", async () => {
+    const capturedConfigs: ServiceConfig[] = [];
+    const completePrompt = vi.fn().mockResolvedValue(
+      [
+        "```json",
+        JSON.stringify({
+          summary: "Technical deep dive on transformer attention kernels.",
+          styleGuide: "Concise Chinese technical prose preserving API names.",
+          terms: [
+            { k: "FlashAttention", v: "FlashAttention 注意力算法" },
+            { k: "Same", v: "Same" },
+            { k: "KV Cache", v: "KV 缓存" },
+          ],
+        }),
+        "```",
+      ].join("\n"),
+    );
+
+    const mockConfig: Config = {
+      ...DEFAULT_CONFIG,
+      service: "gemini",
+      services: {
+        ...DEFAULT_CONFIG.services,
+        gemini: {
+          kind: "gemini",
+          enabled: true,
+          apiKey: "test-key",
+          model: "gemini-2.5-flash",
+          reasoningEffort: "high",
+          stream: true,
+        },
+      },
+    };
+
+    const fakeService = {
+      id: "gemini",
+      name: "Gemini",
+      maxBatchSize: 20,
+      maxBatchChars: 12000,
+      rateLimit: { rps: 2, concurrency: 2 },
+      placeholder: { open: "{", close: "}" },
+      translate: vi.fn(),
+      completePrompt,
+    } as unknown as TranslationService;
+
+    const deps = {
+      loadConfig: async () => mockConfig,
+      createService: (_id: string, cfg: ServiceConfig) => {
+        capturedConfigs.push(cfg);
+        return fakeService;
+      },
+    };
+
+    const first = await handleAnalyzePageContext(
+      {
+        title: "FlashAttention v3",
+        sample: "FlashAttention optimizes KV Cache throughput on modern GPUs.",
+        to: "zh-CN",
+      },
+      deps,
+    );
+
+    expect(first).toEqual({
+      summary: "Technical deep dive on transformer attention kernels.",
+      styleGuide: "Concise Chinese technical prose preserving API names.",
+      terms: [
+        { k: "FlashAttention", v: "FlashAttention 注意力算法" },
+        { k: "KV Cache", v: "KV 缓存" },
+      ],
+    });
+    expect(capturedConfigs[0]?.reasoningEffort).toBe("none");
+    expect(capturedConfigs[0]?.stream).toBe(false);
+
+    // Second call with identical title+sample+to hits the in-memory cache without calling LLM again.
+    const second = await handleAnalyzePageContext(
+      {
+        title: "FlashAttention v3",
+        sample: "FlashAttention optimizes KV Cache throughput on modern GPUs.",
+        to: "zh-CN",
+      },
+      deps,
+    );
+    expect(second).toEqual(first);
+    expect(completePrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("gracefully returns {} for non-AI services or when the pre-analysis call fails", async () => {
+    const nonAi = await handleAnalyzePageContext(
+      {
+        title: "Example",
+        sample: "Some page text",
+        to: "zh-CN",
+        service: "google",
+      },
+      {
+        loadConfig: async () => ({ ...DEFAULT_CONFIG, service: "google" }),
+      },
+    );
+    expect(nonAi).toEqual({});
+
+    const failingAi = await handleAnalyzePageContext(
+      {
+        title: "Broken",
+        sample: "Some page text",
+        to: "zh-CN",
+        service: "claude",
+      },
+      {
+        loadConfig: async () => ({
+          ...DEFAULT_CONFIG,
+          service: "claude",
+          services: {
+            ...DEFAULT_CONFIG.services,
+            claude: { kind: "claude", enabled: true, apiKey: "k" },
+          },
+        }),
+        createService: () =>
+          ({
+            id: "claude",
+            completePrompt: async () => {
+              throw new Error("timeout");
+            },
+          }) as unknown as TranslationService,
+      },
+    );
+    expect(failingAi).toEqual({});
+
+    // Disabled / unenabled service (enabled !== true) returns {}
+    const unenabled = await handleAnalyzePageContext(
+      {
+        title: "Disabled",
+        sample: "Sample",
+        to: "zh-CN",
+        service: "claude",
+      },
+      {
+        loadConfig: async () => ({
+          ...DEFAULT_CONFIG,
+          service: "claude",
+          services: {
+            ...DEFAULT_CONFIG.services,
+            claude: { kind: "claude", apiKey: "k" },
+          },
+        }),
+      },
+    );
+    expect(unenabled).toEqual({});
+
+    // Malformed JSON is NOT cached, and openai-responses uses reasoningEffort: "low"
+    const capturedConfigs: ServiceConfig[] = [];
+    let attempt = 0;
+    const responsesDeps = {
+      loadConfig: async () => ({
+        ...DEFAULT_CONFIG,
+        service: "openai-responses",
+        services: {
+          ...DEFAULT_CONFIG.services,
+          "openai-responses": {
+            kind: "openai-responses" as const,
+            enabled: true,
+            apiKey: "k",
+            model: "o3",
+            reasoningEffort: "high" as const,
+          },
+        },
+      }),
+      createService: (_id: string, cfg: ServiceConfig) => {
+        capturedConfigs.push(cfg);
+        return {
+          id: "openai-responses",
+          completePrompt: async () => {
+            attempt += 1;
+            if (attempt === 1) return "not valid json at all";
+            return JSON.stringify({
+              summary: "Recovered summary",
+              terms: [
+                { k: 123, v: "invalid-non-string" },
+                { k: "Spec", v: "规范" },
+              ],
+            });
+          },
+        } as unknown as TranslationService;
+      },
+    };
+    const badRes = await handleAnalyzePageContext(
+      { title: "RetryDoc", sample: "Spec sample", to: "zh-CN" },
+      responsesDeps,
+    );
+    expect(badRes).toEqual({});
+    expect(capturedConfigs[0]?.reasoningEffort).toBe("low");
+
+    const goodRes = await handleAnalyzePageContext(
+      { title: "RetryDoc", sample: "Spec sample", to: "zh-CN" },
+      responsesDeps,
+    );
+    expect(goodRes).toEqual({
+      summary: "Recovered summary",
+      terms: [{ k: "Spec", v: "规范" }],
+    });
+  });
+
+  it("provides localized strings across zh-CN, zh-TW, en, and ja for retryFailed and aiContextEnhancement", () => {
+    const locales: UiLocale[] = ["zh-CN", "zh-TW", "en", "ja"];
+    for (const locale of locales) {
+      expect(t("floatBall.retryFailed", {}, locale).trim().length).toBeGreaterThan(0);
+      expect(
+        t("options.aiContextEnhancement", {}, locale).trim().length,
+      ).toBeGreaterThan(0);
+      expect(
+        t("options.aiContextEnhancementDesc", {}, locale).trim().length,
+      ).toBeGreaterThan(0);
+    }
+    expect(t("floatBall.retryFailed", {}, "zh-CN")).toBe("重试失败段");
+    expect(t("floatBall.retryFailed", {}, "en")).toBe("Retry failed");
+  });
+});

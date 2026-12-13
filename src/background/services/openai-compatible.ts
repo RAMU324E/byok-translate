@@ -7,7 +7,6 @@ import type {
 import type { AssistantRequest } from "../../shared/k-assistant";
 import {
   BaseService,
-  type ServiceTranslateResult,
   type TranslationStreamOptions,
   TranslateError,
   fetchWithTimeout,
@@ -17,10 +16,17 @@ import {
 import {
   DEFAULT_PROMPTS,
   renderPromptTemplate,
-  requestPromptVariant,
 } from "./prompts";
+import {
+  executeAiBatchTranslation,
+  type AiBatchTranslateRequest,
+  type AiBatchTranslateResult,
+} from "./ai-batch";
+import { buildYamlBatch, parseYamlBatch } from "./yaml-batch";
 import { readSse } from "./stream";
 import { assistantConversation, assistantInstruction } from "./assistant";
+
+export { buildYamlBatch, parseYamlBatch };
 
 export const DEFAULT_SYSTEM_PROMPT = DEFAULT_PROMPTS.default.system;
 export const DEFAULT_USER_PROMPT = DEFAULT_PROMPTS.default.user;
@@ -64,7 +70,10 @@ interface OpenAIUsage {
 }
 
 interface OpenAIResponse {
-  choices?: Array<{ message?: { content?: unknown } }>;
+  choices?: Array<{
+    message?: { content?: unknown };
+    finish_reason?: string | null;
+  }>;
   usage?: OpenAIUsage;
 }
 
@@ -165,143 +174,6 @@ export function matchesRefusal(
     pattern.lastIndex = 0;
     return pattern.test(content);
   });
-}
-
-function yamlScalar(value: string): string {
-  return JSON.stringify(value);
-}
-
-/** Encode an ordered request as a YAML list with stable one-based ids. */
-export function buildYamlBatch(texts: readonly string[]): string {
-  return texts
-    .map((text, index) => `- id: ${index + 1}\n  text: ${yamlScalar(text)}`)
-    .join("\n");
-}
-
-function stripInlineYamlComment(value: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i];
-    if (ch === "\\" && inDouble) {
-      i += 1;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      if (inSingle && value[i + 1] === "'") {
-        i += 1;
-        continue;
-      }
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (
-      ch === "#" &&
-      !inSingle &&
-      !inDouble &&
-      (i === 0 || /\s/.test(value[i - 1]))
-    ) {
-      return value.slice(0, i).trimEnd();
-    }
-  }
-  return value;
-}
-
-function parseInlineValue(value: string): string {
-  const trimmed = stripInlineYamlComment(value).trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed;
-    } catch {
-      return trimmed.slice(1, -1);
-    }
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-  return trimmed;
-}
-
-function stripIndent(lines: string[]): string[] {
-  const nonEmpty = lines.filter((line) => line.trim());
-  const indent = nonEmpty.length
-    ? Math.min(...nonEmpty.map((line) => line.match(/^\s*/)?.[0].length ?? 0))
-    : 0;
-  return lines.map((line) => line.slice(Math.min(indent, line.length)));
-}
-
-/** Parse the small YAML subset requested from LLM adapters. */
-export function parseYamlBatch(content: string): Map<number, string> {
-  const lines = content
-    .replace(/^\s*```(?:ya?ml)?\s*\r?\n?/i, "")
-    .replace(/\r?\n?\s*```\s*$/i, "")
-    .split(/\r?\n/);
-  const items: Array<{ id: number; body: string[] }> = [];
-
-  for (const line of lines) {
-    const item = line.match(/^\s*-\s*id\s*:\s*["']?(\d+)["']?\s*(?:#.*)?$/i);
-    if (item) {
-      items.push({ id: Number(item[1]), body: [] });
-    } else if (items.length) {
-      items.at(-1)?.body.push(line);
-    }
-  }
-
-  const parsed = new Map<number, string>();
-  for (const item of items) {
-    const textLine = item.body.findIndex((line) => /^\s*text\s*:/i.test(line));
-    if (textLine < 0 || parsed.has(item.id)) continue;
-
-    const match = item.body[textLine]?.match(/^\s*text\s*:\s*(.*)$/i);
-    if (!match) continue;
-    const marker = stripInlineYamlComment(match[1]).trim();
-    if (/^[>|][+-]?$/.test(marker)) {
-      const textIndent = item.body[textLine]?.match(/^\s*/)?.[0].length ?? 0;
-      const rawBlock = item.body.slice(textLine + 1);
-      while (rawBlock.length) {
-        const tail = rawBlock.at(-1) ?? "";
-        if (!tail.trim()) {
-          rawBlock.pop();
-          continue;
-        }
-        const tailIndent = tail.match(/^\s*/)?.[0].length ?? 0;
-        if (tailIndent <= textIndent && tail.trimStart().startsWith("#")) {
-          rawBlock.pop();
-          continue;
-        }
-        break;
-      }
-      const block = stripIndent(rawBlock);
-      parsed.set(
-        item.id,
-        marker.startsWith(">")
-          ? block.join(" ").replace(/\s+/g, " ").trim()
-          : block.join("\n").replace(/\n+$/, ""),
-      );
-      continue;
-    }
-
-    const rawContinuation = item.body.slice(textLine + 1);
-    while (
-      rawContinuation.length &&
-      (!rawContinuation.at(-1)?.trim() ||
-        /^\s*#/.test(rawContinuation.at(-1) ?? ""))
-    ) {
-      rawContinuation.pop();
-    }
-    const continuation = stripIndent(rawContinuation);
-    const first = parseInlineValue(marker);
-    parsed.set(
-      item.id,
-      continuation.length ? [first, ...continuation].join("\n") : first,
-    );
-  }
-  return parsed;
 }
 
 /** Fill the supported prompt variables for backward-compatible callers. */
@@ -588,40 +460,22 @@ export class OpenAICompatibleService extends BaseService {
     return content;
   }
 
-  async translate(
-    request: TranslateRequest,
+  private async invokeTranslationChat(
+    systemText: string,
+    userText: string,
     signal: AbortSignal,
     options?: TranslationStreamOptions,
-  ): Promise<ServiceTranslateResult> {
-    if (!request.texts.length) return { texts: [] };
-
+  ): Promise<{ content: string; usage?: TranslationUsage; truncated?: boolean }> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
       ...this.headers,
     };
-    const batch = buildYamlBatch(request.texts);
-    const variant = requestPromptVariant(request);
-    const templates = DEFAULT_PROMPTS[variant];
     const url = joinUrl(this.baseUrl, this.apiPath);
     const body = this.buildChatBody(
       [
-        {
-          role: "system",
-          content: renderPromptTemplate(
-            this.promptSystem ?? templates.system,
-            request,
-            batch,
-          ),
-        },
-        {
-          role: "user",
-          content: renderPromptTemplate(
-            this.promptUser ?? templates.user,
-            request,
-            batch,
-          ),
-        },
+        { role: "system", content: systemText },
+        { role: "user", content: userText },
       ],
       this.stream,
       url,
@@ -635,6 +489,7 @@ export class OpenAICompatibleService extends BaseService {
 
     let data: OpenAIResponse = {};
     let content: unknown;
+    let truncated = false;
     if (this.stream) {
       const streamUsage: OpenAIUsage = {};
       content = await readSse(
@@ -644,7 +499,10 @@ export class OpenAICompatibleService extends BaseService {
           try {
             const chunk = JSON.parse(event) as {
               error?: { message?: string };
-              choices?: Array<{ delta?: { content?: unknown } }>;
+              choices?: Array<{
+                delta?: { content?: unknown };
+                finish_reason?: string | null;
+              }>;
               usage?: OpenAIUsage;
             };
             if (chunk.error) {
@@ -655,6 +513,9 @@ export class OpenAICompatibleService extends BaseService {
               );
             }
             if (chunk.usage) mergeOpenAIUsage(streamUsage, chunk.usage);
+            if (chunk.choices?.[0]?.finish_reason === "length") {
+              truncated = true;
+            }
             const delta = chunk.choices?.[0]?.delta?.content;
             return typeof delta === "string" ? delta : undefined;
           } catch (error) {
@@ -676,6 +537,7 @@ export class OpenAICompatibleService extends BaseService {
     } else {
       data = (await parseJsonResponse(response, this.id)) as OpenAIResponse;
       content = data.choices?.[0]?.message?.content;
+      truncated = data.choices?.[0]?.finish_reason === "length";
     }
     if (typeof content !== "string") {
       throw new TranslateError(
@@ -688,40 +550,34 @@ export class OpenAICompatibleService extends BaseService {
       );
     }
 
-    if (matchesRefusal(content, this.refusalPatterns)) {
-      throw new TranslateError(
-        "refused",
-        "Translation response matched a refusal pattern.",
-        { serviceId: this.id, retryable: false },
-      );
-    }
-
-    const byId = parseYamlBatch(content);
-    const texts: string[] = [];
-    const errors: Array<TranslateError | undefined> = [];
-    for (let index = 0; index < request.texts.length; index += 1) {
-      const text = byId.get(index + 1);
-      if (text === undefined) {
-        texts.push("");
-        errors.push(
-          new TranslateError(
-            "parse",
-            `Translation response is missing id ${index + 1}.`,
-            { serviceId: this.id, retryable: false },
-          ),
-        );
-      } else {
-        texts.push(text);
-        errors.push(undefined);
-      }
-    }
-
-    const usage = extractOpenAIUsage(data.usage);
-
     return {
-      texts,
-      ...(errors.some(Boolean) ? { errors } : {}),
-      ...(usage ? { usage } : {}),
+      content,
+      usage: extractOpenAIUsage(data.usage),
+      truncated,
     };
+  }
+
+  async translate(
+    request: AiBatchTranslateRequest,
+    signal: AbortSignal,
+    options?: TranslationStreamOptions,
+  ): Promise<AiBatchTranslateResult> {
+    return executeAiBatchTranslation({
+      serviceId: this.id,
+      request,
+      signal,
+      options,
+      refusalPatterns: this.refusalPatterns,
+      matchesRefusal,
+      customPromptSystem: this.promptSystem,
+      customPromptUser: this.promptUser,
+      invoke: (systemText, userText, invokeSignal, invokeOptions) =>
+        this.invokeTranslationChat(
+          systemText,
+          userText,
+          invokeSignal,
+          invokeOptions,
+        ),
+    });
   }
 }

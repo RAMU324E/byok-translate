@@ -634,4 +634,45 @@ describe("selection translation", () => {
     expect(translateText2).toHaveBeenCalledTimes(1);
     dispose2();
   });
+
+  it("hides selection trigger and panel in print stylesheets", () => {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = "Printable text";
+    document.body.append(paragraph);
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      anchorNode: paragraph.firstChild,
+      focusNode: paragraph.firstChild,
+      rangeCount: 1,
+      getRangeAt: () =>
+        ({
+          getBoundingClientRect: () => ({
+            right: 60,
+            bottom: 30,
+            width: 40,
+            height: 12,
+          }),
+        }) as unknown as Range,
+      toString: () => "Printable text",
+    } as unknown as Selection);
+
+    const dispose = init({
+      config: {
+        sourceLanguage: "en",
+        targetLanguage: "zh-CN",
+        selection: { enabled: true },
+      } as FeatureContext["config"],
+      rule: { matches: ["<all_urls>"] },
+      translateText: vi.fn().mockResolvedValue("可打印文本"),
+      translateParagraph: vi.fn(),
+      toggleTranslate: vi.fn(),
+      isTranslated: vi.fn(),
+    });
+
+    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    const host = document.querySelector<HTMLElement>('[data-imt="selection"]')!;
+    const css = host.shadowRoot!.querySelector("style")!.textContent!;
+    expect(css).toContain("@media print");
+    expect(css).toContain("display: none !important");
+    dispose();
+  });
 });

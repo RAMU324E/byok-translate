@@ -6,15 +6,48 @@ import type {
 import { parseAss } from "./ass";
 
 const TIMING_SEPARATOR = /\s+-->\s+/;
+const STORYBOARD_CUE_RE = /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)|#xywh=/i;
+const VTT_TIMESTAMP_TAG_RE = /<\d{2}:\d{2}[:.]\d{2,3}(?:\.\d{3})?>/g;
+const VTT_CUE_TAG_RE = /<\/?(?:c|i|b|u|v|lang|ruby|rt)\b[^>]*>/gi;
+const HTML_ENTITY_RE = /&(?:amp|lt|gt|quot|#39|apos|nbsp);/gi;
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+  "&nbsp;": " ",
+};
 
 function normalizeLines(value: string): string {
   return value.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
+/** Strip inline WebVTT cue markup tags and decode common HTML entities. */
+export function cleanSubtitleText(value: string): string {
+  return value
+    .replace(VTT_TIMESTAMP_TAG_RE, "")
+    .replace(VTT_CUE_TAG_RE, "")
+    .replace(
+      HTML_ENTITY_RE,
+      (entity) => HTML_ENTITIES[entity.toLowerCase()] ?? entity,
+    )
+    .trim();
+}
+
 /** Parse WebVTT, SRT, and TTML clock values into seconds. */
-export function parseTimestamp(value: string, frameRate = 30): number | null {
+export function parseTimestamp(
+  value: string,
+  frameRate = 30,
+  tickRate = 10_000_000,
+): number | null {
   const input = value.trim();
-  const offset = /^(-?\d+(?:\.\d+)?)(h|m|s|ms|f)$/.exec(input);
+  const safeFrameRate =
+    Number.isFinite(frameRate) && frameRate > 0 ? frameRate : 30;
+  const safeTickRate =
+    Number.isFinite(tickRate) && tickRate > 0 ? tickRate : 10_000_000;
+  const offset = /^(-?\d+(?:\.\d+)?)(h|m|s|ms|f|t)$/.exec(input);
   if (offset) {
     const amount = Number(offset[1]);
     const factor =
@@ -25,8 +58,10 @@ export function parseTimestamp(value: string, frameRate = 30): number | null {
           : offset[2] === "ms"
             ? 0.001
             : offset[2] === "f"
-              ? 1 / frameRate
-              : 1;
+              ? 1 / safeFrameRate
+              : offset[2] === "t"
+                ? 1 / safeTickRate
+                : 1;
     return amount * factor;
   }
 
@@ -45,7 +80,7 @@ export function parseTimestamp(value: string, frameRate = 30): number | null {
       Number(frameClock[1]) * 3600 +
       Number(frameClock[2]) * 60 +
       Number(frameClock[3]) +
-      Number(frameClock[4]) / frameRate
+      Number(frameClock[4]) / safeFrameRate
     );
   }
   return null;
@@ -72,10 +107,7 @@ function parseCueBlocks(input: string, format: "srt" | "vtt"): SubtitleCue[] {
     if (start === null || end === null || end <= start) continue;
 
     const id = timingIndex > 0 ? lines[timingIndex - 1].trim() : undefined;
-    const text = lines
-      .slice(timingIndex + 1)
-      .join("\n")
-      .trim();
+    const text = cleanSubtitleText(lines.slice(timingIndex + 1).join("\n"));
     if (!text) continue;
     cues.push({
       id: id || (format === "srt" ? String(cues.length + 1) : undefined),
@@ -85,6 +117,15 @@ function parseCueBlocks(input: string, format: "srt" | "vtt"): SubtitleCue[] {
       settings: endMatch?.[2],
     });
   }
+
+  if (format === "vtt" && cues.length > 0) {
+    let storyboardCount = 0;
+    for (const cue of cues) {
+      if (STORYBOARD_CUE_RE.test(cue.text)) storyboardCount += 1;
+    }
+    if (storyboardCount / cues.length > 0.5) return [];
+  }
+
   return cues;
 }
 
@@ -109,23 +150,35 @@ export function parseTtml(input: string): SubtitleCue[] {
   const document = new DOMParser().parseFromString(input, "application/xml");
   if (document.querySelector("parsererror")) return [];
   const root = document.documentElement;
-  const frameRate = Number(
+  const rawFrameRate = Number(
     root.getAttribute("ttp:frameRate") ?? root.getAttribute("frameRate") ?? 30,
   );
+  const frameRate =
+    Number.isFinite(rawFrameRate) && rawFrameRate > 0 ? rawFrameRate : 30;
+  const rawTickRate = Number(
+    root.getAttribute("ttp:tickRate") ??
+      root.getAttribute("tickRate") ??
+      10_000_000,
+  );
+  const tickRate =
+    Number.isFinite(rawTickRate) && rawTickRate > 0 ? rawTickRate : 10_000_000;
   const paragraphs = Array.from(document.getElementsByTagNameNS("*", "p"));
 
   return paragraphs.flatMap((paragraph, index) => {
     const start = parseTimestamp(
       paragraph.getAttribute("begin") ?? "",
       frameRate,
+      tickRate,
     );
     const explicitEnd = parseTimestamp(
       paragraph.getAttribute("end") ?? "",
       frameRate,
+      tickRate,
     );
     const duration = parseTimestamp(
       paragraph.getAttribute("dur") ?? "",
       frameRate,
+      tickRate,
     );
     const end =
       explicitEnd ??
@@ -169,9 +222,16 @@ export function parseYouTubeJson3(input: string | unknown): SubtitleCue[] {
   const events = Array.isArray(value?.events)
     ? (value.events as YouTubeEvent[])
     : [];
-  return events.flatMap((event, index) => {
+  const rawCues: Array<{
+    id: string;
+    startMs: number;
+    durationMs?: number;
+    text: string;
+  }> = [];
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
     const startMs = Number(event.tStartMs);
-    const durationMs = Number(event.dDurationMs);
     const text = Array.isArray(event.segs)
       ? event.segs
           .map((segment) =>
@@ -180,17 +240,34 @@ export function parseYouTubeJson3(input: string | unknown): SubtitleCue[] {
           .join("")
           .trim()
       : "";
-    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || !text) {
-      return [];
+    if (!Number.isFinite(startMs) || !text) continue;
+    const rawDuration =
+      event.dDurationMs !== undefined && event.dDurationMs !== null
+        ? Number(event.dDurationMs)
+        : Number.NaN;
+    const durationMs =
+      Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : undefined;
+    rawCues.push({ id: String(index + 1), startMs, durationMs, text });
+  }
+
+  return rawCues.map((cue, index) => {
+    const next = rawCues[index + 1];
+    const start = cue.startMs / 1000;
+    const fallbackDurationMs =
+      next && next.startMs > cue.startMs
+        ? Math.min(5_000, Math.max(500, next.startMs - cue.startMs))
+        : 2_000;
+    const durationMs = cue.durationMs ?? fallbackDurationMs;
+    let end = (cue.startMs + Math.max(durationMs, 1)) / 1000;
+    if (next && next.startMs / 1000 > start) {
+      end = Math.min(end, next.startMs / 1000);
     }
-    return [
-      {
-        id: String(index + 1),
-        start: startMs / 1000,
-        end: (startMs + Math.max(durationMs, 1)) / 1000,
-        text,
-      },
-    ];
+    return {
+      id: cue.id,
+      start,
+      end,
+      text: cue.text,
+    };
   });
 }
 
@@ -335,7 +412,7 @@ function outputText(
   mode: SubtitleExportMode,
   separator: string,
 ): string {
-  if (mode === "translation-only") return cue.translation ?? cue.text;
+  if (mode === "translation-only") return cue.translation || cue.text;
   return cue.translation
     ? `${cue.text}${separator}${cue.translation}`
     : cue.text;

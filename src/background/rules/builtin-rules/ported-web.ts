@@ -368,6 +368,9 @@ export const portedWebRules = [
       "div[data-index] p.decoration-2 {-webkit-line-clamp:unset;}",
       "div[data-index] .items-start.relative.gap-2.px-3.flex.w-full {height:unset; max-height:unset;}",
       "div[data-index] .absolute.w-full {overflow:scroll;}"
+    ],
+    "translationOnlySelectors": [
+      "div[data-index] p.decoration-2"
     ]
   },
   {
@@ -811,7 +814,6 @@ export const portedWebRules = [
       "div.file-navigation + div.Box",
       "[data-testid^='breadcrumbs']",
       "[data-ga-click*=Star]",
-      ".markdown-body h3",
       "div.vcard-names-container",
       "div.js-disable-context-menu",
       ".BorderGrid-cell a[role='link']",
@@ -1032,7 +1034,7 @@ export const portedWebRules = [
       "*://www.kick.com/*"
     ],
     "injectedCss": [
-      "html[imt-state=dual] #predictions-panel > div > .opacity-0, html[imt-state=translation] #predictions-panel > div > .opacity-0 { display: none !important; }"
+      "html[data-imt-mode=\"dual\"] #predictions-panel > div > .opacity-0, html[data-imt-mode=\"translation\"] #predictions-panel > div > .opacity-0 { display: none !important; }"
     ]
   },
   {
@@ -1285,9 +1287,9 @@ export const portedWebRules = [
       ".expanded-link"
     ],
     "injectedCss": [
-      "@media (min-width: 600px) { html[imt-state='dual'] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='quote-'][data-kind='post']) > [class^='noteText-']:has(> .imt-target) { flex: 1 1 0px !important; -webkit-line-clamp: unset !important; clip-path: none !important; } }",
-      "@media (min-width: 600px) { html[imt-state='dual'] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='noteText-'] > .imt-target) > [class^='quote-'][data-kind='post'] { flex: 0 1 auto !important; max-block-size: 70px; min-block-size: 0; padding-block: 6px; box-sizing: border-box; overflow: hidden; } }",
-      "@media (min-width: 600px) { html[imt-state='dual'] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='noteText-'] > .imt-target) > [class^='quote-'][data-kind='post'] > [class^='quoteBody-'] > [class^='quoteText-'] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1 !important; overflow: hidden; } }"
+      "@media (min-width: 600px) { html[data-imt-mode=\"dual\"] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='quote-'][data-kind='post']) > [class^='noteText-']:has(> .imt-target) { flex: 1 1 0px !important; -webkit-line-clamp: unset !important; clip-path: none !important; } }",
+      "@media (min-width: 600px) { html[data-imt-mode=\"dual\"] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='noteText-'] > .imt-target) > [class^='quote-'][data-kind='post'] { flex: 0 1 auto !important; max-block-size: 70px; min-block-size: 0; padding-block: 6px; box-sizing: border-box; overflow: hidden; } }",
+      "@media (min-width: 600px) { html[data-imt-mode=\"dual\"] [class^='feed-'] [class^='mosaic-'] > a[data-kind='note'][data-size='compact'] > [class^='body-']:has(> [class^='noteText-'] > .imt-target) > [class^='quote-'][data-kind='post'] > [class^='quoteBody-'] > [class^='quoteText-'] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1 !important; overflow: hidden; } }"
     ],
     "additionalInjectedCss": [
       ".reader2-clamp-lines { max-height: unset; -webkit-line-clamp: unset; }",
@@ -1753,7 +1755,7 @@ export const portedWebRules = [
       ".promotion-3PDMAb {display: none!important;}",
       "div[data-content-feature='1'] > div {-webkit-line-clamp: unset!important;max-height: unset!important;}",
       "div[style='-webkit-line-clamp:*'] {-webkit-line-clamp: unset!important;max-height: unset!important;}",
-      "div[role='heading'][id^='news_title_tsuid_'][data-imt-p='1'] {-webkit-line-clamp: unset!important;height: auto!important;overflow: visible!important;}",
+      "div[role='heading'][id^='news_title_tsuid_'][data-imt-id] {-webkit-line-clamp: unset!important;height: auto!important;overflow: visible!important;}",
       ".Pw4Ldf.RsCEN {height:unset!important;}",
       ".related-question-pair {overflow:auto!important;}"
     ],
@@ -2376,6 +2378,9 @@ export const portedWebRules = [
     "excludeSelectorsRemove": [
       "nav"
     ],
+    "translationOnlySelectors": [
+      "[data-component='carousel'] article span"
+    ],
     "urlChangeDelay": 2000
   },
   {
@@ -2764,7 +2769,7 @@ export const portedWebRules = [
       "div#headlessui-portal-root",
       "nav",
       "ul[aria-multiselectable]",
-      ".markdown *",
+      "pre",
       "div[class='flex flex-col items-start']",
       "div[class='flex items-center justify-center gap-1 border-b border-black/10 bg-gray-50 p-3 text-gray-500 dark:border-gray-900/50 dark:bg-gray-700 dark:text-gray-300']"
     ],
@@ -2784,10 +2789,10 @@ export const portedWebRules = [
       "https://poe.com/*"
     ],
     "excludeSelectors": [
-      ".Markdown_markdownContainer__Tz3HQ *",
       ".MarkdownLink_linkifiedLink__KxC9G",
       "menu",
-      "aside"
+      "aside",
+      "pre"
     ],
     "additionalInjectedCss": [
       "[class^='BotListItem_botDescription'] { -webkit-line-clamp: unset; }"
@@ -2797,9 +2802,6 @@ export const portedWebRules = [
     "id": "v1-janitorai",
     "matches": [
       "https://janitorai.com/*"
-    ],
-    "excludeSelectors": [
-      "[data-testid=virtuoso-scroller] .css-104fsj *"
     ],
     "excludeTagsRemove": [
       "PRE",
@@ -3885,8 +3887,8 @@ export const portedWebRules = [
       "*://claude.ai/*"
     ],
     "excludeSelectors": [
-      ".contents *",
-      ".code-block__code"
+      ".code-block__code",
+      "pre"
     ],
     "additionalExcludeSelectors": [
       "[data-cds='Icon']"
@@ -3894,9 +3896,6 @@ export const portedWebRules = [
     "injectedCss": [
       "[data-testid='chat-menu-trigger'] br {display:none;}",
       "[data-test-render-count] {overflow: scroll;}"
-    ],
-    "excludeTagsRemove": [
-      "PRE"
     ]
   },
   {
@@ -4296,7 +4295,6 @@ export const portedWebRules = [
       "*://www.chatpdf.com/*"
     ],
     "excludeSelectors": [
-      ".chat-message-row.ai *",
       ".pdf-viewer"
     ],
     "excludeSelectorsRemove": [
@@ -5430,11 +5428,7 @@ export const portedWebRules = [
       ".vp-captions *",
       ".vp-captions-line *"
     ],
-    "mainFrameMinTextCount": 0,
-    "excludeSelectorsRemove": [
-      ".notranslate",
-      "[translate='no']"
-    ]
+    "mainFrameMinTextCount": 0
   },
   {
     "id": "v1-laracasts.com",
@@ -5829,9 +5823,6 @@ export const portedWebRules = [
     ],
     "additionalExcludeSelectors": [
       "#clock"
-    ],
-    "excludeSelectorsRemove": [
-      "[default-translate]"
     ]
   },
   {
@@ -6044,7 +6035,6 @@ export const portedWebRules = [
       ".cfc-result-card-table",
       ".material-symbols",
       ".gemini-large-text__overlay",
-      "code",
       "view-line",
       "#modelSelector",
       ".leaderboard-content",
@@ -6456,7 +6446,7 @@ export const portedWebRules = [
     ],
     "additionalInjectedCss": [
       ".imt-target br {display:none;}",
-      "[imt-state=dual] .prose p {margin:0;}",
+      "html[data-imt-mode=\"dual\"] .prose p {margin:0;}",
       ".swiper, .rah-static, [class*=max-h], .line-clamp-1 { overflow:scroll;-webkit-line-clamp:unset; }"
     ],
     "excludeTagsRemove": [
@@ -6590,8 +6580,8 @@ export const portedWebRules = [
       ".wy-nav-side"
     ],
     "excludeSelectors": [
-      "header[default-translate]",
-      "footer[default-translate]",
+      "header",
+      "footer",
       "dt"
     ],
     "additionalStayOriginalSelectors": [
@@ -7271,8 +7261,8 @@ export const portedWebRules = [
       "*://nextjs.org/*"
     ],
     "additionalInjectedCss": [
-      "[imt-state=dual] .styled-scrollbar ul li ul li ul li ul li a {white-space:nowrap!important;}",
-      "[imt-state=dual] .styled-scrollbar ul li font.imt-target {text-align: right;width: 100%;}"
+      "html[data-imt-mode=\"dual\"] .styled-scrollbar ul li ul li ul li ul li a {white-space:nowrap!important;}",
+      "html[data-imt-mode=\"dual\"] .styled-scrollbar ul li font.imt-target {text-align: right;width: 100%;}"
     ]
   },
   {
@@ -8034,8 +8024,7 @@ export const portedWebRules = [
     ],
     "selectorMatches": [
       "#plugin-product-comment",
-      ".plugin-product-comment-collections",
-      "[class*='line-clamp-']"
+      ".plugin-product-comment-collections"
     ],
     "additionalExcludeSelectors": [
       "[class*='paper-author'],[class*='paper-info']"
@@ -8065,10 +8054,6 @@ export const portedWebRules = [
       "[style*='max-height'] {max-height:unset!important;}",
       "[data-hero-proof] .hero-proof-stage, [data-hero-proof] .hero-proof-panel:not([hidden]) {height:auto!important;display:grid!important;}[data-hero-proof] .hero-proof-panel,[data-hero-proof] .hero-proof-layer,[data-hero-proof] .hero-proof-canvas{position:relative!important;grid-area:1/1!important;}[data-hero-proof] .hero-proof-canvas>article{height:auto!important;min-height:var(--proof-card-h);}[data-hero-proof] .proof-polish footer{flex-wrap:wrap!important;}",
       ".why-pm-lines > li > .imt-target {grid-column:2;}"
-    ],
-    "excludeSelectorsRemove": [
-      ".notranslate",
-      "[translate='no']"
     ]
   },
   {
@@ -8172,7 +8157,7 @@ export const portedWebRules = [
       "file://*/*.txt"
     ],
     "selectorMatches": [
-      "body > pre",
+      "body > pre:only-child",
       ".transcripts > pre"
     ],
     "additionalExcludeSelectors": [
@@ -8309,10 +8294,21 @@ export const portedWebRules = [
     "additionalExcludeSelectors": [
       ".dcg-mathitem"
     ],
-    "enableRichTranslate": false,
-    "excludeSelectorsRemove": [
-      ".notranslate",
-      "[translate='no']"
+    "stayOriginalSelectors": [
+      "math",
+      "mjx-container",
+      "[class*='MathJax']",
+      ".katex",
+      ".mwe-math-element",
+      ".ltx_Math"
+    ],
+    "extraInlineSelectors": [
+      "math",
+      "mjx-container",
+      "[class*='MathJax']",
+      ".katex",
+      ".mwe-math-element",
+      ".ltx_Math"
     ]
   },
   {
@@ -8323,14 +8319,6 @@ export const portedWebRules = [
       "*://notefolio.net/*",
       "*://finance.sina.*/*",
       "*://andymatuschak.org/*"
-    ],
-    "selectorMatches": [
-      "article header",
-      "header h1",
-      "header h2",
-      "header h3",
-      "header p",
-      "header nav"
     ],
     "additionalExcludeSelectors": [
       ".site-header",
@@ -8343,10 +8331,6 @@ export const portedWebRules = [
       "[class*='line-clamp-'] {-webkit-line-clamp: unset!important; max-height: unset!important;}",
       ".top-bar {overflow:hidden;}",
       ".PageContainer * {height:unset!important;}"
-    ],
-    "excludeSelectorsRemove": [
-      ".notranslate",
-      "[translate='no']"
     ]
   },
   {
@@ -8416,18 +8400,10 @@ export const portedWebRules = [
       "body[class^='notranslate']",
       "#app[translate=no]",
       "#root[translate=no]",
-      "#editor-core-root [translate=no]",
       ".notranslate.chrome",
-      ".main-content [translate=no]",
       "body.notranslate.rtb-desktop",
-      ".survey-body .notranslate",
-      ".ProseMirror[translate=no]",
       "#mainWrapper[translate=no]",
       "body.notranslate"
-    ],
-    "isTransformPreTagNewLine": true,
-    "excludeTagsRemove": [
-      "PRE"
     ],
     "excludeSelectorsRemove": [
       ".notranslate",

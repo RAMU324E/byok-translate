@@ -1470,4 +1470,64 @@ describe("upgraded floating ball", () => {
       dispose();
     }
   });
+
+  it("shows one-click retry-failed menu item when state.errors > 0 and triggers retryAllFailed", () => {
+    const { ctx } = createContext({}, true);
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const retryBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action="retry-failed"]',
+    )!;
+
+    // Hidden initially when there are no errors.
+    expect(retryBtn.hidden).toBe(true);
+
+    // Appears with error count when imt:page-state-changed reports errors > 0.
+    window.dispatchEvent(
+      new CustomEvent("imt:page-state-changed", {
+        detail: { active: true, errors: 3 },
+      }),
+    );
+    expect(retryBtn.hidden).toBe(false);
+    expect(retryBtn.textContent).toContain("3");
+
+    // Clicking dispatches pageControllerCommand: retryAllFailed when ctx.retryAllFailed is absent.
+    retryBtn.click();
+    expect(browserMock.runtime.sendMessage).toHaveBeenLastCalledWith({
+      type: "pageControllerCommand",
+      command: "retryAllFailed",
+    });
+
+    // Clears and hides when errors drop back to 0.
+    window.dispatchEvent(
+      new CustomEvent("imt:page-state-changed", {
+        detail: { active: true, errors: 0 },
+      }),
+    );
+    expect(retryBtn.hidden).toBe(true);
+
+    dispose();
+
+    // Calls ctx.retryAllFailed() directly when provided and detects DOM error elements as fallback.
+    const errEl = document.createElement("font");
+    errEl.dataset.imt = "error";
+    document.body.append(errEl);
+    const retryAllFailed = vi.fn();
+    const { ctx: directCtx } = createContext({ uiLanguage: "en" }, true);
+    (directCtx as FeatureContext & { retryAllFailed?: () => void }).retryAllFailed =
+      retryAllFailed;
+    const disposeDirect = init(directCtx);
+    const host2 = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const retryBtn2 = host2.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action="retry-failed"]',
+    )!;
+
+    expect(retryBtn2.hidden).toBe(false);
+    expect(retryBtn2.textContent).toContain("1");
+    retryBtn2.click();
+    expect(retryAllFailed).toHaveBeenCalledTimes(1);
+
+    disposeDirect();
+  });
 });

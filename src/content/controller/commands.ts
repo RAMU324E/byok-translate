@@ -13,6 +13,7 @@ export interface PageControllerActions {
   toggleMask(): void;
   toggleHoverDirectly(): void;
   toggleVideoSubtitlePreTranslation(): void;
+  retryAllFailed(): void;
   translateWithService(serviceId: string): void;
 }
 
@@ -102,6 +103,9 @@ export function runPageCommand(
       break;
     case "toggleVideoSubtitlePreTranslation":
       actions.toggleVideoSubtitlePreTranslation();
+      break;
+    case "retryAllFailed":
+      actions.retryAllFailed();
       break;
   }
 }

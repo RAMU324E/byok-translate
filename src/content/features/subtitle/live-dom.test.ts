@@ -867,4 +867,109 @@ describe("initLiveDomSubtitles", () => {
     ).toBe("ZH:Live stream caption must not starve.");
     dispose();
   });
+
+  it("skips live DOM caption rendering when hasActiveSession() returns true", async () => {
+    let activeSession = true;
+    const harness = createMockPort((req) => `ZH:${req.paragraphs[0]!.text}`);
+    const dispose = initLiveDomSubtitles(createContext(), {
+      url: "https://www.tiktok.com/@creator/live",
+      openPort: () => harness.port,
+      hasActiveSession: () => activeSession,
+    });
+
+    const container = document.createElement("div");
+    container.className = "DivInfoPosition-active";
+    const caption = document.createElement("div");
+    caption.className = "DivVideoClosedCaption-active";
+    caption.textContent = "Should skip while SubtitleRenderer is active.";
+    container.appendChild(caption);
+    document.body.appendChild(container);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushMicrotasks();
+
+    expect(harness.sent).toHaveLength(0);
+    expect(
+      caption.querySelector(`[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`),
+    ).toBeNull();
+
+    // Once SubtitleRenderer session becomes inactive, live DOM subtitles resume
+    activeSession = false;
+    caption.textContent = "Resumed when renderer session hides.";
+    await vi.advanceTimersByTimeAsync(400);
+    await flushMicrotasks();
+
+    expect(harness.sent).toHaveLength(1);
+    expect(
+      caption.querySelector(`[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`)
+        ?.textContent,
+    ).toBe("ZH:Resumed when renderer session hides.");
+
+    dispose();
+  });
+
+  it("renders prefix translation during continuous speech while queuing updated full text", async () => {
+    const harness = createMockPort();
+    const dispose = initLiveDomSubtitles(createContext(), {
+      url: "https://meet.google.com/abc-defg-hij",
+      openPort: () => harness.port,
+    });
+
+    const container = document.createElement("div");
+    container.className = "iOzk7";
+    container.setAttribute("jsname", "dsyhDe");
+    const caption = document.createElement("span");
+    caption.className = "ygicle VbkSUe";
+    caption.textContent = "Hello everyone";
+    container.appendChild(caption);
+    document.body.appendChild(container);
+
+    await vi.advanceTimersByTimeAsync(850);
+    expect(harness.sent).toHaveLength(1);
+    const firstReq = harness.sent[0] as Extract<
+      TranslatePortRequest,
+      { type: "translate" }
+    >;
+
+    // Speech grows continuously before first response arrives
+    caption.textContent = "Hello everyone, welcome to the live demo.";
+
+    // First prefix response arrives -> should display prefix translation immediately instead of blank
+    harness.emitMessage({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstReq.paragraphs[0]!.id, text: "大家好" }],
+      done: true,
+    });
+    await flushMicrotasks();
+
+    expect(
+      caption.querySelector(`[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`)
+        ?.textContent,
+    ).toBe("大家好");
+
+    // Queued scan translates the full updated text
+    await vi.advanceTimersByTimeAsync(850);
+    expect(harness.sent).toHaveLength(2);
+    const secondReq = harness.sent[1] as Extract<
+      TranslatePortRequest,
+      { type: "translate" }
+    >;
+    harness.emitMessage({
+      type: "translateResult",
+      requestId: secondReq.requestId,
+      results: [
+        { id: secondReq.paragraphs[0]!.id, text: "大家好，欢迎来到现场演示。" },
+      ],
+      done: true,
+    });
+    await flushMicrotasks();
+
+    expect(
+      caption.querySelector(`[${LIVE_CAPTION_ATTR}="${LIVE_CAPTION_VALUE}"]`)
+        ?.textContent,
+    ).toBe("大家好，欢迎来到现场演示。");
+
+    dispose();
+  });
 });

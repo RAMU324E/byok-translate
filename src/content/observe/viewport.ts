@@ -9,6 +9,7 @@ export type ViewportContainerInput =
 export interface ViewportObserver {
   add(container: ViewportContainerInput, id?: string): void;
   remove(container: Element | string): void;
+  pruneDisconnected(): number;
   disconnect(): void;
 }
 
@@ -42,6 +43,33 @@ function normalizeContainer(
   return input as ViewportContainer;
 }
 
+function isDisplayContents(element: Element): boolean {
+  const inlineDisplay = (element as HTMLElement).style?.display
+    ?.trim()
+    .toLowerCase();
+  if (inlineDisplay === "contents") return true;
+  try {
+    const computed = element.ownerDocument?.defaultView
+      ?.getComputedStyle(element)
+      .display?.trim()
+      .toLowerCase();
+    return computed === "contents";
+  } catch {
+    return false;
+  }
+}
+
+function resolveObservableTarget(element: Element): Element | null {
+  let current: Element | null =
+    element.tagName.toUpperCase() === "OPTION"
+      ? (element.closest("select") ?? element.parentElement)
+      : element;
+  while (current && isDisplayContents(current)) {
+    current = current.parentElement;
+  }
+  return current;
+}
+
 /** Observe paragraph containers and batch ids once they approach the viewport. */
 export function observeViewport(
   containers: Iterable<ViewportContainerInput>,
@@ -49,6 +77,9 @@ export function observeViewport(
   options: ViewportObserverOptions = {},
 ): ViewportObserver {
   const idsByElement = new Map<Element, Set<string>>();
+  const idsByOriginalContainer = new Map<Element, Set<string>>();
+  const targetById = new Map<string, Element>();
+  const originalById = new Map<string, Element>();
   const visibleIds = new Set<string>();
   let idleHandle: number | undefined;
   let timerHandle: ReturnType<typeof setTimeout> | undefined;
@@ -76,6 +107,21 @@ export function observeViewport(
     }
   };
 
+  const cleanupIdTracking = (id: string): void => {
+    targetById.delete(id);
+    const original = originalById.get(id);
+    if (original) {
+      originalById.delete(id);
+      const originalIds = idsByOriginalContainer.get(original);
+      if (originalIds) {
+        originalIds.delete(id);
+        if (originalIds.size === 0) {
+          idsByOriginalContainer.delete(original);
+        }
+      }
+    }
+  };
+
   const IntersectionObserverConstructor = globalThis.IntersectionObserver;
   const observer = IntersectionObserverConstructor
     ? new IntersectionObserverConstructor(
@@ -91,6 +137,7 @@ export function observeViewport(
             }
             for (const id of ids) {
               visibleIds.add(id);
+              cleanupIdTracking(id);
             }
             hasVisibleEntry = true;
             observer?.unobserve(entry.target);
@@ -109,52 +156,100 @@ export function observeViewport(
       return;
     }
     const normalized = normalizeContainer(input, id);
-    let ids = idsByElement.get(normalized.container);
+    const observedTarget = resolveObservableTarget(normalized.container);
+    if (!observedTarget || !observer) {
+      visibleIds.add(normalized.id);
+      schedule();
+      return;
+    }
+
+    let ids = idsByElement.get(observedTarget);
     const alreadyObserved = ids !== undefined && ids.size > 0;
     if (!ids) {
       ids = new Set<string>();
-      idsByElement.set(normalized.container, ids);
+      idsByElement.set(observedTarget, ids);
     }
     ids.add(normalized.id);
-    if (observer) {
-      if (!alreadyObserved) {
-        observer.observe(normalized.container);
-      }
-    } else {
-      visibleIds.add(normalized.id);
-      schedule();
+    targetById.set(normalized.id, observedTarget);
+    originalById.set(normalized.id, normalized.container);
+    let originalIds = idsByOriginalContainer.get(normalized.container);
+    if (!originalIds) {
+      originalIds = new Set<string>();
+      idsByOriginalContainer.set(normalized.container, originalIds);
     }
+    originalIds.add(normalized.id);
+
+    if (!alreadyObserved) {
+      observer.observe(observedTarget);
+    }
+  };
+
+  const removeId = (id: string): void => {
+    visibleIds.delete(id);
+    const target = targetById.get(id);
+    if (target) {
+      const ids = idsByElement.get(target);
+      if (ids) {
+        ids.delete(id);
+        if (ids.size === 0) {
+          observer?.unobserve(target);
+          idsByElement.delete(target);
+        }
+      }
+    }
+    cleanupIdTracking(id);
   };
 
   const remove = (containerOrId: Element | string): void => {
     if (isElement(containerOrId)) {
-      const ids = idsByElement.get(containerOrId);
-      if (ids) {
-        for (const id of ids) {
-          visibleIds.delete(id);
+      const directIds = idsByElement.get(containerOrId);
+      if (directIds) {
+        for (const id of [...directIds]) {
+          removeId(id);
         }
       }
-      observer?.unobserve(containerOrId);
-      idsByElement.delete(containerOrId);
+      const mappedIds = idsByOriginalContainer.get(containerOrId);
+      if (mappedIds) {
+        for (const id of [...mappedIds]) {
+          removeId(id);
+        }
+      }
       return;
     }
 
-    visibleIds.delete(containerOrId);
-    for (const [container, ids] of [...idsByElement.entries()]) {
-      if (!ids.delete(containerOrId)) {
-        continue;
+    removeId(containerOrId);
+  };
+
+  const pruneDisconnected = (): number => {
+    let pruned = 0;
+    const removedElements = new Set<Element>();
+    for (const [original, ids] of [...idsByOriginalContainer.entries()]) {
+      if (original.isConnected) continue;
+      removedElements.add(original);
+      for (const id of [...ids]) {
+        removeId(id);
       }
-      if (ids.size === 0) {
-        observer?.unobserve(container);
-        idsByElement.delete(container);
+      pruned += 1;
+    }
+    for (const [target, ids] of [...idsByElement.entries()]) {
+      if (target.isConnected) continue;
+      for (const id of [...ids]) {
+        removeId(id);
+      }
+      if (!removedElements.has(target)) {
+        pruned += 1;
       }
     }
+    return pruned;
   };
 
   const disconnect = (): void => {
     disconnected = true;
     observer?.disconnect();
     idsByElement.clear();
+    idsByOriginalContainer.clear();
+    targetById.clear();
+    originalById.clear();
     visibleIds.clear();
     if (idleHandle !== undefined) {
       globalThis.cancelIdleCallback?.(idleHandle);
@@ -170,5 +265,5 @@ export function observeViewport(
     add(container);
   }
 
-  return { add, remove, disconnect };
+  return { add, remove, pruneDisconnected, disconnect };
 }

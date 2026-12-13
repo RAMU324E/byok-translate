@@ -1,7 +1,9 @@
+import { normalizeLang } from "../../../shared/lang";
 import type {
   BilingualSubtitleCue,
   SubtitleCue,
 } from "../../../shared/subtitle-types";
+import { isParagraphTargetLanguage } from "../../extract/language";
 import type { FeatureContext } from "../context";
 
 export const MAX_CUES_PER_BATCH = 50;
@@ -9,8 +11,13 @@ export const MAX_CHARS_PER_BATCH = 4_000;
 export const MAX_UNPUNCTUATED_CUES = 3;
 export const MAX_UNPUNCTUATED_DURATION_SECONDS = 10;
 export const MAX_UNPUNCTUATED_CHARS = 120;
+export const MAX_CUE_GAP_SECONDS = 1.5;
 export const MAX_CONCURRENT_TRANSLATIONS = 4;
 export const DEFAULT_ROLLING_WINDOW_SECONDS = 60;
+export const PLAYHEAD_LOOKBACK_SECONDS = 5;
+export const PROGRESSIVE_EMIT_BATCH_SIZE = 3;
+export const FAILED_CUE_COOLDOWN_MS = 15_000;
+export const MAX_RETRIES_PER_CUE = 2;
 
 const SENTENCE_END = /[.!?。！？…][\]})"'”’]*$/;
 const CJK_TAIL =
@@ -102,10 +109,14 @@ export function batchCueSentences(
     const nextDuration = current.length
       ? cue.end - current[0]!.start
       : cue.end - cue.start;
+    const silenceGap = current.length
+      ? cue.start - current[current.length - 1]!.end
+      : 0;
 
     if (
       current.length &&
-      (current.length >= effectiveMaxCues ||
+      (silenceGap > MAX_CUE_GAP_SECONDS ||
+        current.length >= effectiveMaxCues ||
         nextChars > effectiveMaxChars ||
         nextDuration > MAX_UNPUNCTUATED_DURATION_SECONDS)
     ) {
@@ -130,15 +141,28 @@ export interface SubtitleEngineOptions {
   cache?: Map<string, string>;
 }
 
+function cueDedupeKey(cue: Pick<SubtitleCue, "start" | "end" | "text">): string {
+  return `${Math.round(cue.start * 100)}|${Math.round(cue.end * 100)}|${cue.text.trim()}`;
+}
+
 /** Translate and cache a timed cue stream for live rendering. */
 export class SubtitleEngine {
   private readonly cache: Map<string, string>;
   private readonly inFlight = new Map<string, Promise<string>>();
+  private readonly skipped = new WeakSet<BilingualSubtitleCue>();
+  private readonly translating = new WeakSet<BilingualSubtitleCue>();
+  private readonly failedUntil = new WeakMap<BilingualSubtitleCue, number>();
+  private readonly failureCount = new WeakMap<BilingualSubtitleCue, number>();
   private readonly listeners = new Set<
     (cues: readonly BilingualSubtitleCue[]) => void
   >();
   private cues: BilingualSubtitleCue[] = [];
   private generation = 0;
+  private nextCueId = 1;
+  private currentPlayheadSec = 0;
+  private activeWorkers = 0;
+  private activeRunPromise: Promise<void> | null = null;
+  private completedSinceEmit = 0;
   private preTranslation: boolean;
   private readonly rollingWindowSeconds: number;
 
@@ -170,40 +194,73 @@ export class SubtitleEngine {
 
   async load(input: readonly SubtitleCue[]): Promise<void> {
     const generation = ++this.generation;
-    this.cues = batchCueSentences(input).map((cue, index) => ({
+    this.nextCueId = 1;
+    this.completedSinceEmit = 0;
+    this.cues = batchCueSentences(input).map((cue) => ({
       ...cue,
-      id: cue.id ?? `subtitle-${index + 1}`,
+      id: cue.id ?? `subtitle-${this.nextCueId++}`,
     }));
     this.emit();
     if (this.preTranslation) {
-      await this.translateIndices(
-        this.cues.map((_, index) => index),
-        generation,
-      );
+      await this.runWorkers(generation, true);
     }
+  }
+
+  async appendCues(input: readonly SubtitleCue[]): Promise<void> {
+    if (!input.length) return;
+    const generation = this.generation;
+    const incoming = batchCueSentences(input);
+    if (!incoming.length) return;
+
+    const existingKeys = new Set(this.cues.map(cueDedupeKey));
+    const added: BilingualSubtitleCue[] = [];
+    for (const cue of incoming) {
+      const key = cueDedupeKey(cue);
+      if (existingKeys.has(key)) continue;
+      const trimmedText = cue.text.trim();
+      const nearDuplicate = this.cues.some(
+        (existing) =>
+          existing.text.trim() === trimmedText &&
+          Math.abs(existing.start - cue.start) <= 0.05,
+      );
+      if (nearDuplicate) continue;
+      existingKeys.add(key);
+      added.push({
+        ...cue,
+        id: cue.id ?? `subtitle-${this.nextCueId++}`,
+      });
+    }
+    if (!added.length) return;
+
+    this.cues.push(...added);
+    this.cues.sort((a, b) => a.start - b.start || a.end - b.end);
+    this.emit();
+    await this.runWorkers(generation, this.preTranslation);
   }
 
   async setPreTranslation(enabled: boolean): Promise<void> {
     this.preTranslation = enabled;
     if (enabled) {
-      await this.translateIndices(
-        this.cues.map((_, index) => index),
-        this.generation,
-      );
+      await this.runWorkers(this.generation, true);
     }
   }
 
   async updateCurrentTime(currentTime: number): Promise<void> {
-    if (this.preTranslation) return;
-    const windowEnd = currentTime + this.rollingWindowSeconds;
-    const indices = this.cues.flatMap((cue, index) =>
-      cue.end >= currentTime && cue.start <= windowEnd ? [index] : [],
-    );
-    await this.translateIndices(indices, this.generation);
+    if (Number.isFinite(currentTime)) {
+      this.currentPlayheadSec = Math.max(0, currentTime);
+    }
+    if (this.preTranslation) {
+      if (this.activeWorkers === 0) {
+        await this.runWorkers(this.generation, true);
+      }
+      return;
+    }
+    await this.runWorkers(this.generation, false);
   }
 
   dispose(): void {
     this.generation += 1;
+    this.completedSinceEmit = 0;
     this.listeners.clear();
     this.cues = [];
   }
@@ -215,59 +272,162 @@ export class SubtitleEngine {
     return cue ? { ...cue } : undefined;
   }
 
-  private async translateIndices(
-    indices: readonly number[],
-    generation: number,
-  ): Promise<void> {
-    let batch: number[] = [];
-    let chars = 0;
-    const batches: number[][] = [];
-    for (const index of indices) {
-      const cue = this.cues[index];
-      if (!cue || cue.translation !== undefined) continue;
-      if (
-        batch.length &&
-        (batch.length >= MAX_CUES_PER_BATCH ||
-          chars + cue.text.length > MAX_CHARS_PER_BATCH)
-      ) {
-        batches.push(batch);
-        batch = [];
-        chars = 0;
-      }
-      batch.push(index);
-      chars += cue.text.length;
-    }
-    if (batch.length) batches.push(batch);
+  private shouldSkipTranslation(text: string): boolean {
+    const to = normalizeLang(this.ctx.config.targetLanguage);
+    if (to === "auto") return true;
+    return isParagraphTargetLanguage(
+      text,
+      to,
+      this.ctx.config.translationLanguagePairs ?? [],
+    );
+  }
 
-    for (const item of batches) {
+  private isEligible(
+    cue: BilingualSubtitleCue | undefined,
+    failedInPass?: WeakSet<BilingualSubtitleCue>,
+    now = Date.now(),
+  ): cue is BilingualSubtitleCue {
+    if (
+      cue === undefined ||
+      cue.translation !== undefined ||
+      this.skipped.has(cue) ||
+      this.translating.has(cue)
+    ) {
+      return false;
+    }
+    if (failedInPass?.has(cue)) return false;
+    if ((this.failureCount.get(cue) ?? 0) >= MAX_RETRIES_PER_CUE) return false;
+    if ((this.failedUntil.get(cue) ?? 0) > now) return false;
+    return true;
+  }
+
+  private pickNextIndex(
+    includeOutsideWindow: boolean,
+    failedInPass?: WeakSet<BilingualSubtitleCue>,
+  ): number {
+    const now = Date.now();
+    const t = this.currentPlayheadSec;
+    const windowStart = Math.max(0, t - PLAYHEAD_LOOKBACK_SECONDS);
+    const windowEnd = t + this.rollingWindowSeconds;
+
+    // 1. Prioritize cues at or immediately ahead of playhead within [t, t + rollingWindow].
+    for (let i = 0; i < this.cues.length; i += 1) {
+      const cue = this.cues[i];
+      if (!this.isEligible(cue, failedInPass, now)) continue;
+      if (cue.end >= t && cue.start <= windowEnd) return i;
+    }
+
+    // 2. Prioritize cues in the recent lookback window [t - 5s, t), closest first.
+    for (let i = this.cues.length - 1; i >= 0; i -= 1) {
+      const cue = this.cues[i];
+      if (!this.isEligible(cue, failedInPass, now)) continue;
+      if (cue.end >= windowStart && cue.end < t) return i;
+    }
+
+    if (!includeOutsideWindow) return -1;
+
+    // 3. Backfill cues after the priority window in chronological order.
+    for (let i = 0; i < this.cues.length; i += 1) {
+      const cue = this.cues[i];
+      if (!this.isEligible(cue, failedInPass, now)) continue;
+      if (cue.start > windowEnd) return i;
+    }
+
+    // 4. Backfill earlier cues before the lookback window.
+    for (let i = 0; i < this.cues.length; i += 1) {
+      const cue = this.cues[i];
+      if (!this.isEligible(cue, failedInPass, now)) continue;
+      if (cue.end < windowStart) return i;
+    }
+
+    return -1;
+  }
+
+  private async runWorkers(
+    generation: number,
+    includeOutsideWindow: boolean,
+  ): Promise<void> {
+    if (generation !== this.generation) return;
+
+    while (this.activeWorkers >= MAX_CONCURRENT_TRANSLATIONS) {
+      if (includeOutsideWindow) return;
+      if (!this.activeRunPromise) return;
+      await this.activeRunPromise;
       if (generation !== this.generation) return;
-      let cursor = 0;
-      const workerCount = Math.min(MAX_CONCURRENT_TRANSLATIONS, item.length);
-      const runWorker = async (): Promise<void> => {
-        while (cursor < item.length) {
-          if (generation !== this.generation) return;
-          const index = item[cursor++]!;
+    }
+
+    const availableSlots = MAX_CONCURRENT_TRANSLATIONS - this.activeWorkers;
+    if (availableSlots <= 0) return;
+
+    const failedInPass = new WeakSet<BilingualSubtitleCue>();
+    const now = Date.now();
+    let eligibleCount = 0;
+    for (const cue of this.cues) {
+      if (this.isEligible(cue, failedInPass, now)) eligibleCount += 1;
+    }
+    if (eligibleCount === 0) return;
+
+    const workerCount = Math.min(availableSlots, eligibleCount);
+    const runWorker = async (): Promise<void> => {
+      this.activeWorkers += 1;
+      try {
+        while (generation === this.generation) {
+          const allowBackfill = includeOutsideWindow && this.preTranslation;
+          const index = this.pickNextIndex(allowBackfill, failedInPass);
+          if (index < 0) return;
           const cue = this.cues[index];
-          if (!cue || cue.translation !== undefined) continue;
+          if (!cue) return;
+          if (this.shouldSkipTranslation(cue.text)) {
+            this.skipped.add(cue);
+            continue;
+          }
+          this.translating.add(cue);
           try {
             const translation = await this.translate(cue.text);
-            if (generation === this.generation && this.cues[index] === cue) {
+            if (generation === this.generation && this.cues.includes(cue)) {
               cue.translation = translation;
+              this.completedSinceEmit += 1;
+              if (this.completedSinceEmit >= PROGRESSIVE_EMIT_BATCH_SIZE) {
+                this.completedSinceEmit = 0;
+                this.emit();
+              }
             }
           } catch {
-            // A failed cue remains untranslated and can be retried on the next window update.
+            // Back off failed cues for this pass and enforce cooldown + retry cap
+            // to prevent tight retry loops while allowing bounded recovery on later windows.
+            failedInPass.add(cue);
+            const failures = (this.failureCount.get(cue) ?? 0) + 1;
+            this.failureCount.set(cue, failures);
+            this.failedUntil.set(cue, Date.now() + FAILED_CUE_COOLDOWN_MS);
+          } finally {
+            this.translating.delete(cue);
           }
         }
-      };
-      await Promise.all(
-        Array.from({ length: workerCount }, () => runWorker()),
-      );
-      if (generation !== this.generation) return;
-      this.emit();
+      } finally {
+        this.activeWorkers -= 1;
+      }
+    };
+
+    const runPromise = Promise.all(
+      Array.from({ length: workerCount }, () => runWorker()),
+    ).then(() => {
+      if (generation === this.generation && this.completedSinceEmit > 0) {
+        this.completedSinceEmit = 0;
+        this.emit();
+      }
+    });
+    this.activeRunPromise = runPromise;
+    try {
+      await runPromise;
+    } finally {
+      if (this.activeRunPromise === runPromise) {
+        this.activeRunPromise = null;
+      }
     }
   }
 
   private translate(text: string): Promise<string> {
+    if (this.shouldSkipTranslation(text)) return Promise.resolve("");
     const from = this.ctx.config.sourceLanguage;
     const to = this.ctx.config.targetLanguage;
     const key = `${from}\u0000${to}\u0000${text}`;

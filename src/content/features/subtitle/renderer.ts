@@ -3,15 +3,115 @@ import type {
   SubtitleConfig,
 } from "../../../shared/subtitle-types";
 
-interface NativeTrackState {
-  track: TextTrack;
-  mode: TextTrackMode;
+export const NATIVE_DOM_CAPTION_SELECTORS: readonly string[] = [
+  // YouTube
+  ".ytp-caption-window-container",
+  ".caption-window",
+  // Netflix
+  ".player-timedtext",
+  // Bilibili
+  ".bpx-player-subtitle-panel-text",
+  ".bpx-player-subtitle-wrap",
+  ".bilibili-player-video-subtitle",
+  // Prime Video
+  ".atvwebplayersdk-captions-overlay",
+  // Disney+
+  ".dss-hls-subtitle-overlay",
+  // HBO Max / Shaka
+  '[data-testid="CueBoxContainer"]',
+  ".shaka-text-container",
+  // Hulu
+  ".CaptionBox",
+  // Video.js / Udemy / Coursera
+  ".vjs-text-track-display",
+  '[data-purpose="captions-cue-text"]',
+  // Vimeo
+  ".vp-captions",
+  // Twitch
+  ".player-captions-container",
+  // JW Player
+  ".jw-captions",
+  // Plyr
+  ".plyr__captions",
+  // Bitmovin
+  ".bmpui-ui-subtitle-overlay",
+  ".bmpui-ui-viu-subtitle-overlay",
+  // edX / Vidstack / Kaltura
+  ".closed-captions",
+  ".vds-captions",
+  ".playkit-subtitles",
+];
+
+const NATIVE_CAPTIONS_STYLE_ATTR = "hide-native-captions";
+const NATIVE_CAPTIONS_HTML_ATTR = "data-imt-hide-native-captions";
+
+const NATIVE_DOM_CAPTION_HIDE_CSS = `${NATIVE_DOM_CAPTION_SELECTORS.map(
+  (selector) => `html[${NATIVE_CAPTIONS_HTML_ATTR}="true"] ${selector}`,
+).join(",\n")} {\n  opacity: 0 !important;\n  visibility: hidden !important;\n  pointer-events: none !important;\n}`;
+
+const nativeDomSuppressionCounts = new WeakMap<Document, number>();
+
+function acquireNativeDomCaptionSuppression(doc: Document): void {
+  const next = (nativeDomSuppressionCounts.get(doc) ?? 0) + 1;
+  nativeDomSuppressionCounts.set(doc, next);
+  doc.documentElement?.setAttribute(NATIVE_CAPTIONS_HTML_ATTR, "true");
+  const existing = doc.querySelector<HTMLStyleElement>(
+    `style[data-imt="${NATIVE_CAPTIONS_STYLE_ATTR}"]`,
+  );
+  if (!existing) {
+    const mountTarget = doc.head ?? doc.documentElement;
+    if (mountTarget) {
+      const style = doc.createElement("style");
+      style.dataset.imt = NATIVE_CAPTIONS_STYLE_ATTR;
+      style.textContent = NATIVE_DOM_CAPTION_HIDE_CSS;
+      mountTarget.appendChild(style);
+    }
+  }
+}
+
+function releaseNativeDomCaptionSuppression(doc: Document): void {
+  const prev = nativeDomSuppressionCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    nativeDomSuppressionCounts.delete(doc);
+    doc.documentElement?.removeAttribute(NATIVE_CAPTIONS_HTML_ATTR);
+    doc
+      .querySelector(`style[data-imt="${NATIVE_CAPTIONS_STYLE_ATTR}"]`)
+      ?.remove();
+  } else {
+    nativeDomSuppressionCounts.set(doc, next);
+  }
+}
+
+/** Check whether `node` is a descendant of `root`, traversing open/closed shadow hosts. */
+export function isDescendantThroughShadow(
+  root: Node,
+  node: Node | null,
+): boolean {
+  let current: Node | null = node;
+  while (current) {
+    if (current === root) return true;
+    current =
+      current.parentNode ??
+      (current.nodeType === 11 ? (current as ShadowRoot).host : null);
+  }
+  return false;
+}
+
+function getFullscreenElement(doc: Document): Element | null {
+  return (
+    doc.fullscreenElement ??
+    (doc as Document & { webkitFullscreenElement?: Element | null })
+      .webkitFullscreenElement ??
+    null
+  );
 }
 
 export interface SubtitleRendererOptions {
   experimental?: boolean;
   experimentalLabel?: string;
   onStyleChange?(style: SubtitleConfig): void;
+  onClose?(): void;
 }
 
 /** Convert a six-digit CSS hex color and opacity to rgba. */
@@ -27,10 +127,11 @@ export class SubtitleRenderer {
 
   private readonly root: ShadowRoot;
   private readonly box: HTMLElement;
+  private readonly closeButton: HTMLButtonElement;
   private readonly sourceLine: HTMLElement;
   private readonly translationLine: HTMLElement;
   private readonly badge: HTMLElement;
-  private readonly nativeTracks: NativeTrackState[] = [];
+  private readonly nativeTrackModes = new Map<TextTrack, TextTrackMode>();
   private readonly resizeObserver?: ResizeObserver;
   private cues: readonly BilingualSubtitleCue[] = [];
   private style: SubtitleConfig;
@@ -38,6 +139,10 @@ export class SubtitleRenderer {
   private validUntil = Number.NaN;
   private lastRenderKey = "";
   private frame?: number;
+  private placementFrame?: number;
+  private visible = true;
+  private disposed = false;
+  private nativeCaptionsSuppressed = false;
   private drag?: {
     startX: number;
     startY: number;
@@ -66,12 +171,21 @@ export class SubtitleRenderer {
       .source, .translation { display: block; }
       .badge { position: absolute; right: 6px; top: -20px; border-radius: 3px; padding: 1px 4px; background: #b45309; color: white; font: 10px/1.4 system-ui, sans-serif; }
       .badge[hidden] { display: none; }
+      .close-btn { position: absolute; top: -10px; right: -10px; width: 20px; height: 20px; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 999px; padding: 0; background: rgba(20, 20, 20, 0.85); color: #fff; font: 600 13px/18px system-ui, sans-serif; text-align: center; cursor: pointer; opacity: 0; transition: opacity 150ms ease, background 150ms ease; pointer-events: auto; }
+      .caption:hover .close-btn, .close-btn:focus-visible { opacity: 1; }
+      .close-btn:hover { background: rgba(181, 73, 53, 0.95); }
     `;
     const frame = document.createElement("div");
     frame.className = "frame";
     this.box = document.createElement("div");
     this.box.className = "caption";
     this.box.hidden = true;
+    this.closeButton = document.createElement("button");
+    this.closeButton.className = "close-btn";
+    this.closeButton.type = "button";
+    this.closeButton.title = "Hide subtitles";
+    this.closeButton.setAttribute("aria-label", "Hide subtitles");
+    this.closeButton.textContent = "×";
     this.badge = document.createElement("span");
     this.badge.className = "badge";
     this.badge.hidden = !options.experimental;
@@ -80,12 +194,17 @@ export class SubtitleRenderer {
     this.sourceLine.className = "source";
     this.translationLine = document.createElement("span");
     this.translationLine.className = "translation";
-    this.box.append(this.badge, this.sourceLine, this.translationLine);
+    this.box.append(
+      this.closeButton,
+      this.badge,
+      this.sourceLine,
+      this.translationLine,
+    );
     frame.append(this.box);
     this.root.append(sheet, frame);
     document.documentElement.append(this.host);
 
-    this.hideNativeTracks();
+    this.setNativeCaptionsSuppressed(true);
     this.applyStyle();
     this.updatePlacement();
     this.media.addEventListener("timeupdate", this.onTimeUpdate);
@@ -93,14 +212,60 @@ export class SubtitleRenderer {
     this.media.addEventListener("play", this.onPlay);
     this.media.addEventListener("pause", this.onPause);
     window.addEventListener("resize", this.onPlacementChange);
-    window.addEventListener("scroll", this.onPlacementChange, true);
+    window.addEventListener("scroll", this.onPlacementChange, {
+      capture: true,
+      passive: true,
+    });
     document.addEventListener("fullscreenchange", this.onPlacementChange);
+    document.addEventListener("webkitfullscreenchange", this.onPlacementChange);
+    this.closeButton.addEventListener("pointerdown", this.onClosePointerDown);
+    this.closeButton.addEventListener("click", this.onCloseClick);
     this.box.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.updatePlacement());
       this.resizeObserver.observe(media);
+    }
+    if (!this.media.paused && !this.media.ended) {
+      this.startFrame();
+    }
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.host.style.display = visible ? "" : "none";
+    this.setNativeCaptionsSuppressed(visible);
+    if (!visible) {
+      this.stopFrame();
+      return;
+    }
+    this.updatePlacement();
+    this.renderAt(this.media.currentTime, true);
+    if (!this.media.paused && !this.media.ended) {
+      this.startFrame();
+    }
+  }
+
+  setNativeCaptionsSuppressed(suppressed: boolean): void {
+    if (suppressed === this.nativeCaptionsSuppressed) return;
+    this.nativeCaptionsSuppressed = suppressed;
+    const doc = this.media.ownerDocument ?? document;
+    const textTracks = this.media.textTracks;
+    if (suppressed) {
+      this.hideNativeTracks();
+      if (textTracks && typeof textTracks.addEventListener === "function") {
+        textTracks.addEventListener("addtrack", this.onTextTracksChanged);
+        textTracks.addEventListener("change", this.onTextTracksChanged);
+      }
+      acquireNativeDomCaptionSuppression(doc);
+    } else {
+      if (textTracks && typeof textTracks.removeEventListener === "function") {
+        textTracks.removeEventListener("addtrack", this.onTextTracksChanged);
+        textTracks.removeEventListener("change", this.onTextTracksChanged);
+      }
+      this.restoreNativeTracks();
+      releaseNativeDomCaptionSuppression(doc);
     }
   }
 
@@ -148,24 +313,34 @@ export class SubtitleRenderer {
     const sourceText = active.map((cue) => cue.text).join("\n");
     const translatedParts = active
       .map((cue) => cue.translation)
-      .filter((part): part is string => part !== undefined);
+      .filter((part): part is string => part !== undefined && part.length > 0);
     const translationText = translatedParts.join("\n");
     const renderKey = `${this.style.mode}\u0000${active.length}\u0000${sourceText}\u0000${translationText}`;
     if (!force && renderKey === this.lastRenderKey) return;
     this.lastRenderKey = renderKey;
 
-    this.box.hidden = active.length === 0;
-    if (!active.length) return;
+    const hideSource = this.style.mode === "translation-only";
+    const hideTranslation =
+      this.style.mode === "source-only" || translationText.length === 0;
+    const hasVisibleContent =
+      (!hideSource && Boolean(sourceText)) ||
+      (!hideTranslation && Boolean(translationText));
+    this.box.hidden = !hasVisibleContent;
+    if (!hasVisibleContent) return;
 
     this.sourceLine.textContent = sourceText;
     this.translationLine.textContent = translationText;
-    this.sourceLine.hidden = this.style.mode === "translation-only";
-    this.translationLine.hidden =
-      this.style.mode === "source-only" || translatedParts.length === 0;
+    this.sourceLine.hidden = hideSource;
+    this.translationLine.hidden = hideTranslation;
   }
 
   dispose(): void {
+    this.disposed = true;
     this.stopFrame();
+    if (this.placementFrame !== undefined) {
+      cancelAnimationFrame(this.placementFrame);
+      this.placementFrame = undefined;
+    }
     this.resizeObserver?.disconnect();
     this.media.removeEventListener("timeupdate", this.onTimeUpdate);
     this.media.removeEventListener("seeking", this.onTimeUpdate);
@@ -174,16 +349,16 @@ export class SubtitleRenderer {
     window.removeEventListener("resize", this.onPlacementChange);
     window.removeEventListener("scroll", this.onPlacementChange, true);
     document.removeEventListener("fullscreenchange", this.onPlacementChange);
+    document.removeEventListener(
+      "webkitfullscreenchange",
+      this.onPlacementChange,
+    );
+    this.closeButton.removeEventListener("pointerdown", this.onClosePointerDown);
+    this.closeButton.removeEventListener("click", this.onCloseClick);
     this.box.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
-    for (const { track, mode } of this.nativeTracks) {
-      try {
-        track.mode = mode;
-      } catch {
-        // A detached native track may reject writes.
-      }
-    }
+    this.setNativeCaptionsSuppressed(false);
     this.host.remove();
   }
 
@@ -192,20 +367,36 @@ export class SubtitleRenderer {
   };
 
   private readonly onPlay = (): void => {
-    const tick = (): void => {
-      this.renderAt(this.media.currentTime);
-      if (!this.media.paused) this.frame = requestAnimationFrame(tick);
-    };
-    this.stopFrame();
-    tick();
+    this.startFrame();
   };
 
   private readonly onPause = (): void => this.stopFrame();
 
-  private readonly onPlacementChange = (): void => this.updatePlacement();
+  private readonly onPlacementChange = (): void => {
+    if (this.disposed || this.placementFrame !== undefined) return;
+    this.placementFrame = requestAnimationFrame(() => {
+      this.placementFrame = undefined;
+      if (!this.disposed) this.updatePlacement();
+    });
+  };
+
+  private readonly onTextTracksChanged = (): void => {
+    if (!this.nativeCaptionsSuppressed || this.disposed) return;
+    this.hideNativeTracks();
+  };
+
+  private readonly onClosePointerDown = (event: PointerEvent): void => {
+    event.stopPropagation();
+  };
+
+  private readonly onCloseClick = (event: MouseEvent): void => {
+    event.stopPropagation();
+    event.preventDefault();
+    this.options.onClose?.();
+  };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.target === this.closeButton) return;
     event.preventDefault();
     this.drag = {
       startX: event.clientX,
@@ -217,8 +408,11 @@ export class SubtitleRenderer {
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (!this.drag) return;
-    this.style.offsetX = this.drag.offsetX + event.clientX - this.drag.startX;
-    this.style.offsetY = this.drag.offsetY + event.clientY - this.drag.startY;
+    const rawX = this.drag.offsetX + event.clientX - this.drag.startX;
+    const rawY = this.drag.offsetY + event.clientY - this.drag.startY;
+    const bounds = this.getDragBounds();
+    this.style.offsetX = Math.min(bounds.maxX, Math.max(bounds.minX, rawX));
+    this.style.offsetY = Math.min(bounds.maxY, Math.max(bounds.minY, rawY));
     this.applyStyle();
   };
 
@@ -228,22 +422,95 @@ export class SubtitleRenderer {
     this.options.onStyleChange?.({ ...this.style });
   };
 
+  private getDragBounds(): {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } {
+    const hostRect = this.host.getBoundingClientRect();
+    const parsedWidth = Number.parseFloat(this.host.style.width) || 0;
+    const parsedHeight = Number.parseFloat(this.host.style.height) || 0;
+    const hostWidth =
+      hostRect.width || parsedWidth || Math.max(200, window.innerWidth);
+    const hostHeight =
+      hostRect.height || parsedHeight || Math.max(120, window.innerHeight);
+
+    const boxRect = this.box.getBoundingClientRect();
+    const boxWidth = Math.min(boxRect.width || 0, hostWidth);
+    const boxHeight = Math.min(boxRect.height || 0, hostHeight);
+
+    const maxHalfX = Math.max(0, (hostWidth - boxWidth) / 2);
+    let minY: number;
+    let maxY: number;
+    if (this.style.position === "top") {
+      const anchorY = hostHeight * 0.08;
+      minY = -anchorY;
+      maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
+    } else if (this.style.position === "center") {
+      const anchorY = hostHeight * 0.46;
+      minY = -anchorY;
+      maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
+    } else {
+      const bottomMargin = hostHeight * 0.08;
+      maxY = bottomMargin;
+      minY = Math.min(maxY, -(hostHeight - bottomMargin - boxHeight));
+    }
+
+    return { minX: -maxHalfX, maxX: maxHalfX, minY, maxY };
+  }
+
+  private startFrame(): void {
+    if (!this.visible || this.disposed) return;
+    const tick = (): void => {
+      if (!this.visible || this.disposed) {
+        this.frame = undefined;
+        return;
+      }
+      this.renderAt(this.media.currentTime);
+      if (!this.media.paused && !this.media.ended) {
+        this.frame = requestAnimationFrame(tick);
+      } else {
+        this.frame = undefined;
+      }
+    };
+    this.stopFrame();
+    tick();
+  }
+
   private stopFrame(): void {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.frame = undefined;
   }
 
   private hideNativeTracks(): void {
-    for (let index = 0; index < this.media.textTracks.length; index += 1) {
-      const track = this.media.textTracks[index];
+    const textTracks = this.media.textTracks;
+    if (!textTracks) return;
+    for (let index = 0; index < textTracks.length; index += 1) {
+      const track = textTracks[index];
       if (!track) continue;
-      this.nativeTracks.push({ track, mode: track.mode });
-      try {
-        track.mode = "hidden";
-      } catch {
-        // Some managed players expose a read-only TextTrack.
+      if (!this.nativeTrackModes.has(track)) {
+        this.nativeTrackModes.set(track, track.mode);
+      }
+      if (track.mode !== "hidden") {
+        try {
+          track.mode = "hidden";
+        } catch {
+          // Some managed players expose a read-only TextTrack.
+        }
       }
     }
+  }
+
+  private restoreNativeTracks(): void {
+    for (const [track, mode] of this.nativeTrackModes) {
+      try {
+        track.mode = mode;
+      } catch {
+        // A detached native track may reject writes.
+      }
+    }
+    this.nativeTrackModes.clear();
   }
 
   private applyStyle(): void {
@@ -264,11 +531,14 @@ export class SubtitleRenderer {
   }
 
   private updatePlacement(): void {
-    const fullscreen = document.fullscreenElement;
+    const doc = this.media.ownerDocument ?? document;
+    const fullscreen = getFullscreenElement(doc);
     const container =
-      fullscreen && fullscreen !== this.media && fullscreen.contains(this.media)
+      fullscreen &&
+      fullscreen !== this.media &&
+      isDescendantThroughShadow(fullscreen, this.media)
         ? fullscreen
-        : document.documentElement;
+        : doc.documentElement;
     if (this.host.parentElement !== container) container.append(this.host);
     const rect = this.media.getBoundingClientRect();
     const audioOnly = this.media instanceof HTMLAudioElement;

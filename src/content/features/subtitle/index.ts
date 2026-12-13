@@ -1,24 +1,27 @@
 import browser from "webextension-polyfill";
 
+import { isSameLang, normalizeLang } from "../../../shared/lang";
 import {
   DEFAULT_SUBTITLE_CONFIG,
   type BilingualSubtitleCue,
   type SubtitleConfig,
   type SubtitleCue,
 } from "../../../shared/subtitle-types";
-import type { FeatureContext } from "../context";
+import type { LangCode } from "../../../shared/types";
 import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
+import { detectTextLanguage } from "../../extract/language";
+import type { FeatureContext } from "../context";
 import {
   matchingSubtitleAdapters,
   SubtitleCaptureHub,
   type SubtitleCueTrack,
 } from "./adapters";
+import { initVideoAsrOverlay, showSubtitleNotice } from "./asr-overlay";
 import {
   disposeEarlySubtitleCapture,
   installCaptureBridge,
   requestYouTubeCaptionProbe,
 } from "./capture-bridge";
-import { initVideoAsrOverlay, showSubtitleNotice } from "./asr-overlay";
 import { SubtitleEngine } from "./engine";
 import { subtitleText } from "./i18n";
 import { initLiveDomSubtitles } from "./live-dom";
@@ -28,6 +31,8 @@ import { SubtitleRenderer } from "./renderer";
 export const TOGGLE_SUBTITLE_PRETRANSLATION_MESSAGE =
   "toggleVideoSubtitlePreTranslation";
 export const YOUTUBE_INITIAL_CC_FALLBACK_DELAY_MS = 2_500;
+
+export type SubtitleDisposer = (() => void) & { refresh?: () => void };
 
 const DOMESTIC_CHINESE_VIDEO_SITES = [
   "bilibili.com",
@@ -106,6 +111,60 @@ function extractYouTubeVideoId(href: string): string | undefined {
   }
 }
 
+function getSpaUrlKey(href: string): string {
+  try {
+    const parsed = new URL(href);
+    const hashRoute = parsed.hash.startsWith("#/") ? parsed.hash : "";
+    return `${parsed.origin}${parsed.pathname}${parsed.search}${hashRoute}`;
+  } catch {
+    return href.split("#")[0] ?? href;
+  }
+}
+
+function resolveTrackLanguage(
+  track: SubtitleCueTrack,
+  trackUrl?: string,
+): LangCode {
+  if (trackUrl) {
+    try {
+      const parsed = new URL(trackUrl, window.location.href);
+      const tlang = parsed.searchParams.get("tlang");
+      if (tlang) {
+        const normalizedTlang = normalizeLang(tlang);
+        if (normalizedTlang !== "auto") return normalizedTlang;
+      }
+    } catch {
+      // Ignore malformed track URLs.
+    }
+  }
+
+  if (track.lang) {
+    const fromMeta = normalizeLang(track.lang);
+    if (fromMeta !== "auto") return fromMeta;
+  }
+
+  if (trackUrl) {
+    try {
+      const parsed = new URL(trackUrl, window.location.href);
+      const urlLang = parsed.searchParams.get("lang");
+      if (urlLang) {
+        const normalizedUrlLang = normalizeLang(urlLang);
+        if (normalizedUrlLang !== "auto") return normalizedUrlLang;
+      }
+    } catch {
+      // Ignore malformed track URLs.
+    }
+  }
+
+  const sample = track.cues
+    .slice(0, 15)
+    .map((cue) => cue.text)
+    .join(" ")
+    .trim();
+  if (!sample) return "auto";
+  return detectTextLanguage(sample);
+}
+
 export interface SubtitleSession {
   engine: SubtitleEngine;
   renderer: SubtitleRenderer;
@@ -117,6 +176,7 @@ export interface SubtitleSession {
   visible: boolean;
   setTimeOffset(offsetSec: number): void;
   setVisible(visible: boolean): void;
+  syncAdVisibility?(): void;
   dispose(): void;
 }
 
@@ -179,13 +239,14 @@ function persistConfig(config: SubtitleConfig): void {
 }
 
 /** Initialize network and TextTrack subtitle adapters for the current page. */
-export function initSubtitles(ctx: FeatureContext): () => void {
+export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
   setUiLocaleOverride(ctx.config.uiLanguage);
   let config = resolveConfig(ctx);
   const hostname = window.location.hostname;
-  const isYouTube = /(^|\.)youtube\.com$|(^|\.)youtubekids\.com$/.test(
-    hostname,
-  );
+  const isYouTube =
+    /(^|\.)youtube\.com$|(^|\.)youtubekids\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtubeeducation\.com$/.test(
+      hostname,
+    );
   const isNeverSite = matchesSubtitleSiteList(
     hostname,
     ctx.config.neverTranslateSites,
@@ -198,8 +259,26 @@ export function initSubtitles(ctx: FeatureContext): () => void {
   const adapters = matchingSubtitleAdapters(window.location.href);
   const captureHub = new SubtitleCaptureHub();
   const sessions = new Map<HTMLMediaElement, SubtitleSession>();
+  let userHiddenByMedia = new WeakMap<HTMLMediaElement, boolean>();
   const unsubscribers: Array<() => void> = [];
   let activeMedia: HTMLMediaElement | null = null;
+  let lastCaptureByAdapter: { adapterId: string; url: string } | null = null;
+
+  const isUserHidden = (media: HTMLMediaElement): boolean =>
+    userHiddenByMedia.get(media) ?? false;
+
+  const setUserHidden = (media: HTMLMediaElement, hidden: boolean): void => {
+    userHiddenByMedia.set(media, hidden);
+  };
+
+  const findSessionMedia = (
+    targetSession: SubtitleSession,
+  ): HTMLMediaElement | undefined => {
+    for (const [media, session] of sessions) {
+      if (session === targetSession) return media;
+    }
+    return undefined;
+  };
 
   const getActiveSession = (): SubtitleSession | undefined => {
     if (activeMedia && sessions.has(activeMedia)) {
@@ -221,8 +300,16 @@ export function initSubtitles(ctx: FeatureContext): () => void {
   let currentYouTubeVideoId = isYouTube
     ? extractYouTubeVideoId(window.location.href)
     : undefined;
+  let currentNonYtUrlKey = getSpaUrlKey(window.location.href);
   let capturedForCurrentVideo = false;
+  let youtubeAdShowing = false;
   const probedYouTubeKeys = new Set<string>();
+
+  let observedCcButton: HTMLElement | null = null;
+  let ccButtonObserver: MutationObserver | null = null;
+  let observedPlayerEl: HTMLElement | null = null;
+  let adPlayerObserver: MutationObserver | null = null;
+  let youtubeMountObserver: MutationObserver | null = null;
 
   const clearPendingMediaObserver = (): void => {
     pendingMediaObserver?.disconnect();
@@ -232,6 +319,17 @@ export function initSubtitles(ctx: FeatureContext): () => void {
   const clearDetachObserver = (): void => {
     detachObserver?.disconnect();
     detachObserver = null;
+  };
+
+  const clearYouTubeObservers = (): void => {
+    ccButtonObserver?.disconnect();
+    ccButtonObserver = null;
+    observedCcButton = null;
+    adPlayerObserver?.disconnect();
+    adPlayerObserver = null;
+    observedPlayerEl = null;
+    youtubeMountObserver?.disconnect();
+    youtubeMountObserver = null;
   };
 
   const pruneDetachedSessions = (): void => {
@@ -279,17 +377,205 @@ export function initSubtitles(ctx: FeatureContext): () => void {
     }
   };
 
+  const scheduleYouTubeCcFallback = (allowMissingButtonRetry = true): void => {
+    if (!isYouTube || disposed) return;
+    clearYouTubeFallbackTimer();
+    youtubeFallbackTimer = setTimeout(() => {
+      youtubeFallbackTimer = undefined;
+      if (
+        disposed ||
+        capturedForCurrentVideo ||
+        sessions.size > 0 ||
+        youtubeAdShowing
+      ) {
+        return;
+      }
+      const ccButton = document.querySelector<HTMLElement>(
+        ".ytp-subtitles-button",
+      );
+      if (!ccButton) {
+        if (allowMissingButtonRetry) {
+          scheduleYouTubeCcFallback(false);
+        }
+        return;
+      }
+      if (ccButton.getAttribute("aria-pressed") !== "true") return;
+      const probeKey = currentYouTubeVideoId ?? window.location.href;
+      if (probedYouTubeKeys.has(probeKey)) return;
+      probedYouTubeKeys.add(probeKey);
+      requestYouTubeCaptionProbe(currentYouTubeVideoId);
+    }, YOUTUBE_INITIAL_CC_FALLBACK_DELAY_MS);
+  };
+
+  const handleYouTubeCcStateChange = (ccBtn: HTMLElement): void => {
+    if (disposed) return;
+    const pressed = ccBtn.getAttribute("aria-pressed");
+    if (pressed === "false") {
+      for (const [media, session] of sessions) {
+        setUserHidden(media, true);
+        if (session.visible) session.setVisible(false);
+      }
+    } else if (pressed === "true") {
+      for (const [media, session] of sessions) {
+        setUserHidden(media, false);
+        if (!session.visible) session.setVisible(true);
+      }
+    }
+  };
+
+  const checkYouTubeAdState = (playerEl: HTMLElement | null): void => {
+    const nextAdShowing = Boolean(
+      playerEl &&
+        (playerEl.classList.contains("ad-showing") ||
+          playerEl.classList.contains("ad-interrupting")),
+    );
+    if (nextAdShowing === youtubeAdShowing) return;
+    youtubeAdShowing = nextAdShowing;
+    for (const session of sessions.values()) {
+      session.syncAdVisibility?.();
+    }
+    if (!nextAdShowing && !capturedForCurrentVideo && sessions.size === 0) {
+      scheduleYouTubeCcFallback(true);
+    }
+  };
+
+  const syncYouTubeObservers = (): void => {
+    if (!isYouTube || disposed) return;
+
+    if (observedCcButton && !observedCcButton.isConnected) {
+      ccButtonObserver?.disconnect();
+      ccButtonObserver = null;
+      observedCcButton = null;
+    }
+    const ccBtn = document.querySelector<HTMLElement>(".ytp-subtitles-button");
+    if (ccBtn && ccBtn !== observedCcButton) {
+      ccButtonObserver?.disconnect();
+      observedCcButton = ccBtn;
+      ccButtonObserver = new MutationObserver(() => {
+        if (!disposed) handleYouTubeCcStateChange(ccBtn);
+      });
+      ccButtonObserver.observe(ccBtn, {
+        attributes: true,
+        attributeFilter: ["aria-pressed"],
+      });
+    }
+
+    if (observedPlayerEl && !observedPlayerEl.isConnected) {
+      adPlayerObserver?.disconnect();
+      adPlayerObserver = null;
+      observedPlayerEl = null;
+    }
+    const playerEl =
+      (window.location.pathname.startsWith("/shorts/")
+        ? document.querySelector<HTMLElement>("#shorts-player")
+        : null) ??
+      document.querySelector<HTMLElement>("#movie_player, .html5-video-player");
+    if (!playerEl) {
+      adPlayerObserver?.disconnect();
+      adPlayerObserver = null;
+      observedPlayerEl = null;
+      checkYouTubeAdState(null);
+    } else if (playerEl !== observedPlayerEl) {
+      adPlayerObserver?.disconnect();
+      observedPlayerEl = playerEl;
+      adPlayerObserver = new MutationObserver(() => {
+        if (!disposed) checkYouTubeAdState(playerEl);
+      });
+      adPlayerObserver.observe(playerEl, {
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+      checkYouTubeAdState(playerEl);
+    }
+
+    if (observedCcButton && observedPlayerEl) {
+      youtubeMountObserver?.disconnect();
+      youtubeMountObserver = null;
+    } else if (!youtubeMountObserver && document.documentElement) {
+      youtubeMountObserver = new MutationObserver(() => {
+        if (disposed) {
+          youtubeMountObserver?.disconnect();
+          youtubeMountObserver = null;
+          return;
+        }
+        syncYouTubeObservers();
+      });
+      youtubeMountObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+    }
+  };
+
   const acceptTrack = (track: SubtitleCueTrack): void => {
     if (disposed || !track.cues.length) return;
     pruneDetachedSessions();
+
+    const effectiveUrl =
+      track.url ??
+      (lastCaptureByAdapter?.adapterId === track.adapterId
+        ? lastCaptureByAdapter.url
+        : undefined);
+
+    // P0-7: Reject YouTube ad/prefetch subtitle captures belonging to a different video ID.
+    const isYouTubeAdapter =
+      track.adapterId === "youtube" ||
+      track.adapterId === "youtube-subtitle" ||
+      track.adapterId === "youtubeeducation";
+    if (isYouTubeAdapter && effectiveUrl && currentYouTubeVideoId) {
+      try {
+        const capturedVideoId = new URL(
+          effectiveUrl,
+          window.location.href,
+        ).searchParams.get("v");
+        if (capturedVideoId && capturedVideoId !== currentYouTubeVideoId) {
+          return;
+        }
+      } catch {
+        // Ignore malformed track URLs.
+      }
+    }
+
     capturedForCurrentVideo = true;
     clearYouTubeFallbackTimer();
+    if (isYouTube) syncYouTubeObservers();
+
     const media =
       track.media ??
       document.querySelector<HTMLMediaElement>("video, audio") ??
       undefined;
+
+    // P0-2: Skip same-language / Chinese-variant tracks (except user-triggered BYOK ASR).
+    if (track.adapterId !== "byok-asr") {
+      const target = normalizeLang(ctx.config.targetLanguage);
+      if (target !== "auto") {
+        const detectedLang = resolveTrackLanguage(track, effectiveUrl);
+        if (
+          detectedLang !== "auto" &&
+          isSameLang(
+            detectedLang,
+            target,
+            ctx.config.translationLanguagePairs ?? [],
+          )
+        ) {
+          pendingTrack = null;
+          clearPendingMediaObserver();
+          if (media) {
+            const existingSameLang = sessions.get(media);
+            if (existingSameLang) {
+              existingSameLang.dispose();
+              sessions.delete(media);
+              if (activeMedia === media) activeMedia = null;
+              if (sessions.size === 0) clearDetachObserver();
+            }
+          }
+          return;
+        }
+      }
+    }
+
     if (!media) {
-      pendingTrack = track;
+      pendingTrack = effectiveUrl ? { ...track, url: effectiveUrl } : track;
       if (!pendingMediaObserver && document.documentElement) {
         pendingMediaObserver = new MutationObserver(() => {
           if (disposed || !pendingTrack) {
@@ -310,13 +596,29 @@ export function initSubtitles(ctx: FeatureContext): () => void {
       }
       return;
     }
+
     pendingTrack = null;
     clearPendingMediaObserver();
     activeMedia = media;
-    const fingerprint = cueFingerprint(track.cues);
+
+    if (track.adapterId === "byok-asr") {
+      setUserHidden(media, false);
+    }
+
     const existing = sessions.get(media);
+    // P1-2: Live / HLS incremental segment append without tearing down the session.
+    if (
+      track.isIncremental &&
+      existing &&
+      existing.adapterId === track.adapterId
+    ) {
+      void existing.engine.appendCues(track.cues).catch(() => undefined);
+      return;
+    }
+
+    const fingerprint = cueFingerprint(track.cues);
     if (existing?.fingerprint === fingerprint) {
-      if (!existing.visible) existing.setVisible(true);
+      // Do NOT resurrect subtitles if the user hid them.
       return;
     }
     existing?.dispose();
@@ -324,31 +626,68 @@ export function initSubtitles(ctx: FeatureContext): () => void {
     const engine = new SubtitleEngine(ctx, {
       preTranslation: config.preTranslation,
     });
+    const initialVisible = !isUserHidden(media);
+    const initialMediaSrc = media.currentSrc || media.getAttribute("src") || "";
+    const initialPageHref = window.location.href;
+
     const renderer = new SubtitleRenderer(media, config, {
       experimental: track.experimental,
       experimentalLabel: subtitleText("experimental"),
       onStyleChange: (style) => {
         config = style;
-        for (const session of sessions.values()) {
-          if (session.renderer !== renderer)
-            session.renderer.updateStyle(style);
+        for (const s of sessions.values()) {
+          if (s.renderer !== renderer) s.renderer.updateStyle(style);
         }
         persistConfig(config);
       },
+      onClose: () => {
+        setUserHidden(media, true);
+        session.setVisible(false);
+      },
     });
+
     const updateRollingWindow = (): void => {
       void engine
         .updateCurrentTime(Math.max(0, media.currentTime - session.offsetSec))
         .catch(() => undefined);
     };
+
     const syncRenderer = (): void => {
       session.latestCues = shiftBilingualCues(
         session.baseCues,
         session.offsetSec,
       );
-      renderer.host.style.display = session.visible ? "" : "none";
-      renderer.setCues(session.visible ? session.latestCues : []);
+      const effectiveVisible = session.visible && !youtubeAdShowing;
+      renderer.setVisible(effectiveVisible);
+      renderer.setNativeCaptionsSuppressed(effectiveVisible);
+      renderer.setCues(effectiveVisible ? session.latestCues : []);
     };
+
+    const onMediaEmptied = (): void => {
+      if (disposed || sessions.get(media) !== session) return;
+      if (youtubeAdShowing) return;
+      if (
+        isYouTube &&
+        extractYouTubeVideoId(window.location.href) === currentYouTubeVideoId
+      ) {
+        return;
+      }
+      const nextSrc = media.currentSrc || media.getAttribute("src") || "";
+      if (!nextSrc || nextSrc === initialMediaSrc) return;
+      if (
+        nextSrc.startsWith("blob:") &&
+        initialMediaSrc.startsWith("blob:") &&
+        window.location.href === initialPageHref
+      ) {
+        return;
+      }
+      session.dispose();
+      sessions.delete(media);
+      userHiddenByMedia.delete(media);
+      if (activeMedia === media) activeMedia = null;
+      if (sessions.size === 0) clearDetachObserver();
+    };
+
     const session: SubtitleSession = {
       engine,
       renderer,
@@ -357,7 +696,7 @@ export function initSubtitles(ctx: FeatureContext): () => void {
       baseCues: track.cues,
       latestCues: track.cues,
       offsetSec: 0,
-      visible: true,
+      visible: initialVisible,
       setTimeOffset: (nextOffsetSec: number) => {
         session.offsetSec = Math.round(nextOffsetSec * 10) / 10;
         syncRenderer();
@@ -367,22 +706,34 @@ export function initSubtitles(ctx: FeatureContext): () => void {
         session.visible = visible;
         syncRenderer();
       },
+      syncAdVisibility: () => {
+        syncRenderer();
+      },
       dispose: () => {
         unsubscribe();
         media.removeEventListener("timeupdate", updateRollingWindow);
         media.removeEventListener("seeking", updateRollingWindow);
+        media.removeEventListener("emptied", onMediaEmptied);
         engine.dispose();
         renderer.dispose();
       },
     };
+
     const unsubscribe = engine.subscribe((cues) => {
       session.baseCues = cues;
       syncRenderer();
     });
     media.addEventListener("timeupdate", updateRollingWindow);
     media.addEventListener("seeking", updateRollingWindow);
+    media.addEventListener("emptied", onMediaEmptied);
     sessions.set(media, session);
     ensureDetachObserver();
+    syncRenderer();
+    // Seed initial playhead before load() so paused videos opened mid-stream
+    // (e.g. ?t=1800) prioritize translating cues around currentTime immediately.
+    void engine
+      .updateCurrentTime(Math.max(0, media.currentTime - session.offsetSec))
+      .catch(() => undefined);
     void engine
       .load(track.cues)
       .then(updateRollingWindow)
@@ -396,9 +747,14 @@ export function initSubtitles(ctx: FeatureContext): () => void {
   const capturePatterns = adapters.flatMap(
     (adapter) => adapter.capturePatterns,
   );
-  const disposeBridge = installCaptureBridge(capturePatterns, (capture) =>
-    captureHub.emit(capture),
-  );
+  const disposeBridge = installCaptureBridge(capturePatterns, (capture) => {
+    lastCaptureByAdapter = { adapterId: capture.adapterId, url: capture.url };
+    try {
+      captureHub.emit(capture);
+    } finally {
+      lastCaptureByAdapter = null;
+    }
+  });
   const isAlwaysSite = matchesSubtitleSiteList(
     hostname,
     ctx.config.alwaysTranslateSites,
@@ -420,70 +776,107 @@ export function initSubtitles(ctx: FeatureContext): () => void {
       const session = sessions.get(media);
       if (!session) return false;
       activeMedia = media;
+      setUserHidden(media, !visible);
       session.setVisible(visible);
       return true;
     },
+    hasNativeSession: (media) => sessions.has(media),
+    isSessionVisible: (media) => sessions.get(media)?.visible ?? false,
     getCurrentCues: (media) => sessions.get(media)?.latestCues ?? [],
   });
 
-  const disposeLiveDom = initLiveDomSubtitles(ctx);
-
-  const scheduleYouTubeCcFallback = (allowMissingButtonRetry = true): void => {
-    if (!isYouTube || disposed) return;
-    clearYouTubeFallbackTimer();
-    youtubeFallbackTimer = setTimeout(() => {
-      youtubeFallbackTimer = undefined;
-      if (disposed || capturedForCurrentVideo || sessions.size > 0) return;
-      const ccButton = document.querySelector<HTMLElement>(
-        ".ytp-subtitles-button",
-      );
-      if (!ccButton) {
-        if (allowMissingButtonRetry) {
-          scheduleYouTubeCcFallback(false);
-        }
-        return;
-      }
-      if (ccButton.getAttribute("aria-pressed") !== "true") return;
-      const probeKey = currentYouTubeVideoId ?? window.location.href;
-      if (probedYouTubeKeys.has(probeKey)) return;
-      probedYouTubeKeys.add(probeKey);
-      requestYouTubeCaptionProbe(currentYouTubeVideoId);
-    }, YOUTUBE_INITIAL_CC_FALLBACK_DELAY_MS);
-  };
+  const disposeLiveDom = initLiveDomSubtitles(ctx, {
+    hasActiveSession: () => [...sessions.values()].some((s) => s.visible),
+  });
 
   const onYouTubeNavigate = (): void => {
     if (!isYouTube || disposed) return;
     const nextVideoId = extractYouTubeVideoId(window.location.href);
     if (nextVideoId === currentYouTubeVideoId) return;
+    if (currentYouTubeVideoId) {
+      probedYouTubeKeys.delete(currentYouTubeVideoId);
+    }
     currentYouTubeVideoId = nextVideoId;
     capturedForCurrentVideo = false;
+    youtubeAdShowing = false;
+    userHiddenByMedia = new WeakMap();
     pendingTrack = null;
     clearPendingMediaObserver();
     for (const session of sessions.values()) session.dispose();
     sessions.clear();
+    activeMedia = null;
+    clearDetachObserver();
+    syncYouTubeObservers();
     scheduleYouTubeCcFallback(true);
   };
 
   const onSpaNavigate = (): void => {
+    if (disposed) return;
     pruneDetachedSessions();
-    if (isYouTube) onYouTubeNavigate();
+    if (isYouTube) {
+      onYouTubeNavigate();
+      return;
+    }
+    const nextUrlKey = getSpaUrlKey(window.location.href);
+    if (nextUrlKey !== currentNonYtUrlKey) {
+      currentNonYtUrlKey = nextUrlKey;
+      userHiddenByMedia = new WeakMap();
+      pendingTrack = null;
+      clearPendingMediaObserver();
+      for (const session of sessions.values()) session.dispose();
+      sessions.clear();
+      activeMedia = null;
+      clearDetachObserver();
+    }
+  };
+
+  const onYouTubeCcClick = (event: Event): void => {
+    if (disposed) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const btn = target.closest<HTMLElement>(".ytp-subtitles-button");
+    if (!btn) return;
+    syncYouTubeObservers();
+    const before = btn.getAttribute("aria-pressed");
+    queueMicrotask(() => {
+      if (!disposed && btn.getAttribute("aria-pressed") !== before) {
+        handleYouTubeCcStateChange(btn);
+      }
+    });
   };
 
   window.addEventListener("popstate", onSpaNavigate);
   window.addEventListener("hashchange", onSpaNavigate);
+  window.addEventListener("imt:spa-url-changed", onSpaNavigate);
+  document.addEventListener("imt:spa-url-changed", onSpaNavigate);
   if (isYouTube) {
     window.addEventListener("yt-navigate-finish", onYouTubeNavigate);
+    document.addEventListener("click", onYouTubeCcClick, true);
+    syncYouTubeObservers();
     scheduleYouTubeCcFallback(true);
   }
 
   // Keyboard shortcuts for BOTH native captured subtitles and ASR tracks:
-  // Alt+[ (-0.5s), Alt+] (+0.5s), Alt+\ (reset 0s), Alt+Shift+D (export bilingual SRT with UTF-8 BOM)
+  // Alt+[ (-0.5s), Alt+] (+0.5s), Alt+\ (reset 0s),
+  // Alt+Shift+D (export bilingual SRT with UTF-8 BOM),
+  // Alt+Shift+S (toggle subtitle visibility)
   const onKeyDown = (e: KeyboardEvent): void => {
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     if (isEditableEventTarget(e)) return;
 
     const session = getActiveSession();
-    if (!session || !session.latestCues.length) return;
+    if (!session) return;
+
+    if (e.shiftKey && e.code === "KeyS") {
+      e.preventDefault();
+      const nextVisible = !session.visible;
+      const sessionMedia = findSessionMedia(session);
+      if (sessionMedia) setUserHidden(sessionMedia, !nextVisible);
+      session.setVisible(nextVisible);
+      return;
+    }
+
+    if (!session.latestCues.length) return;
 
     if (e.shiftKey && e.code === "KeyD") {
       e.preventDefault();
@@ -528,20 +921,23 @@ export function initSubtitles(ctx: FeatureContext): () => void {
   document.addEventListener("keydown", onKeyDown, true);
 
   const onMessage = (message: unknown): undefined => {
-    if (
-      typeof message !== "object" ||
-      message === null ||
-      !("type" in message) ||
-      message.type !== TOGGLE_SUBTITLE_PRETRANSLATION_MESSAGE
-    ) {
+    if (typeof message !== "object" || message === null || !("type" in message)) {
+      return undefined;
+    }
+    const type = (message as { type: unknown }).type;
+    if (type === "imt:spa-url-changed") {
+      onSpaNavigate();
+      return undefined;
+    }
+    if (type !== TOGGLE_SUBTITLE_PRETRANSLATION_MESSAGE) {
       return undefined;
     }
     config = { ...config, preTranslation: !config.preTranslation };
     persistConfig(config);
     for (const session of sessions.values()) {
-      void session.engine
-        .setPreTranslation(config.preTranslation)
-        .catch(() => undefined);
+      void Promise.resolve(
+        session.engine.setPreTranslation(config.preTranslation),
+      ).catch(() => undefined);
     }
     return undefined;
   };
@@ -549,9 +945,9 @@ export function initSubtitles(ctx: FeatureContext): () => void {
     config = { ...config, preTranslation: !config.preTranslation };
     persistConfig(config);
     for (const session of sessions.values()) {
-      void session.engine
-        .setPreTranslation(config.preTranslation)
-        .catch(() => undefined);
+      void Promise.resolve(
+        session.engine.setPreTranslation(config.preTranslation),
+      ).catch(() => undefined);
     }
   };
   browser.runtime.onMessage.addListener(onMessage);
@@ -560,16 +956,20 @@ export function initSubtitles(ctx: FeatureContext): () => void {
     onControllerToggle,
   );
 
-  return () => {
+  const dispose: SubtitleDisposer = () => {
     disposed = true;
     clearYouTubeFallbackTimer();
     clearPendingMediaObserver();
     clearDetachObserver();
+    clearYouTubeObservers();
     pendingTrack = null;
     window.removeEventListener("popstate", onSpaNavigate);
     window.removeEventListener("hashchange", onSpaNavigate);
+    window.removeEventListener("imt:spa-url-changed", onSpaNavigate);
+    document.removeEventListener("imt:spa-url-changed", onSpaNavigate);
     if (isYouTube) {
       window.removeEventListener("yt-navigate-finish", onYouTubeNavigate);
+      document.removeEventListener("click", onYouTubeCcClick, true);
     }
     document.removeEventListener("keydown", onKeyDown, true);
     browser.runtime.onMessage.removeListener(onMessage);
@@ -584,6 +984,21 @@ export function initSubtitles(ctx: FeatureContext): () => void {
     for (const session of sessions.values()) session.dispose();
     sessions.clear();
   };
+
+  dispose.refresh = () => {
+    if (disposed) return;
+    config = resolveConfig(ctx);
+    setUiLocaleOverride(ctx.config.uiLanguage);
+    for (const session of sessions.values()) {
+      session.renderer.updateStyle(config);
+      void Promise.resolve(
+        session.engine.setPreTranslation(config.preTranslation),
+      ).catch(() => undefined);
+    }
+    onSpaNavigate();
+  };
+
+  return dispose;
 }
 
 export const init = initSubtitles;

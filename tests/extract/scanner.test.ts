@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { isBlockElement } from "../../src/content/extract/block-detect";
+import { isShortChromeRegion } from "../../src/content/extract/main-area";
 import { decode } from "../../src/content/extract/placeholder";
 import {
   extractParagraphs,
@@ -110,14 +112,21 @@ describe("paragraph scanner fixtures", () => {
     ]);
   });
 
-  it("skips a navigation bar of thirty links", () => {
+  it("skips a navigation bar of thirty links under subtractive chrome filtering and splits links in whole-page scan", () => {
     const links = Array.from(
       { length: 30 },
       (_, index) => `<a href="/${index + 1}">Link ${index + 1}</a>`,
     ).join("");
-    const result = texts(`<nav>${links}</nav>`);
+    const doc = load(`<nav>${links}</nav>`);
 
-    expect(result).toEqual([]);
+    const mainModeResult = extractParagraphs(doc.body, rule(), {
+      shouldSkipSubtree: isShortChromeRegion,
+    });
+    expect(mainModeResult).toEqual([]);
+
+    const wholeModeResult = extractParagraphs(doc.body, rule());
+    expect(wholeModeResult).toHaveLength(30);
+    expect(wholeModeResult[0]?.text).toBe("Link 1");
   });
 
   it("splits a long br-separated lyrics block into lines", () => {
@@ -177,6 +186,10 @@ describe("paragraph scanner fixtures", () => {
 });
 
 describe("paragraph scanner rules", () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
   it("restricts extraction to configured selector roots", () => {
     const doc = load(`
       <aside><p>Outside text.</p></aside>
@@ -504,5 +517,280 @@ describe("paragraph scanner rules", () => {
     expect(result.map((p) => p.text)).toEqual([
       "Editable false should translate.",
     ]);
+  });
+
+  it("skips pure numbers, dates, timestamps, versions, ratios, URLs, @handles, and multi-codepoint ZWJ emoji while keeping real sentences", () => {
+    const result = texts(`
+      <p>123</p>
+      <p>1,234.56</p>
+      <p>$99</p>
+      <p>42.5%</p>
+      <p>2026-12-13</p>
+      <p>10:30</p>
+      <p>10:30 AM</p>
+      <p>2026-12-13T10:30:00Z</p>
+      <p>v0.3.4</p>
+      <p>3/10</p>
+      <p>+1</p>
+      <p>-42</p>
+      <p>---</p>
+      <p>https://example.com/docs/v1</p>
+      <p>www.example.com/path</p>
+      <p>@openai</p>
+      <p>@alice @bob.dev</p>
+      <p>😂😂</p>
+      <p>🇺🇸</p>
+      <p>👨‍👩‍👧‍👦</p>
+      <p>❤️</p>
+      <p>In 2026, AI grew 42%.</p>
+      <p>Release v0.3.4 fixes scrolling issues.</p>
+      <p>#Switch2で遊びたいゲーム</p>
+    `);
+
+    expect(result).toEqual([
+      "In 2026, AI grew 42%.",
+      "Release v0.3.4 fixes scrolling issues.",
+      "#Switch2で遊びたいゲーム",
+    ]);
+  });
+
+  it("skips aria-hidden, sr-only, clip/1px visually hidden, and dynamic-skipped elements", () => {
+    const result = texts(`
+      <p aria-hidden="true">Decorative icon caption.</p>
+      <p class="sr-only">Screen reader only label.</p>
+      <p class="visually-hidden">Visually hidden helper.</p>
+      <p class="visuallyhidden">Legacy visually hidden.</p>
+      <p class="screen-reader-text">WordPress screen reader text.</p>
+      <p style="clip: rect(0px, 0px, 0px, 0px)">Clipped hidden text.</p>
+      <p style="clip-path: inset(50%)">Clip-path hidden text.</p>
+      <p style="width: 1px; height: 1px; overflow: hidden">One pixel hidden text.</p>
+      <p data-imt-dynamic-skip="true">Live clock 12:34:56</p>
+      <p>Visible article text.</p>
+    `);
+
+    expect(result).toEqual(["Visible article text."]);
+  });
+
+  it("applies rule.excludeRegexps safely and enforces paragraphMinWordCount only on space-delimited scripts", () => {
+    const result = texts(
+      `
+        <p>OK</p>
+        <p>FAQ</p>
+        <p>Read more</p>
+        <p>BUILD_ID_9942</p>
+        <p>こんにちは世界</p>
+        <p>中文短句</p>
+        <p>안녕하세요</p>
+      `,
+      {
+        paragraphMinWordCount: 2,
+        excludeRegexps: ["[invalid-regex", "^BUILD_ID_\\d+$"],
+      } as Partial<Rule>,
+    );
+
+    expect(result).toEqual(["Read more", "こんにちは世界", "中文短句", "안녕하세요"]);
+  });
+
+  it("flattens rich formatting wrappers while preserving stay-original formulas and code when enableRichTranslate is false", () => {
+    const doc = load(
+      `<p>Read <a href="/docs"><strong>the guide</strong></a> and run <code>pnpm test</code> with <span class="katex">x^2</span> and <span class="texhtml">a + b</span>.</p>`,
+    );
+    const extracted = extractParagraphs(doc.body, rule({ enableRichTranslate: false }));
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0]?.text).toBe("Read the guide and run {1} with {2} and {3}.");
+    expect(extracted[0]?.placeholders.get("1")?.tagName).toBe("CODE");
+    expect(extracted[0]?.placeholders.get("2")?.classList.contains("katex")).toBe(true);
+    expect(extracted[0]?.placeholders.get("3")?.classList.contains("texhtml")).toBe(true);
+  });
+
+  it("supports custom per-service placeholderStyle in extractParagraphs", () => {
+    const doc = load(`<p>Visit <a href="/docs">the guide</a> and run <code>pnpm test</code>.</p>`);
+    const googleStyle = { open: "<b>", close: "</b>" };
+    const extracted = extractParagraphs(doc.body, rule(), {
+      placeholderStyle: googleStyle,
+    });
+    expect(extracted[0]?.text).toBe(
+      "Visit <b>1</b>the guide<b>/1</b> and run <b>2</b>.",
+    );
+  });
+
+  it("checks computed display before allBlockTags and keeps inline-flex children inline", () => {
+    const inlineDiv = document.createElement("div");
+    inlineDiv.style.display = "inline";
+    document.body.append(inlineDiv);
+    expect(isBlockElement(inlineDiv, rule())).toBe(false);
+
+    const flowRootSpan = document.createElement("span");
+    flowRootSpan.style.display = "flow-root";
+    document.body.append(flowRootSpan);
+    expect(isBlockElement(flowRootSpan, rule())).toBe(true);
+
+    const chip = document.createElement("span");
+    chip.style.display = "inline-flex";
+    const chipChild = document.createElement("div");
+    chip.append(chipChild);
+    document.body.append(chip);
+    expect(isBlockElement(chipChild, rule())).toBe(false);
+
+    const br = document.createElement("br");
+    const input = document.createElement("input");
+    document.body.append(br, input);
+    expect(isBlockElement(br, rule())).toBe(false);
+    expect(isBlockElement(input, rule())).toBe(false);
+  });
+
+  it("auto-discovers open Shadow DOM even when rule.shadowRootSelectors is empty", () => {
+    const doc = load("");
+    const host = doc.createElement("auto-widget");
+    doc.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = "<p>Auto-discovered shadow paragraph.</p>";
+    const onShadowRoot = vi.fn();
+
+    const result = extractParagraphs(doc.body, rule({ shadowRootSelectors: [] }), {
+      onShadowRoot,
+    });
+    expect(result.map((p) => p.text)).toEqual(["Auto-discovered shadow paragraph."]);
+    expect(onShadowRoot).toHaveBeenCalledWith(shadow, host);
+  });
+
+  it("adopts unmanaged same-origin iframes and skips data-imt-frame-managed iframes", () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const iframeDoc = iframe.contentDocument!;
+    iframeDoc.body.innerHTML = "<p>Paragraph inside unmanaged inline iframe.</p>";
+
+    const managedIframe = document.createElement("iframe");
+    document.body.append(managedIframe);
+    const managedDoc = managedIframe.contentDocument!;
+    managedDoc.documentElement.setAttribute("data-imt-frame-managed", "1");
+    managedDoc.body.innerHTML = "<p>Already managed by its own content script.</p>";
+
+    const onAdoptableIframe = vi.fn();
+    const result = extractParagraphs(document.body, rule(), {
+      onAdoptableIframe,
+    });
+    expect(result.map((p) => p.text)).toEqual([
+      "Paragraph inside unmanaged inline iframe.",
+    ]);
+    expect(onAdoptableIframe).toHaveBeenCalledOnce();
+    expect(onAdoptableIframe).toHaveBeenCalledWith(iframe, iframeDoc);
+  });
+
+  it("bypasses checkVisibility on <option> elements inside a visible <select>", () => {
+    const doc = load(
+      `<select id="lang-select"><option id="opt-1" value="en" label="English Option">English Option</option></select>`,
+    );
+    const opt = doc.getElementById("opt-1") as Element & {
+      checkVisibility?: () => boolean;
+    };
+    opt.checkVisibility = () => false;
+
+    const extracted = extractParagraphs(doc.body, rule());
+    expect(extracted.map((p) => p.text)).toEqual(["English Option"]);
+  });
+
+  it("reports dynamically hidden containers to onSkippedHidden while ignoring sr-only and excluded nodes", () => {
+    const doc = load(`
+      <div id="tab-panel" style="display: none"><p>Hidden tab content.</p></div>
+      <div id="sr" class="sr-only"><p>Screen reader text.</p></div>
+      <div id="notrans" class="notranslate" style="display: none"><p>Excluded hidden.</p></div>
+      <p>Visible text.</p>
+    `);
+    const skipped: Element[] = [];
+    const extracted = extractParagraphs(doc.body, rule(), {
+      onSkippedHidden: (el) => skipped.push(el),
+    });
+
+    expect(extracted.map((p) => p.text)).toEqual(["Visible text."]);
+    expect(skipped.map((el) => el.id)).toEqual(["tab-panel"]);
+  });
+
+  it("skips [data-byok] and [data-byok-spinner] hosts including their open Shadow DOMs", () => {
+    const doc = load(`<p>Normal visible sentence.</p>`);
+    const byokHost = doc.createElement("div");
+    byokHost.setAttribute("data-byok", "video-asr-btn");
+    const byokShadow = byokHost.attachShadow({ mode: "open" });
+    byokShadow.innerHTML = "<button>Translate Subtitles</button>";
+    const spinner = doc.createElement("span");
+    spinner.setAttribute("data-byok-spinner", "1");
+    spinner.textContent = "Loading...";
+    doc.body.append(byokHost, spinner);
+
+    const extracted = extractParagraphs(doc.body, rule());
+    expect(extracted.map((p) => p.text)).toEqual(["Normal visible sentence."]);
+  });
+
+  it("handles flex/grid blockification and inline-block block tags in isBlockElement", () => {
+    const inlineBlockLi = document.createElement("li");
+    inlineBlockLi.style.display = "inline-block";
+    document.body.append(inlineBlockLi);
+    expect(isBlockElement(inlineBlockLi, rule())).toBe(true);
+
+    const inlineFlexH1 = document.createElement("h1");
+    inlineFlexH1.style.display = "inline-flex";
+    document.body.append(inlineFlexH1);
+    expect(isBlockElement(inlineFlexH1, rule())).toBe(true);
+
+    const flexParent = document.createElement("div");
+    flexParent.style.display = "flex";
+    const blockifiedSpan = document.createElement("span");
+    blockifiedSpan.style.display = "block";
+    flexParent.append(blockifiedSpan);
+    document.body.append(flexParent);
+    expect(isBlockElement(blockifiedSpan, rule())).toBe(false);
+
+    const inlineGridParent = document.createElement("span");
+    inlineGridParent.style.display = "inline-grid";
+    const childDiv = document.createElement("div");
+    inlineGridParent.append(childDiv);
+    document.body.append(inlineGridParent);
+    expect(isBlockElement(childDiv, rule())).toBe(false);
+  });
+
+  it("skips tiny 1x1 tracking iframes and bailed-out ad/challenge iframes during adoption", () => {
+    const tinyAttrIframe = document.createElement("iframe");
+    tinyAttrIframe.setAttribute("width", "1");
+    tinyAttrIframe.setAttribute("height", "1");
+    document.body.append(tinyAttrIframe);
+    tinyAttrIframe.contentDocument!.body.innerHTML = "<p>Tracking pixel text.</p>";
+
+    const tinyStyleIframe = document.createElement("iframe");
+    tinyStyleIframe.style.width = "1px";
+    tinyStyleIframe.style.height = "1px";
+    document.body.append(tinyStyleIframe);
+    tinyStyleIframe.contentDocument!.body.innerHTML = "<p>Tiny styled iframe text.</p>";
+
+    const adIframe = document.createElement("iframe");
+    document.body.append(adIframe);
+    adIframe.contentDocument!.body.innerHTML = "<p>Ad iframe text.</p>";
+    vi.spyOn(adIframe, "getAttribute").mockImplementation((name: string) =>
+      name === "src" ? "https://doubleclick.net/ad-frame" : null,
+    );
+
+    const onAdoptableIframe = vi.fn();
+    const extracted = extractParagraphs(document.body, rule(), {
+      onAdoptableIframe,
+    });
+    expect(extracted).toEqual([]);
+    expect(onAdoptableIframe).not.toHaveBeenCalled();
+  });
+
+  it("skips <slot> fallback children when the slot has assigned light-DOM nodes", () => {
+    const doc = load("");
+    const host = doc.createElement("card-slot");
+    host.innerHTML = "<p>Assigned light DOM prose.</p>";
+    doc.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = "<slot><p>Unused slot fallback prose.</p></slot>";
+    const slot = shadow.querySelector("slot") as HTMLSlotElement;
+    // Ensure jsdom reflects assignedNodes behavior.
+    Object.defineProperty(slot, "assignedNodes", {
+      configurable: true,
+      value: () => [host.firstElementChild!],
+    });
+
+    const extracted = extractParagraphs(doc.body, rule());
+    expect(extracted.map((p) => p.text)).toEqual(["Assigned light DOM prose."]);
   });
 });

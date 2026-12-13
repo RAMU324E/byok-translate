@@ -301,10 +301,12 @@ test("applies glossary entries and toggles mask and translation-only mode", asyn
     await expect
       .poll(() => runPageCommand(worker, "toggleOnlyTranslation"))
       .toBe(true);
-    await expect(page.locator("#first [data-imt='source']")).toHaveClass(
-      /imt-source-hidden/u,
+    await expect(page.locator("#first")).toHaveAttribute(
+      "data-imt-inplace",
+      "true",
     );
-    await expect(firstTranslation).toBeVisible();
+    await expect(page.locator("#first [data-imt='source']")).toHaveCount(0);
+    await expect(page.locator("#first")).toContainText("mock:");
   } finally {
     await context.close();
   }

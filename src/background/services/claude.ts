@@ -1,13 +1,11 @@
 import type {
   RateLimit,
   ReasoningEffort,
-  TranslateRequest,
   TranslationUsage,
 } from "../../shared/types";
 import type { AssistantRequest } from "../../shared/k-assistant";
 import {
   BaseService,
-  type ServiceTranslateResult,
   type TranslationStreamOptions,
   TranslateError,
   fetchWithTimeout,
@@ -16,15 +14,13 @@ import {
 } from "./base";
 import {
   buildRefusalPatterns,
-  buildYamlBatch,
   matchesRefusal,
-  parseYamlBatch,
 } from "./openai-compatible";
 import {
-  DEFAULT_PROMPTS,
-  renderPromptTemplate,
-  requestPromptVariant,
-} from "./prompts";
+  executeAiBatchTranslation,
+  type AiBatchTranslateRequest,
+  type AiBatchTranslateResult,
+} from "./ai-batch";
 import { readSse } from "./stream";
 import { assistantConversation, assistantInstruction } from "./assistant";
 
@@ -59,6 +55,7 @@ interface ClaudeUsage {
 
 interface ClaudeResponse {
   content?: Array<{ type?: string; text?: unknown }>;
+  stop_reason?: string | null;
   usage?: ClaudeUsage;
 }
 
@@ -163,11 +160,12 @@ function parseClaudeSseChunk(
   event: string,
   serviceId: string,
   usageAcc?: ClaudeUsage,
+  metaAcc?: { truncated: boolean },
 ): string | undefined {
   try {
     const chunk = JSON.parse(event) as {
       type?: string;
-      delta?: { type?: string; text?: unknown };
+      delta?: { type?: string; text?: unknown; stop_reason?: string | null };
       error?: { type?: string; message?: string };
       message?: { usage?: ClaudeUsage };
       usage?: ClaudeUsage;
@@ -187,6 +185,9 @@ function parseClaudeSseChunk(
         errType === "overloaded_error" ||
         errType === "api_error";
       throw new TranslateError(kind, errMsg, { serviceId, retryable });
+    }
+    if (chunk.type === "message_delta" && chunk.delta?.stop_reason === "max_tokens") {
+      if (metaAcc) metaAcc.truncated = true;
     }
     if (usageAcc) {
       if (chunk.type === "message_start" && chunk.message?.usage) {
@@ -464,25 +465,12 @@ export class ClaudeService extends BaseService {
     return content;
   }
 
-  async translate(
-    request: TranslateRequest,
+  private async invokeTranslationMessages(
+    systemText: string,
+    userText: string,
     signal: AbortSignal,
     options?: TranslationStreamOptions,
-  ): Promise<ServiceTranslateResult> {
-    if (!request.texts.length) return { texts: [] };
-
-    const batch = buildYamlBatch(request.texts);
-    const templates = DEFAULT_PROMPTS[requestPromptVariant(request)];
-    const systemText = renderPromptTemplate(
-      this.promptSystem ?? templates.system,
-      request,
-      batch,
-    );
-    const userText = renderPromptTemplate(
-      this.promptUser ?? templates.user,
-      request,
-      batch,
-    );
+  ): Promise<{ content: string; usage?: TranslationUsage; truncated?: boolean }> {
     const response = await this.postMessagesWithFallback(
       {
         systemText,
@@ -494,17 +482,21 @@ export class ClaudeService extends BaseService {
 
     let data: ClaudeResponse = {};
     let content: string | undefined;
+    let truncated = false;
     if (this.stream) {
       const streamUsage: ClaudeUsage = {};
+      const streamMeta = { truncated: false };
       content = await readSse(
         response,
         this.id,
-        (event) => parseClaudeSseChunk(event, this.id, streamUsage),
+        (event) => parseClaudeSseChunk(event, this.id, streamUsage, streamMeta),
         { ...options, signal, idleTimeoutMs: this.timeoutMs },
       );
       data.usage = streamUsage;
+      truncated = streamMeta.truncated;
     } else {
       data = (await parseJsonResponse(response, this.id)) as ClaudeResponse;
+      truncated = data.stop_reason === "max_tokens";
       content = data.content
         ?.filter(
           (block) => block.type === "text" && typeof block.text === "string",
@@ -523,40 +515,34 @@ export class ClaudeService extends BaseService {
       );
     }
 
-    if (matchesRefusal(content, this.refusalPatterns)) {
-      throw new TranslateError(
-        "refused",
-        "Translation response matched a refusal pattern.",
-        { serviceId: this.id, retryable: false },
-      );
-    }
-
-    const byId = parseYamlBatch(content);
-    const texts: string[] = [];
-    const errors: Array<TranslateError | undefined> = [];
-    for (let index = 0; index < request.texts.length; index += 1) {
-      const text = byId.get(index + 1);
-      if (text === undefined) {
-        texts.push("");
-        errors.push(
-          new TranslateError(
-            "parse",
-            `Translation response is missing id ${index + 1}.`,
-            { serviceId: this.id, retryable: false },
-          ),
-        );
-      } else {
-        texts.push(text);
-        errors.push(undefined);
-      }
-    }
-
-    const usage = extractClaudeUsage(data.usage);
-
     return {
-      texts,
-      ...(errors.some(Boolean) ? { errors } : {}),
-      ...(usage ? { usage } : {}),
+      content,
+      usage: extractClaudeUsage(data.usage),
+      truncated,
     };
+  }
+
+  async translate(
+    request: AiBatchTranslateRequest,
+    signal: AbortSignal,
+    options?: TranslationStreamOptions,
+  ): Promise<AiBatchTranslateResult> {
+    return executeAiBatchTranslation({
+      serviceId: this.id,
+      request,
+      signal,
+      options,
+      refusalPatterns: this.refusalPatterns,
+      matchesRefusal,
+      customPromptSystem: this.promptSystem,
+      customPromptUser: this.promptUser,
+      invoke: (systemText, userText, invokeSignal, invokeOptions) =>
+        this.invokeTranslationMessages(
+          systemText,
+          userText,
+          invokeSignal,
+          invokeOptions,
+        ),
+    });
   }
 }
