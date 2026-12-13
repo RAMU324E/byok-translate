@@ -106,6 +106,26 @@ describe("i18n", () => {
     expect(t("app.name", {}, "ja")).toBe("訳 BYOK");
     expect(t("manga.sitesCardSubtitle", {}, "zh-CN")).toContain("434");
     expect(t("manga.sitesCardSubtitle", {}, "en")).toContain("434");
+    expect(t("manga.redrawing", {}, "zh-CN")).toBe("重绘中…");
+    expect(t("manga.redrawing", {}, "en")).toBe("Redrawing…");
+    expect(t("manga.redrawing", {}, "zh-TW")).toBe("重繪中…");
+    expect(t("manga.redrawing", {}, "ja")).toBe("再描画中…");
+    expect(t("glossary.importFile", {}, "zh-CN")).toBe("导入术语表");
+    expect(t("glossary.importFile", {}, "en")).toBe("Import glossary");
+    expect(t("glossary.importFile", {}, "zh-TW")).toBe("匯入術語表");
+    expect(t("glossary.importFile", {}, "ja")).toBe("用語集をインポート");
+    expect(t("configTransfer.v1TermsOnlySummary", { count: 3 }, "zh-CN")).toBe(
+      "已导入沉浸式翻译术语库（3 条术语）",
+    );
+    expect(t("configTransfer.v1TermsOnlySummary", { count: 3 }, "en")).toBe(
+      "Imported Immersive Translate glossary (3 terms)",
+    );
+    expect(t("configTransfer.v1TermsOnlySummary", { count: 3 }, "zh-TW")).toBe(
+      "已匯入沉浸式翻譯術語庫（3 條術語）",
+    );
+    expect(t("configTransfer.v1TermsOnlySummary", { count: 3 }, "ja")).toBe(
+      "Immersive Translate 用語集をインポートしました（3 件）",
+    );
     expect(normalizeUiLocale("zh-HK")).toBe("zh-TW");
     expect(normalizeUiLocale("ja-JP")).toBe("ja");
     expect(normalizeUiLocale("fr-FR")).toBe("en");

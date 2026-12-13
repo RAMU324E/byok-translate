@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("webextension-polyfill", () => ({ default: {} }));
 
+import { t } from "../../../ui/shared/i18n";
 import type { FeatureContext } from "../context";
 import { getMangaSiteSelectorRules } from "../../../shared/manga-sites";
 import {
@@ -59,6 +60,9 @@ afterEach(() => {
   document.documentElement
     .querySelectorAll("[data-byok]")
     .forEach((el) => el.remove());
+  delete (window as Window & { __byokMangaUpscaleState?: unknown })
+    .__byokMangaUpscaleState;
+  delete (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock;
   window.sessionStorage.clear();
   vi.restoreAllMocks();
 });
@@ -3722,6 +3726,1492 @@ describe("manga pipeline P0/P1 fixes", () => {
         expect(img.src).toBe("data:image/webp;base64,RUN_2");
       });
     } finally {
+      dispose();
+    }
+  });
+
+  it("runs decoupled standalone 2x upscale with 0 VLM calls, preserves origSrc for Alt-peek, and restores on off", async () => {
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      sentMessages.push(msg);
+      if (msg.type === "byok_upscale_manga_image") {
+        const url = String(msg.imageUrl || "");
+        const idx = url.includes("p2") ? 2 : 1;
+        return {
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "webgpu",
+          dataUrl: `data:image/webp;base64,STANDALONE_2X_${idx}`,
+        };
+      }
+      throw new Error(`Unexpected message type: ${String(msg.type)}`);
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img1 = makeImg("https://standalone-up.test/p1.jpg", 0);
+    const img2 = makeImg("https://standalone-up.test/p2.jpg", 1220);
+    wrap.append(img1, img2);
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      const startDetail = {
+        model: "waifu2x-upconv7",
+        modeLabel: "去噪",
+        handled: false,
+      };
+      const startEvent = new CustomEvent("byok:manga-upscale-select", {
+        detail: startDetail,
+        cancelable: true,
+      });
+      window.dispatchEvent(startEvent);
+      expect(startEvent.defaultPrevented).toBe(true);
+      expect(startDetail.handled).toBe(true);
+      expect(
+        document.querySelector<HTMLElement>('[data-byok="manga-toast"]')
+          ?.textContent,
+      ).toBe("已开启 2× 本地超分（去噪），按住 Alt 可对比原图");
+
+      await vi.waitFor(() => {
+        expect(img1.src).toBe("data:image/webp;base64,STANDALONE_2X_1");
+        expect(img2.src).toBe("data:image/webp;base64,STANDALONE_2X_2");
+      });
+
+      // Strictly 0 VLM translation calls!
+      expect(
+        sentMessages.filter((m) => m.type === "byok_translate_manga_image"),
+      ).toHaveLength(0);
+      expect(
+        sentMessages.filter((m) => m.type === "byok_upscale_manga_image"),
+      ).toHaveLength(2);
+      expect(img1.dataset.byokTranslated).toBe("1");
+
+      // Alt-peek shows pristine 1x origSrc and restores 2x on keyup
+      document.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: 250, clientY: 250 }),
+      );
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt" }));
+      expect(img1.src).toBe("https://standalone-up.test/p1.jpg");
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+      expect(img1.src).toBe("data:image/webp;base64,STANDALONE_2X_1");
+
+      // Follow state armed in sessionStorage
+      expect(window.sessionStorage.getItem("byok:manga-upscale-follow")).toContain(
+        "waifu2x-upconv7",
+      );
+
+      // Click off -> restores originals and clears follow state
+      const stopDetail = { model: "off", modeLabel: "关", handled: false };
+      const stopEvent = new CustomEvent("byok:manga-upscale-select", {
+        detail: stopDetail,
+        cancelable: true,
+      });
+      window.dispatchEvent(stopEvent);
+      expect(stopEvent.defaultPrevented).toBe(true);
+      expect(stopDetail.handled).toBe(true);
+      expect(
+        document.querySelector<HTMLElement>('[data-byok="manga-toast"]')
+          ?.textContent,
+      ).toBe("已关闭 2× 超分并还原原图");
+      expect(img1.src).toBe("https://standalone-up.test/p1.jpg");
+      expect(img2.src).toBe("https://standalone-up.test/p2.jpg");
+      expect(img1.dataset.byokTranslated).toBeUndefined();
+      expect(img2.dataset.byokTranslated).toBeUndefined();
+      expect(window.sessionStorage.getItem("byok:manga-upscale-follow")).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("hands off cleanly from standalone 2x upscale to M translation by sending pristine 1x origSrc without skipping upscaledOnly images", async () => {
+    const upscaleCalls: Array<Record<string, unknown>> = [];
+    const translateCalls: Array<Record<string, unknown>> = [];
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      if (msg.type === "byok_upscale_manga_image") {
+        upscaleCalls.push(msg);
+        return {
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "wasm",
+          dataUrl: "data:image/webp;base64,UPSCALED_ONLY_BASE",
+        };
+      }
+      if (msg.type === "byok_translate_manga_image") {
+        translateCalls.push(msg);
+        return {
+          ok: true,
+          dataUrl: "data:image/webp;base64,TRANSLATED_2X_FINAL",
+          translatedCount: 3,
+          upscaled: true,
+        };
+      }
+      return { ok: false };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://handoff.test/chapter/page-1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 100, top: 0, width: 800, height: 1200 });
+    document.body.append(img);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      // 1. Standalone 2x upscale runs first
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "artcnn-c4f32", modeLabel: "轻量" },
+          cancelable: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(img.src).toBe("data:image/webp;base64,UPSCALED_ONLY_BASE");
+      });
+      expect(upscaleCalls).toHaveLength(1);
+      expect(translateCalls).toHaveLength(0);
+
+      // 2. Click M -> must NOT skip upscaledOnly image, must send pristine 1x origSrc (NOT data:image/)!
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(translateCalls).toHaveLength(1);
+        expect(img.src).toBe("data:image/webp;base64,TRANSLATED_2X_FINAL");
+      });
+
+      expect(translateCalls[0]).toMatchObject({
+        type: "byok_translate_manga_image",
+        imageUrl: "https://handoff.test/chapter/page-1.jpg",
+        imageDataUrl: "",
+        upscaleModel: "artcnn-c4f32",
+      });
+      expect(window.sessionStorage.getItem("byok:manga-upscale-follow")).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-renders active M-translated pages at 2x without bypassCache when switching upscale tier in float-ball", async () => {
+    const translateCalls: Array<Record<string, unknown>> = [];
+    let callSeq = 0;
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        callSeq++;
+        translateCalls.push(msg);
+        return {
+          ok: true,
+          dataUrl: `data:image/webp;base64,RENDER_SEQ_${callSeq}`,
+          translatedCount: 2,
+          upscaled: msg.upscaleModel === "waifu2x-upconv7",
+        };
+      }
+      return { ok: false };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://rerender-active.test/ch1/p1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 100, top: 0, width: 800, height: 1200 });
+    document.body.append(img);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      // 1. Start M translation at 1x
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(img.src).toBe("data:image/webp;base64,RENDER_SEQ_1");
+      });
+
+      // 2. Switch upscale tier in float-ball while M is active -> re-renders using 1x origSrc & VLM cache
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "waifu2x-upconv7", modeLabel: "去噪" },
+          cancelable: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(translateCalls).toHaveLength(2);
+        expect(img.src).toBe("data:image/webp;base64,RENDER_SEQ_2");
+      });
+
+      expect(translateCalls[1]).toMatchObject({
+        type: "byok_translate_manga_image",
+        imageUrl: "https://rerender-active.test/ch1/p1.jpg",
+        imageDataUrl: "",
+        upscaleModel: "waifu2x-upconv7",
+      });
+      expect(translateCalls[1]?.bypassCache).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("prioritizes viewport-visible images first with manga.redrawing spinner when switching to an active 2x tier during M translation", async () => {
+    const translateCalls: Array<Record<string, unknown>> = [];
+    const slotCalls: Array<{
+      img: HTMLImageElement | null | undefined;
+      pageOrder: number;
+      isPriority: boolean;
+    }> = [];
+    const mountedSpinners: Array<{
+      img: HTMLImageElement;
+      text: string;
+    }> = [];
+    const pendingRedrawResolvers: Array<() => void> = [];
+    let holdRedraw = false;
+    let runtimeListener:
+      | ((
+          msg: unknown,
+          sender: unknown,
+          sendResponse: (resp: unknown) => void,
+        ) => void)
+      | undefined;
+
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        translateCalls.push(msg);
+        const url = String(msg.imageUrl || "");
+        const model = String(msg.upscaleModel ?? "off");
+        const payload = {
+          ok: true,
+          dataUrl: `data:image/webp;base64,${url.split("/").pop()}_${model}`,
+          translatedCount: 2,
+          upscaled: model !== "off",
+        };
+        if (holdRedraw) {
+          return new Promise<Record<string, unknown>>((resolve) => {
+            pendingRedrawResolvers.push(() => resolve(payload));
+          });
+        }
+        return Promise.resolve(payload);
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: vi.fn((fn) => {
+            runtimeListener = fn;
+          }),
+          removeListener: vi.fn(),
+        },
+      },
+    };
+
+    const prevHelper = (
+      window as Window & { BYOKMangaPageHelper?: unknown }
+    ).BYOKMangaPageHelper;
+    (
+      window as Window & { BYOKMangaPageHelper?: unknown }
+    ).BYOKMangaPageHelper = {
+      mountFixedImageSpinner: vi.fn(
+        (img: HTMLImageElement, spinnerEl: HTMLElement) => {
+          document.body.append(spinnerEl);
+          mountedSpinners.push({
+            img,
+            text: spinnerEl.querySelector("span")?.textContent ?? "",
+          });
+          return true;
+        },
+      ),
+      acquireMangaSlot: vi.fn(
+        async (
+          pageOrder: number,
+          _maxConcurrency: number,
+          isPriority: boolean,
+          ele?: HTMLImageElement | null,
+        ) => {
+          slotCalls.push({ img: ele, pageOrder, isPriority });
+          return () => {};
+        },
+      ),
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number, height: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height });
+      return img;
+    };
+    // p1 is scrolled above viewport, p2 is inside viewport, p3 is below viewport
+    const img1 = makeImg("https://viewport-redraw.test/p1.jpg", -1300, 1200);
+    const img2 = makeImg("https://viewport-redraw.test/p2.jpg", 100, 600);
+    const img3 = makeImg("https://viewport-redraw.test/p3.jpg", 2000, 1200);
+    wrap.append(img1, img2, img3);
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      // 1. Initial M translation at 1x -> uses mangaPage.detecting spinner
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(img1.src).toBe("data:image/webp;base64,p1.jpg_off");
+        expect(img2.src).toBe("data:image/webp;base64,p2.jpg_off");
+        expect(img3.src).toBe("data:image/webp;base64,p3.jpg_off");
+      });
+      expect(mountedSpinners.length).toBe(3);
+      expect(
+        mountedSpinners.every((s) => s.text === t("mangaPage.detecting")),
+      ).toBe(true);
+
+      // 2. Switch to waifu2x-upconv7 while M is active (hold responses to inspect live spinners)
+      translateCalls.length = 0;
+      slotCalls.length = 0;
+      mountedSpinners.length = 0;
+      holdRedraw = true;
+
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "waifu2x-upconv7", modeLabel: "去噪" },
+          cancelable: true,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(translateCalls).toHaveLength(3);
+      });
+
+      // Viewport-visible img2 (p2) must be dispatched FIRST with isPriority: true,
+      // followed by off-screen img1 (p1) and img3 (p3) with isPriority: false.
+      expect(slotCalls.map((c) => ({ img: c.img, isPriority: c.isPriority }))).toEqual([
+        { img: img2, isPriority: true },
+        { img: img1, isPriority: false },
+        { img: img3, isPriority: false },
+      ]);
+      expect(translateCalls.map((c) => c.imageUrl)).toEqual([
+        "https://viewport-redraw.test/p2.jpg",
+        "https://viewport-redraw.test/p1.jpg",
+        "https://viewport-redraw.test/p3.jpg",
+      ]);
+      expect(
+        translateCalls.every(
+          (c) => c.upscaleModel === "waifu2x-upconv7" && c.bypassCache === undefined,
+        ),
+      ).toBe(true);
+
+      // Spinners during forceRedraw must display manga.redrawing, NOT mangaPage.detecting
+      expect(mountedSpinners).toHaveLength(3);
+      expect(mountedSpinners[0]).toEqual({
+        img: img2,
+        text: t("manga.redrawing"),
+      });
+      expect(
+        mountedSpinners.every(
+          (s) =>
+            s.text === t("manga.redrawing") &&
+            s.text !== t("mangaPage.detecting"),
+        ),
+      ).toBe(true);
+      expect(
+        Array.from(document.querySelectorAll('[data-byok-spinner="1"] span')).map(
+          (el) => el.textContent,
+        ),
+      ).toEqual([t("manga.redrawing"), t("manga.redrawing"), t("manga.redrawing")]);
+
+      // 3. Resolve all redraws -> images update to 2x, spinners unmount, chapterDone settles to 3/3
+      for (const resolve of pendingRedrawResolvers) resolve();
+      await vi.waitFor(() => {
+        expect(img1.src).toBe("data:image/webp;base64,p1.jpg_waifu2x-upconv7");
+        expect(img2.src).toBe("data:image/webp;base64,p2.jpg_waifu2x-upconv7");
+        expect(img3.src).toBe("data:image/webp;base64,p3.jpg_waifu2x-upconv7");
+      });
+      expect(document.querySelectorAll('[data-byok-spinner="1"]')).toHaveLength(0);
+
+      let pageState: Record<string, unknown> | undefined;
+      runtimeListener?.({ type: "byok_manga_get_state" }, {}, (resp) => {
+        pageState = resp as Record<string, unknown>;
+      });
+      expect(pageState).toMatchObject({
+        chapterActive: true,
+        chapterDone: 3,
+        chapterTotal: 3,
+        activeUpscaleModel: "waifu2x-upconv7",
+      });
+    } finally {
+      dispose();
+      if (prevHelper === undefined) {
+        delete (window as Window & { BYOKMangaPageHelper?: unknown })
+          .BYOKMangaPageHelper;
+      } else {
+        (window as Window & { BYOKMangaPageHelper?: unknown })
+          .BYOKMangaPageHelper = prevHelper;
+      }
+    }
+  });
+
+  it("does not run standalone 2x upscale on multi-column cover grids and leaves the select event unhandled", () => {
+    const sendMessage = vi.fn();
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const grid = document.createElement("div");
+    grid.className = "cover-grid";
+    for (let i = 0; i < 4; i++) {
+      const img = document.createElement("img");
+      img.src = `https://catalog-skip.test/cover-${i}.jpg`;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 400 });
+      Object.defineProperty(img, "naturalHeight", { value: 560 });
+      mockRect(img, { left: 20 + i * 220, top: 100, width: 200, height: 280 });
+      grid.append(img);
+    }
+    document.body.append(grid);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      const detail = {
+        model: "artcnn-c4f32",
+        modeLabel: "轻量",
+        handled: false,
+      };
+      const ev = new CustomEvent("byok:manga-upscale-select", {
+        detail,
+        cancelable: true,
+      });
+      window.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(detail.handled).toBe(false);
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("re-queues mid-flight standalone upscale images onto the new tier when switching tiers mid-flight", async () => {
+    let resolveFirst!: (val: Record<string, unknown>) => void;
+    const upscaleCalls: Array<Record<string, unknown>> = [];
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_upscale_manga_image") {
+        upscaleCalls.push(msg);
+        if (upscaleCalls.length === 1) {
+          return new Promise<Record<string, unknown>>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "webgpu",
+          dataUrl: `data:image/webp;base64,NEW_TIER_${String(msg.upscaleModel)}`,
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://midflight-tier.test/p1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 100, top: 0, width: 800, height: 1200 });
+    document.body.append(img);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      // 1. Start standalone upscale with artcnn-c4f32 (stays in-flight)
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "artcnn-c4f32", modeLabel: "轻量" },
+          cancelable: true,
+        }),
+      );
+      await vi.waitFor(() => expect(upscaleCalls).toHaveLength(1));
+      expect(upscaleCalls[0]?.upscaleModel).toBe("artcnn-c4f32");
+
+      // 2. Switch to waifu2x-upconv7 WHILE artcnn-c4f32 is still mid-flight
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "waifu2x-upconv7", modeLabel: "去噪" },
+          cancelable: true,
+        }),
+      );
+
+      // 3. Settle the stale artcnn-c4f32 request -> must NOT apply stale image, must re-queue waifu2x-upconv7
+      resolveFirst({
+        ok: true,
+        upscaled: true,
+        scale: 2,
+        effectiveModel: "artcnn-c4f32",
+        backend: "wasm",
+        dataUrl: "data:image/webp;base64,STALE_ARTCNN",
+      });
+
+      await vi.waitFor(() => {
+        expect(upscaleCalls).toHaveLength(2);
+        expect(img.src).toBe("data:image/webp;base64,NEW_TIER_waifu2x-upconv7");
+      });
+      expect(upscaleCalls[1]).toMatchObject({
+        type: "byok_upscale_manga_image",
+        imageUrl: "https://midflight-tier.test/p1.jpg",
+        upscaleModel: "waifu2x-upconv7",
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("upscales Page 2 immediately after Page 1 settles when a single-page reader swaps img.src mid-flight", async () => {
+    let resolvePage1!: (val: Record<string, unknown>) => void;
+    const upscaleCalls: Array<Record<string, unknown>> = [];
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_upscale_manga_image") {
+        upscaleCalls.push(msg);
+        if (String(msg.imageUrl).includes("page-1.jpg")) {
+          return new Promise<Record<string, unknown>>((resolve) => {
+            resolvePage1 = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "wasm",
+          dataUrl: "data:image/webp;base64,UPSCALED_PAGE_2",
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://single-swap.test/page-1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 100, top: 0, width: 800, height: 1200 });
+    document.body.append(img);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "artcnn-c4f32", modeLabel: "轻量" },
+          cancelable: true,
+        }),
+      );
+      await vi.waitFor(() => expect(upscaleCalls).toHaveLength(1));
+
+      // User turns page while Page 1 upscale is still in flight
+      img.src = "https://single-swap.test/page-2.jpg";
+
+      // Page 1 settles -> must NOT overwrite Page 2 with Page 1, and must immediately upscale Page 2
+      resolvePage1({
+        ok: true,
+        upscaled: true,
+        scale: 2,
+        effectiveModel: "artcnn-c4f32",
+        backend: "wasm",
+        dataUrl: "data:image/webp;base64,STALE_PAGE_1",
+      });
+
+      await vi.waitFor(() => {
+        expect(upscaleCalls).toHaveLength(2);
+        expect(img.src).toBe("data:image/webp;base64,UPSCALED_PAGE_2");
+      });
+      expect(upscaleCalls[1]).toMatchObject({
+        type: "byok_upscale_manga_image",
+        imageUrl: "https://single-swap.test/page-2.jpg",
+        upscaleModel: "artcnn-c4f32",
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps already-translated 2x pages intact with zero spinner on off while M is active, and translates in-flight/subsequent pages at 1x", async () => {
+    const translateCalls: Array<Record<string, unknown>> = [];
+    const mountedSpinners: Array<{ img: HTMLImageElement; text: string }> = [];
+    let resolveInFlightP3!: (val: Record<string, unknown>) => void;
+    let p3Calls = 0;
+    let runtimeListener:
+      | ((
+          msg: unknown,
+          sender: unknown,
+          sendResponse: (resp: unknown) => void,
+        ) => void)
+      | undefined;
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "artcnn-c4f32";
+
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        translateCalls.push(msg);
+        const url = String(msg.imageUrl || "");
+        const model = String(
+          msg.upscaleModel ?? ctx.config.manga.upscaleModel ?? "off",
+        );
+        if (url.includes("p1.jpg")) {
+          // Translated page with text
+          return Promise.resolve({
+            ok: true,
+            dataUrl: `data:image/webp;base64,P1_${model}`,
+            translatedCount: 2,
+            upscaled: model !== "off",
+          });
+        }
+        if (url.includes("p2.jpg")) {
+          // Wordless page (upscaled at 2x when on, not upscaled at 1x when off)
+          return Promise.resolve({
+            ok: true,
+            dataUrl: `data:image/webp;base64,P2_${model}`,
+            translatedCount: 0,
+            upscaled: model !== "off",
+          });
+        }
+        if (url.includes("p3.jpg")) {
+          p3Calls++;
+          if (p3Calls === 1) {
+            return new Promise<Record<string, unknown>>((resolve) => {
+              resolveInFlightP3 = resolve;
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            dataUrl: `data:image/webp;base64,P3_${model}`,
+            translatedCount: 1,
+            upscaled: model !== "off",
+          });
+        }
+        if (url.includes("p4.jpg")) {
+          return Promise.resolve({
+            ok: true,
+            dataUrl: `data:image/webp;base64,P4_${model}`,
+            translatedCount: 1,
+            upscaled: model !== "off",
+          });
+        }
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: vi.fn((fn) => {
+            runtimeListener = fn;
+          }),
+          removeListener: vi.fn(),
+        },
+      },
+    };
+
+    const prevHelper = (
+      window as Window & { BYOKMangaPageHelper?: unknown }
+    ).BYOKMangaPageHelper;
+    (
+      window as Window & { BYOKMangaPageHelper?: unknown }
+    ).BYOKMangaPageHelper = {
+      mountFixedImageSpinner: vi.fn(
+        (img: HTMLImageElement, spinnerEl: HTMLElement) => {
+          document.body.append(spinnerEl);
+          mountedSpinners.push({
+            img,
+            text: spinnerEl.querySelector("span")?.textContent ?? "",
+          });
+          return true;
+        },
+      ),
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img1 = makeImg("https://active-m-off.test/p1.jpg", 0);
+    const img2 = makeImg("https://active-m-off.test/p2.jpg", 1220);
+    const img3 = makeImg("https://active-m-off.test/p3.jpg", 2440);
+    wrap.append(img1, img2, img3);
+    document.body.append(wrap);
+
+    const dispose = initManga(ctx);
+    try {
+      // 1. Start M at 2x: p1 (text) and p2 (wordless 2x) complete, p3 stays in-flight
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(img1.src).toBe("data:image/webp;base64,P1_artcnn-c4f32");
+        expect(img2.src).toBe("data:image/webp;base64,P2_artcnn-c4f32");
+        expect(p3Calls).toBe(1);
+      });
+
+      mountedSpinners.length = 0;
+
+      // 2. Click "off" while M is active (and p3 is still mid-flight!)
+      const offDetail = { model: "off", modeLabel: "关", handled: false };
+      const offEvent = new CustomEvent("byok:manga-upscale-select", {
+        detail: offDetail,
+        cancelable: true,
+      });
+      window.dispatchEvent(offEvent);
+      expect(offEvent.defaultPrevented).toBe(true);
+      expect(offDetail.handled).toBe(true);
+      expect(
+        document.querySelector<HTMLElement>('[data-byok="manga-toast"]')
+          ?.textContent,
+      ).toBe(t("floatBall.upscaleSwitched", { mode: "关" }));
+
+      // activeUpscaleModel updates to "off" immediately
+      let pageState: Record<string, unknown> | undefined;
+      runtimeListener?.({ type: "byok_manga_get_state" }, {}, (resp) => {
+        pageState = resp as Record<string, unknown>;
+      });
+      expect(pageState?.activeUpscaleModel).toBe("off");
+      expect(
+        (
+          window as Window & {
+            __byokMangaUpscaleState?: { activeModel?: string };
+          }
+        ).__byokMangaUpscaleState?.activeModel,
+      ).toBe("off");
+
+      // Also verify dispose.refresh() with config upscaleModel="off" does NOT retrigger already-translated pages
+      ctx.config = {
+        ...ctx.config,
+        manga: { ...ctx.config.manga, upscaleModel: "off" },
+      };
+      dispose.refresh?.();
+
+      // Flush microtasks and confirm 0 extra requests & 0 spinners for already-translated p1/p2
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        translateCalls.filter(
+          (c) =>
+            c.imageUrl === "https://active-m-off.test/p1.jpg" ||
+            c.imageUrl === "https://active-m-off.test/p2.jpg",
+        ),
+      ).toHaveLength(2);
+      expect(img1.src).toBe("data:image/webp;base64,P1_artcnn-c4f32");
+      expect(img2.src).toBe("data:image/webp;base64,P2_artcnn-c4f32");
+      expect(
+        mountedSpinners.filter((s) => s.img === img1 || s.img === img2),
+      ).toHaveLength(0);
+
+      // 3. Settle stale 2x in-flight p3 -> must NOT apply stale 2x, re-queues at 1x ("off")
+      resolveInFlightP3({
+        ok: true,
+        dataUrl: "data:image/webp;base64,P3_STALE_2X",
+        translatedCount: 1,
+        upscaled: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(p3Calls).toBe(2);
+        expect(img3.src).toBe("data:image/webp;base64,P3_off");
+      });
+
+      // 4. Subsequent newly appended page p4 automatically translates at 1x ("off")
+      const img4 = makeImg("https://active-m-off.test/p4.jpg", 3660);
+      wrap.append(img4);
+      await vi.waitFor(() => {
+        expect(img4.src).toBe("data:image/webp;base64,P4_off");
+      });
+      // Already-translated p1/p2 still untouched with 0 extra translate calls
+      expect(
+        translateCalls.filter(
+          (c) =>
+            c.imageUrl === "https://active-m-off.test/p1.jpg" ||
+            c.imageUrl === "https://active-m-off.test/p2.jpg",
+        ),
+      ).toHaveLength(2);
+    } finally {
+      dispose();
+      if (prevHelper === undefined) {
+        delete (window as Window & { BYOKMangaPageHelper?: unknown })
+          .BYOKMangaPageHelper;
+      } else {
+        (window as Window & { BYOKMangaPageHelper?: unknown })
+          .BYOKMangaPageHelper = prevHelper;
+      }
+    }
+  });
+
+  it("excludes settled sameLanguage pages from 2x tier-switch redraws and never falsely trips the same-language breaker", async () => {
+    const translateCalls: Array<Record<string, unknown>> = [];
+    let p1Calls = 0;
+    let p2Calls = 0;
+    let runtimeListener:
+      | ((
+          msg: unknown,
+          sender: unknown,
+          sendResponse: (resp: unknown) => void,
+        ) => void)
+      | undefined;
+
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        translateCalls.push(msg);
+        const url = String(msg.imageUrl || "");
+        const model = String(msg.upscaleModel ?? "off");
+        if (url.includes("credit-p1.jpg")) {
+          p1Calls++;
+          return {
+            ok: true,
+            sameLanguage: true,
+          };
+        }
+        if (url.includes("cover-p2.jpg")) {
+          p2Calls++;
+          return {
+            ok: true,
+            dataUrl: `data:image/webp;base64,P2_${model}`,
+            translatedCount: 0,
+            upscaled: model !== "off",
+          };
+        }
+      }
+      return { ok: false };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: vi.fn((fn) => {
+            runtimeListener = fn;
+          }),
+          removeListener: vi.fn(),
+        },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img1 = makeImg("https://same-lang-redraw.test/credit-p1.jpg", 0);
+    const img2 = makeImg("https://same-lang-redraw.test/cover-p2.jpg", 1220);
+    wrap.append(img1, img2);
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.upscaleModel = "off";
+    const dispose = initManga(ctx);
+    try {
+      // 1. Start M at 1x: p1 settles as sameLanguage (sameLangCount = 1, foreignTranslatedCount = 0),
+      //    p2 settles as wordless (foreignTranslatedCount still 0).
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(p1Calls).toBe(1);
+        expect(p2Calls).toBe(1);
+      });
+
+      let stateBefore: Record<string, unknown> | undefined;
+      runtimeListener?.({ type: "byok_manga_get_state" }, {}, (resp) => {
+        stateBefore = resp as Record<string, unknown>;
+      });
+      expect(stateBefore).toMatchObject({
+        chapterActive: true,
+        chapterDone: 2,
+        chapterTotal: 2,
+      });
+
+      // 2. Switch to active 2x tier (waifu2x-upconv7) -> must NOT redraw credit-p1 or trip same-language breaker
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "waifu2x-upconv7", modeLabel: "去噪" },
+          cancelable: true,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(p2Calls).toBe(2);
+        expect(img2.src).toBe("data:image/webp;base64,P2_waifu2x-upconv7");
+      });
+
+      // credit-p1 was excluded from toRedraw (still 1 call total)
+      expect(p1Calls).toBe(1);
+      expect(
+        translateCalls.filter((c) =>
+          String(c.imageUrl).includes("credit-p1.jpg"),
+        ),
+      ).toHaveLength(1);
+
+      // Chapter stays active, settled at 2/2, with no same-language breaker toast
+      let stateAfter: Record<string, unknown> | undefined;
+      runtimeListener?.({ type: "byok_manga_get_state" }, {}, (resp) => {
+        stateAfter = resp as Record<string, unknown>;
+      });
+      expect(stateAfter).toMatchObject({
+        chapterActive: true,
+        chapterDone: 2,
+        chapterTotal: 2,
+        activeUpscaleModel: "waifu2x-upconv7",
+      });
+      expect(
+        document.querySelector<HTMLElement>('[data-byok="manga-toast"]')
+          ?.textContent,
+      ).toBe(t("floatBall.upscaleSwitched", { mode: "去噪" }));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("never mounts standalone M button when floatBall.enabled is false, supports Plan A + all Popup controls, and attaches when floatBall re-enables", async () => {
+    let runtimeListener:
+      | ((
+          msg: unknown,
+          sender?: unknown,
+          sendResponse?: (resp?: unknown) => void,
+        ) => void)
+      | undefined;
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      sentMessages.push(msg);
+      if (msg.type === "byok_upscale_manga_image") {
+        const idx = String(msg.imageUrl).includes("p2") ? 2 : 1;
+        return {
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "webgpu",
+          dataUrl: `data:image/webp;base64,POPUP_UP_${idx}`,
+        };
+      }
+      if (msg.type === "byok_translate_manga_image") {
+        const idx = String(msg.imageUrl).includes("p2") ? 2 : 1;
+        return {
+          ok: true,
+          dataUrl: `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=`,
+          translatedCount: idx,
+          upscaled: true,
+        };
+      }
+      if (msg.type === "setConfig") {
+        return { ok: true };
+      }
+      return { ok: false };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: (
+            fn: (
+              msg: unknown,
+              sender?: unknown,
+              sendResponse?: (resp?: unknown) => void,
+            ) => void,
+          ) => {
+            runtimeListener = fn;
+          },
+          removeListener: () => {
+            runtimeListener = undefined;
+          },
+        },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    const img1 = makeImg("https://popup-ctrl.test/ch1/p1.jpg", 0);
+    const img2 = makeImg("https://popup-ctrl.test/ch1/p2.jpg", 1220);
+    wrap.append(img1, img2);
+    document.body.append(wrap);
+
+    const emittedUpscaleStates: Array<{
+      activeModel: string;
+      standaloneActive: boolean;
+      done: number;
+      total: number;
+      busy: boolean;
+    }> = [];
+    const onUpscaleState = (e: Event) => {
+      emittedUpscaleStates.push(
+        (
+          e as CustomEvent<{
+            activeModel: string;
+            standaloneActive: boolean;
+            done: number;
+            total: number;
+            busy: boolean;
+          }>
+        ).detail,
+      );
+    };
+    window.addEventListener("byok:manga-upscale-state", onUpscaleState);
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:https://localhost/mock-zip");
+    URL.revokeObjectURL = vi.fn();
+
+    const ctx = createMangaContext();
+    ctx.config.floatBall.enabled = false;
+    ctx.config.manga.upscaleModel = "waifu2x-upconv7";
+    const dispose = initManga(ctx);
+    try {
+      expect(runtimeListener).toBeTypeOf("function");
+      // Must NOT inject any rogue standalone floating M button when floatBall.enabled === false
+      expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+
+      // Plan A: fresh chapter with saved waifu2x preset still reports activeUpscaleModel === "off"
+      let stateResp: Record<string, unknown> | undefined;
+      runtimeListener!(
+        { type: "byok_manga_get_state" },
+        undefined,
+        (resp) => {
+          stateResp = resp as Record<string, unknown>;
+        },
+      );
+      expect(stateResp).toMatchObject({
+        isMangaPage: true,
+        chapterActive: false,
+        chapterDone: 0,
+        chapterTotal: 0,
+        exportCount: 0,
+        activeUpscaleModel: "off",
+        standaloneUpscaleActive: false,
+        upscaleDone: 0,
+        upscaleTotal: 0,
+        upscaleBusy: false,
+      });
+
+      // Popup starts standalone 2x upscale -> emits progress events and still mounts no rogue M button
+      let setUpscaleResp: Record<string, unknown> | undefined;
+      runtimeListener!(
+        { type: "byok_manga_set_upscale", model: "waifu2x-upconv7" },
+        undefined,
+        (resp) => {
+          setUpscaleResp = resp as Record<string, unknown>;
+        },
+      );
+      expect(setUpscaleResp?.ok).toBe(true);
+      expect(setUpscaleResp?.started).toBe(true);
+      expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+
+      await vi.waitFor(() => {
+        expect(img1.src).toBe("data:image/webp;base64,POPUP_UP_1");
+        expect(img2.src).toBe("data:image/webp;base64,POPUP_UP_2");
+      });
+
+      // Verify progress events progressed to done=2, total=2, busy=false
+      expect(
+        emittedUpscaleStates.some(
+          (s) =>
+            s.activeModel === "waifu2x-upconv7" &&
+            s.standaloneActive &&
+            s.total === 2 &&
+            s.done === 0 &&
+            s.busy,
+        ),
+      ).toBe(true);
+      expect(emittedUpscaleStates[emittedUpscaleStates.length - 1]).toEqual({
+        activeModel: "waifu2x-upconv7",
+        standaloneActive: true,
+        done: 2,
+        total: 2,
+        busy: false,
+      });
+
+      runtimeListener!(
+        { type: "byok_manga_get_state" },
+        undefined,
+        (resp) => {
+          stateResp = resp as Record<string, unknown>;
+        },
+      );
+      expect(stateResp).toMatchObject({
+        activeUpscaleModel: "waifu2x-upconv7",
+        standaloneUpscaleActive: true,
+        upscaleDone: 2,
+        upscaleTotal: 2,
+        upscaleBusy: false,
+      });
+
+      // Popup toggles chapter translation ON -> still no rogue M button, hands off cleanly
+      let toggleResp: Record<string, unknown> | undefined;
+      runtimeListener!(
+        { type: "byok_manga_toggle_chapter" },
+        undefined,
+        (resp) => {
+          toggleResp = resp as Record<string, unknown>;
+        },
+      );
+      expect(toggleResp?.ok).toBe(true);
+      expect(
+        (toggleResp?.state as Record<string, unknown> | undefined)
+          ?.chapterActive,
+      ).toBe(true);
+      expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+
+      await vi.waitFor(() => {
+        let latest: Record<string, unknown> | undefined;
+        runtimeListener!(
+          { type: "byok_manga_get_state" },
+          undefined,
+          (resp) => {
+            latest = resp as Record<string, unknown>;
+          },
+        );
+        expect(latest?.exportCount).toBe(2);
+      });
+
+      // Popup triggers ZIP export cleanly
+      let exportResp: Record<string, unknown> | undefined;
+      runtimeListener!(
+        { type: "byok_manga_export", format: "zip" },
+        undefined,
+        (resp) => {
+          exportResp = resp as Record<string, unknown>;
+        },
+      );
+      expect(exportResp).toEqual({ ok: true });
+      await vi.waitFor(() => {
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      });
+
+      // Re-enabling floatBall + dispatching FLOAT_DOCK_READY_EVENT attaches M slot cleanly
+      ctx.config.floatBall.enabled = true;
+      const mountMangaSlot = vi.fn(() => ({
+        button: document.createElement("button"),
+        setState: vi.fn(),
+        unmount: vi.fn(),
+      }));
+      const mockDock = {
+        mountMangaSlot,
+        mountMangaButton: mountMangaSlot,
+      };
+      window.dispatchEvent(
+        new CustomEvent("byok:float-dock-ready", { detail: mockDock }),
+      );
+      expect(mountMangaSlot).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      window.removeEventListener("byok:manga-upscale-state", onUpscaleState);
+      dispose();
+    }
+  });
+
+  it("removes standalone M button on dispose.refresh() when floatBall.enabled turns false and uses non-Alt toast on coarse pointers", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const sendMessage = vi.fn(async () => ({
+      ok: true,
+      upscaled: true,
+      dataUrl: "data:image/webp;base64,MOBILE_UP",
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const img = document.createElement("img");
+    img.src = "https://mobile-up.test/p1.jpg";
+    Object.defineProperty(img, "complete", { value: true });
+    Object.defineProperty(img, "naturalWidth", { value: 800 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    mockRect(img, { left: 0, top: 0, width: 390, height: 600 });
+    document.body.append(img);
+
+    const ctx = createMangaContext();
+    const dispose = initManga(ctx);
+    try {
+      expect(
+        document.querySelector('[data-byok="manga-button"]'),
+      ).not.toBeNull();
+
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "artcnn-c4f32", modeLabel: "轻量" },
+          cancelable: true,
+        }),
+      );
+      expect(
+        document.querySelector<HTMLElement>('[data-byok="manga-toast"]')
+          ?.textContent,
+      ).toBe("已开启本话 2× 超分（轻量，0 API 消耗）");
+
+      // Turning floatBall.enabled false and refreshing removes standalone M button
+      ctx.config = {
+        ...ctx.config,
+        floatBall: { enabled: false, position: "right" },
+      };
+      dispose.refresh?.();
+      expect(document.querySelector('[data-byok="manga-button"]')).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+      dispose();
+    }
+  });
+
+  it("settles done===total and busy===false cleanly on mid-flight tier switch when tracked or untracked images disconnect before old run resolves", async () => {
+    const pendingResolvers = new Map<string, (val: Record<string, unknown>) => void>();
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_upscale_manga_image") {
+        const key = `${String(msg.upscaleModel)}:${String(msg.imageUrl)}`;
+        if (String(msg.upscaleModel) === "artcnn-c4f32") {
+          return new Promise<Record<string, unknown>>((resolve) => {
+            pendingResolvers.set(key, resolve);
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          effectiveModel: msg.upscaleModel,
+          backend: "webgpu",
+          dataUrl: `data:image/webp;base64,NEW_${key}`,
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 1200 });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+    // img1: tracked in run 2, disconnects AFTER switching to run 2 while run 1 is still in-flight
+    // img2: disconnects BEFORE switching to run 2 (untracked in run 2), resolves AFTER run 2 finishes
+    const img1 = makeImg("https://midflight-disconnect.test/p1.jpg", 0);
+    const img2 = makeImg("https://midflight-disconnect.test/p2.jpg", 1220);
+    wrap.append(img1, img2);
+    document.body.append(wrap);
+
+    const states: Array<{
+      activeModel: string;
+      standaloneActive: boolean;
+      done: number;
+      total: number;
+      busy: boolean;
+    }> = [];
+    const onState = (e: Event) => {
+      states.push(
+        (
+          e as CustomEvent<{
+            activeModel: string;
+            standaloneActive: boolean;
+            done: number;
+            total: number;
+            busy: boolean;
+          }>
+        ).detail,
+      );
+    };
+    window.addEventListener("byok:manga-upscale-state", onState);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      // 1. Start run 1 (artcnn-c4f32) -> both img1 and img2 stay in-flight
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "artcnn-c4f32", modeLabel: "轻量" },
+          cancelable: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(pendingResolvers.size).toBe(2);
+      });
+
+      // 2. Disconnect img2 BEFORE switching to run 2 -> run 2 only discovers/tracks img1 (total=1)
+      img2.remove();
+      window.dispatchEvent(
+        new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: "waifu2x-upconv7", modeLabel: "去噪" },
+          cancelable: true,
+        }),
+      );
+
+      // 3. Disconnect tracked img1 BEFORE run 1 resolves -> cannot re-queue on run 2, must settle done=1/1
+      img1.remove();
+      pendingResolvers.get("artcnn-c4f32:https://midflight-disconnect.test/p1.jpg")!({
+        ok: true,
+        upscaled: true,
+        dataUrl: "data:image/webp;base64,STALE_1",
+      });
+      await vi.waitFor(() => {
+        const last = states[states.length - 1];
+        expect(last?.done).toBe(1);
+        expect(last?.total).toBe(1);
+        // img2 stale job is still in flight -> busy stays true until img2 finishes
+        expect(last?.busy).toBe(true);
+      });
+
+      // 4. Resolve stale untracked img2 -> must NOT inflate done (>1), and must drop busy to false!
+      pendingResolvers.get("artcnn-c4f32:https://midflight-disconnect.test/p2.jpg")!({
+        ok: true,
+        upscaled: true,
+        dataUrl: "data:image/webp;base64,STALE_2",
+      });
+      await vi.waitFor(() => {
+        const last = states[states.length - 1];
+        expect(last).toEqual({
+          activeModel: "waifu2x-upconv7",
+          standaloneActive: true,
+          done: 1,
+          total: 1,
+          busy: false,
+        });
+      });
+    } finally {
+      window.removeEventListener("byok:manga-upscale-state", onState);
+      dispose();
+    }
+  });
+
+  it("re-attaches manga slot and re-emits upscale state when float-ball remounts and disconnects the previous docked button", () => {
+    const host1 = document.createElement("div");
+    const btn1 = document.createElement("button");
+    host1.append(btn1);
+    document.body.append(host1);
+    const mountSlot1 = vi.fn(() => ({
+      button: btn1,
+      setState: vi.fn(),
+      unmount: vi.fn(),
+    }));
+    const dock1 = { mountMangaSlot: mountSlot1, mountMangaButton: mountSlot1 };
+    (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = dock1;
+
+    const states: Array<{ activeModel: string; standaloneActive: boolean }> = [];
+    const onState = (e: Event) => {
+      states.push(
+        (e as CustomEvent<{ activeModel: string; standaloneActive: boolean }>)
+          .detail,
+      );
+    };
+    window.addEventListener("byok:manga-upscale-state", onState);
+
+    const dispose = initManga(createMangaContext());
+    try {
+      expect(mountSlot1).toHaveBeenCalledTimes(1);
+
+      // Simulate float-ball remount (e.g., position right -> left): old host removed, new dock ready
+      host1.remove();
+      expect(btn1.isConnected).toBe(false);
+
+      const host2 = document.createElement("div");
+      const btn2 = document.createElement("button");
+      host2.append(btn2);
+      document.body.append(host2);
+      const mountSlot2 = vi.fn(() => ({
+        button: btn2,
+        setState: vi.fn(),
+        unmount: vi.fn(),
+      }));
+      const dock2 = { mountMangaSlot: mountSlot2, mountMangaButton: mountSlot2 };
+      (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = dock2;
+
+      const prevEmitCount = states.length;
+      window.dispatchEvent(
+        new CustomEvent("byok:float-dock-ready", { detail: dock2 }),
+      );
+
+      expect(mountSlot2).toHaveBeenCalledTimes(1);
+      expect(states.length).toBeGreaterThan(prevEmitCount);
+      expect(states[states.length - 1]).toMatchObject({
+        activeModel: "off",
+        standaloneActive: false,
+      });
+    } finally {
+      window.removeEventListener("byok:manga-upscale-state", onState);
       dispose();
     }
   });

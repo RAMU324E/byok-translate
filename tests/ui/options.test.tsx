@@ -37,7 +37,7 @@ vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 import { DEFAULT_CONFIG } from "../../src/shared/config";
 import { EXTENSION_COMMAND_IDS } from "../../src/background/commands";
 import type { Config } from "../../src/shared/types";
-import { Options } from "../../src/ui/options/index";
+import { Options, sanitizeCustomFontFamily } from "../../src/ui/options/index";
 
 let stored: Config;
 
@@ -692,5 +692,297 @@ describe("Options", () => {
     } finally {
       (globalThis as { chrome?: unknown }).chrome = originalChrome;
     }
+  });
+
+  it("supports custom web translation font input with immediate live preview and preset switching", async () => {
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const fontSelect = screen.getByLabelText("译文字体") as HTMLSelectElement;
+    expect(fontSelect.value).toBe("");
+    expect(screen.queryByLabelText("自定义译文字体")).toBeNull();
+
+    // Selecting "__custom__" reveals #translation-custom-font without wiping config
+    fireEvent.change(fontSelect, { target: { value: "__custom__" } });
+    const customInput = (await screen.findByLabelText(
+      "自定义译文字体",
+    )) as HTMLInputElement;
+    expect(customInput.id).toBe("translation-custom-font");
+    expect(document.activeElement).toBe(customInput);
+
+    // Typing updates .theme-preview immediately before debounce completes, then persists sanitized font
+    const preview = document.querySelector(".theme-preview") as HTMLElement;
+    expect(preview).toBeTruthy();
+
+    fireEvent.focus(customInput);
+    fireEvent.input(customInput, { target: { value: "LXGW WenKai, serif" } });
+    expect(preview.style.fontFamily).toBe('"LXGW WenKai", serif');
+
+    await waitFor(() => {
+      expect(stored.font).toBe('"LXGW WenKai", serif');
+    });
+
+    // Switching back to a preset hides #translation-custom-font and persists the preset
+    const kaiPreset = '"LXGW WenKai", "Kaiti SC", "KaiTi", "STKaiti", serif';
+    fireEvent.change(fontSelect, { target: { value: kaiPreset } });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("自定义译文字体")).toBeNull();
+      expect(stored.font).toBe(kaiPreset);
+    });
+    expect(fontSelect.value).toBe(kaiPreset);
+    expect(preview.style.fontFamily).toBe(kaiPreset);
+  });
+
+  it("initializes #translation-font to __custom__ when a saved custom font is loaded", async () => {
+    stored.font = '"LXGW WenKai", serif';
+
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const fontSelect = screen.getByLabelText("译文字体") as HTMLSelectElement;
+    const customInput = screen.getByLabelText(
+      "自定义译文字体",
+    ) as HTMLInputElement;
+    const preview = document.querySelector(".theme-preview") as HTMLElement;
+
+    expect(fontSelect.value).toBe("__custom__");
+    expect(customInput.value).toBe('"LXGW WenKai", serif');
+    expect(preview.style.fontFamily).toBe('"LXGW WenKai", serif');
+
+    // Switching to Follow page hides custom input and clears config.font
+    fireEvent.change(fontSelect, { target: { value: "" } });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("自定义译文字体")).toBeNull();
+      expect(stored.font).toBeUndefined();
+    });
+  });
+
+  it("sanitizes custom font-family strings and strips CSS injection characters", () => {
+    expect(sanitizeCustomFontFamily("LXGW WenKai, serif")).toBe(
+      '"LXGW WenKai", serif',
+    );
+    expect(
+      sanitizeCustomFontFamily('Inter, "Noto Sans SC", sans-serif, system-ui'),
+    ).toBe('Inter, "Noto Sans SC", sans-serif, system-ui');
+    expect(sanitizeCustomFontFamily("'PingFang SC', monospace")).toBe(
+      '"PingFang SC", monospace',
+    );
+    expect(sanitizeCustomFontFamily("   , ;{}\r\n  ")).toBe("");
+
+    const injected = sanitizeCustomFontFamily(
+      "LXGW WenKai; color: red; }\nbody { display: none, sans-serif",
+    );
+    expect(injected).not.toMatch(/[;{}\r\n]/);
+    expect(injected.endsWith(", sans-serif")).toBe(true);
+
+    // Non-identifier font names, CSS-wide reserved keywords, CSS functions, and CJK idents
+    expect(
+      sanitizeCustomFontFamily(
+        "霞鹜文楷, Source-Han-Sans-SC, M+1c, 3270, inherit, initial, unset, revert, revert-layer, default, url(https://evil.test/x.woff2), var(--evil)",
+      ),
+    ).toBe(
+      '霞鹜文楷, Source-Han-Sans-SC, "M+1c", "3270", "inherit", "initial", "unset", "revert", "revert-layer", "default", "url(https://evil.test/x.woff2)", "var(--evil)"',
+    );
+
+    // Idempotency across all forms
+    const samples = [
+      "LXGW WenKai, serif",
+      "霞鹜文楷, M+1c, 3270, inherit, initial, url(https://evil.test/x), var(--x), sans-serif",
+      'Inter, "Noto Sans SC", system-ui',
+    ];
+    for (const sample of samples) {
+      const once = sanitizeCustomFontFamily(sample);
+      expect(sanitizeCustomFontFamily(once)).toBe(once);
+    }
+  });
+
+  it("keeps #translation-custom-font mounted when typing preset names or clearing input", async () => {
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const fontSelect = screen.getByLabelText("译文字体") as HTMLSelectElement;
+    fireEvent.change(fontSelect, { target: { value: "__custom__" } });
+    const customInput = (await screen.findByLabelText(
+      "自定义译文字体",
+    )) as HTMLInputElement;
+
+    // Typing "serif" and waiting past debounce persists "serif" without unmounting input
+    fireEvent.focus(customInput);
+    fireEvent.input(customInput, { target: { value: "serif" } });
+    await waitFor(() => expect(stored.font).toBe("serif"));
+    expect(screen.getByLabelText("自定义译文字体")).toBe(customInput);
+    expect(fontSelect.value).toBe("__custom__");
+
+    // Typing "system-ui" and waiting past debounce also keeps input mounted
+    fireEvent.input(customInput, { target: { value: "system-ui" } });
+    await waitFor(() => expect(stored.font).toBe("system-ui"));
+    expect(screen.getByLabelText("自定义译文字体")).toBe(customInput);
+    expect(fontSelect.value).toBe("__custom__");
+
+    // Clearing the input to "" persists font === undefined while keeping input visible
+    fireEvent.input(customInput, { target: { value: "" } });
+    await waitFor(() => expect(stored.font).toBeUndefined());
+    expect(screen.getByLabelText("自定义译文字体")).toBe(customInput);
+    expect(fontSelect.value).toBe("__custom__");
+  });
+
+  it("cancels pending custom-font debounce and clears stale draft when switching to a preset", async () => {
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const fontSelect = screen.getByLabelText("译文字体") as HTMLSelectElement;
+    fireEvent.change(fontSelect, { target: { value: "__custom__" } });
+    const customInput = (await screen.findByLabelText(
+      "自定义译文字体",
+    )) as HTMLInputElement;
+
+    // Type a custom font, then immediately switch to a preset BEFORE the 250ms debounce fires
+    fireEvent.focus(customInput);
+    fireEvent.input(customInput, { target: { value: "LXGW WenKai" } });
+    fireEvent.change(fontSelect, { target: { value: "monospace" } });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("自定义译文字体")).toBeNull();
+      expect(stored.font).toBe("monospace");
+    });
+
+    // Wait past the 250ms debounce window to confirm the canceled custom font never commits
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(stored.font).toBe("monospace");
+
+    // Switching back to "__custom__" opens an empty input rather than resurrecting the stale draft
+    fireEvent.change(fontSelect, { target: { value: "__custom__" } });
+    const reopenedInput = (await screen.findByLabelText(
+      "自定义译文字体",
+    )) as HTMLInputElement;
+    expect(reopenedInput.value).toBe("");
+    expect(stored.font).toBe("monospace");
+  });
+
+  it("syncs #translation-font and hides #translation-custom-font when external storage resets font to undefined", async () => {
+    stored.font = '"LXGW WenKai", serif';
+
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const fontSelect = screen.getByLabelText("译文字体") as HTMLSelectElement;
+    expect(fontSelect.value).toBe("__custom__");
+    expect(screen.getByLabelText("自定义译文字体")).toBeTruthy();
+
+    const listener = browserMock.storage.onChanged.addListener.mock
+      .calls[0]?.[0] as
+      | ((
+          changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+          areaName: string,
+        ) => void)
+      | undefined;
+    expect(listener).toBeTypeOf("function");
+
+    const oldConfig = structuredClone(stored);
+    const resetConfig = structuredClone(stored);
+    delete resetConfig.font;
+    stored = resetConfig;
+    listener!(
+      { config: { oldValue: oldConfig, newValue: resetConfig } },
+      "local",
+    );
+
+    await waitFor(() => {
+      expect(fontSelect.value).toBe("");
+      expect(screen.queryByLabelText("自定义译文字体")).toBeNull();
+    });
+  });
+
+  it("imports an Immersive Translate JSON glossary file in GlossaryPanel and deduplicates on re-import", async () => {
+    stored.glossaries = [{ k: "Existing", v: "已有术语" }];
+
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    fireEvent.click(screen.getByRole("tab", { name: "术语表" }));
+    const fileInput = screen.getByLabelText("导入术语表") as HTMLInputElement;
+
+    const termsJson = JSON.stringify({
+      version: 1,
+      exportedAt: "2026-04-01T00:00:00.000Z",
+      data: [
+        {
+          id: "g1",
+          name: "AI",
+          matches: ["https://docs.python.org/*"],
+          active: true,
+          glossaries: [
+            { k: "LLM", v: "大语言模型" },
+            { k: "RAG", v: "检索增强生成" },
+          ],
+        },
+      ],
+    });
+
+    const makeFile = () => {
+      const f = new File([termsJson], "immersive-terms.json", {
+        type: "application/json",
+      });
+      Object.defineProperty(f, "text", {
+        value: async () => termsJson,
+      });
+      return f;
+    };
+
+    fireEvent.change(fileInput, { target: { files: [makeFile()] } });
+
+    await screen.findByText("已导入 2 条术语");
+    await waitFor(() => {
+      expect(stored.glossaries).toEqual([
+        { k: "Existing", v: "已有术语" },
+        { k: "LLM", v: "大语言模型", domain: "docs.python.org" },
+        { k: "RAG", v: "检索增强生成", domain: "docs.python.org" },
+      ]);
+    });
+
+    // Re-importing the same file reports all terms already exist without duplicating
+    fireEvent.change(fileInput, { target: { files: [makeFile()] } });
+    await screen.findByText("文件中的术语均已存在");
+    expect(stored.glossaries).toHaveLength(3);
+  });
+
+  it("renders optional float-ball quick button toggles, persists them, and disables them when floatBall is off", async () => {
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    const floatBallToggle = screen.getByRole("checkbox", {
+      name: "悬浮球",
+    }) as HTMLInputElement;
+    const menuButtonToggle = screen.getByRole("checkbox", {
+      name: "悬浮球菜单按钮（···）",
+    }) as HTMLInputElement;
+    const upscaleButtonToggle = screen.getByRole("checkbox", {
+      name: "漫画 2× 超分快捷按钮",
+    }) as HTMLInputElement;
+
+    expect(floatBallToggle.checked).toBe(true);
+    expect(menuButtonToggle.checked).toBe(false);
+    expect(menuButtonToggle.disabled).toBe(false);
+    expect(upscaleButtonToggle.checked).toBe(false);
+    expect(upscaleButtonToggle.disabled).toBe(false);
+
+    fireEvent.click(menuButtonToggle);
+    await waitFor(() => {
+      expect(stored.floatBall.showMenuButton).toBe(true);
+      expect(menuButtonToggle.checked).toBe(true);
+    });
+
+    fireEvent.click(upscaleButtonToggle);
+    await waitFor(() => {
+      expect(stored.floatBall.showUpscaleButton).toBe(true);
+      expect(upscaleButtonToggle.checked).toBe(true);
+    });
+
+    fireEvent.click(floatBallToggle);
+    await waitFor(() => {
+      expect(stored.floatBall.enabled).toBe(false);
+      expect(menuButtonToggle.disabled).toBe(true);
+      expect(upscaleButtonToggle.disabled).toBe(true);
+    });
   });
 });

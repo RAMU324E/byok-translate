@@ -274,8 +274,20 @@ function containsBlockDescendant(
   return false;
 }
 
+function isImtElement(node: Node): boolean {
+  return node.nodeType === 1 && (node as Element).hasAttribute("data-imt");
+}
+
+function filterSourceNodes(nodes: Iterable<Node>): Node[] {
+  return Array.from(nodes).filter((node) => !isImtElement(node));
+}
+
 function isBreak(node: Node): boolean {
-  return node.nodeType === 1 && (node as Element).tagName === "BR";
+  return (
+    node.nodeType === 1 &&
+    (node as Element).tagName === "BR" &&
+    !(node as Element).hasAttribute("data-imt")
+  );
 }
 
 function plainText(nodes: readonly Node[], rule: Rule): string {
@@ -423,12 +435,14 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
   };
 
   const addParagraph = (container: Element, nodes: readonly Node[]): void => {
-    const sourceText = plainText(nodes, rule).trim();
+    const sourceNodes = filterSourceNodes(nodes);
+    if (!sourceNodes.length) return;
+    const sourceText = plainText(sourceNodes, rule).trim();
     if (sourceText.length < minimumLength) return;
     if (isNonTranslatableText(sourceText)) return;
 
     const encoded = encode(
-      nodes,
+      sourceNodes,
       DEFAULT_PLACEHOLDER_STYLE,
       (element) => isStayOriginal(element, rule),
       (element) => shouldSkipElement(element, rule),
@@ -439,7 +453,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
     paragraphs.push({
       id: paragraphId(container, text),
       container,
-      nodes: [...nodes],
+      nodes: sourceNodes,
       text,
       placeholders: encoded.placeholders,
     });
@@ -467,9 +481,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
     const paragraph: AdvancedParagraph = {
       id: paragraphId(element, text),
       container: element,
-      nodes: [...element.childNodes].filter(
-        (node) => !(node.nodeType === 1 && (node as Element).hasAttribute("data-imt")),
-      ),
+      nodes: filterSourceNodes(element.childNodes),
       text,
       placeholders: new Map(),
       preformatted: true,
@@ -504,10 +516,11 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
         !isBreak(meaningful[0]!)
       ) {
         effectiveContainer = meaningful[0] as Element;
-        effectiveNodes = Array.from(effectiveContainer.childNodes);
+        effectiveNodes = filterSourceNodes(effectiveContainer.childNodes);
       }
     }
 
+    effectiveNodes = filterSourceNodes(effectiveNodes);
     const totalLength = plainText(effectiveNodes, rule).trim().length;
     const breakLimit = rule.lineBreakMaxTextCount ?? 0;
     const groups =
@@ -519,7 +532,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
   };
 
   const emitAtomic = (element: Element): void => {
-    addParagraph(element, Array.from(element.childNodes));
+    addParagraph(element, filterSourceNodes(element.childNodes));
   };
 
   const emitNavigationRun = (
@@ -539,7 +552,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
     if (items.length < 3) return false;
 
     for (const item of items) {
-      addParagraph(item, Array.from(item.childNodes));
+      addParagraph(item, filterSourceNodes(item.childNodes));
     }
     return true;
   };
@@ -625,7 +638,7 @@ export function extractParagraphs(root: Node, rule: Rule): Paragraph[] {
     ) {
       visitChildren(element, element);
     } else {
-      addParagraph(element, Array.from(element.childNodes));
+      addParagraph(element, filterSourceNodes(element.childNodes));
     }
     visitShadowRoot(element);
   };
@@ -674,7 +687,7 @@ export function extractTitle(doc: Document, rule?: Rule): Paragraph | null {
       existingId ||
       `imt-${stableHash(`${elementPath(container)}\0${text}`)}`,
     container,
-    nodes: Array.from(container.childNodes),
+    nodes: filterSourceNodes(container.childNodes),
     text,
     placeholders: new Map(),
   };

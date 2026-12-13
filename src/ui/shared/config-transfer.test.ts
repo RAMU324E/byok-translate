@@ -5,7 +5,9 @@ vi.mock("webextension-polyfill", () => ({ default: {} }));
 import { DEFAULT_CONFIG } from "../../shared/config";
 import { setUiLocaleOverride } from "./i18n";
 import {
+  mergeGlossaryEntries,
   mergeImportedConfig,
+  parseGlossaryFile,
   parseImportedConfig,
   serializeConfig,
 } from "./config-transfer";
@@ -308,5 +310,304 @@ describe("config-transfer parseImportedConfig (v1 & v2)", () => {
     } finally {
       setUiLocaleOverride("auto");
     }
+  });
+
+  it("imports Immersive Translate config-with-terms (terms.data[*].glossaries, matches, active: false) and merges without wiping existing glossaries", () => {
+    const configWithTerms = {
+      version: 1,
+      targetLanguage: "zh-CN",
+      translationServices: {
+        deepseek: {
+          APIKEY: "sk-terms-test-key",
+          model: "deepseek-chat",
+        },
+      },
+      terms: {
+        version: 1,
+        exportedAt: "2026-04-01T00:00:00.000Z",
+        data: [
+          {
+            id: "g-single-url",
+            name: "Python Docs",
+            matches: ["https://docs.python.org/*"],
+            active: true,
+            glossaries: [
+              { k: "comprehension", v: "推导式" },
+              { k: "PEP", v: "Python 增强提案", domain: "peps.python.org" },
+            ],
+          },
+          {
+            id: "g-wildcard-sub",
+            name: "Subdomain",
+            matches: ["*.example.com"],
+            active: true,
+            glossaries: [{ k: "Widget", v: "小组件" }],
+          },
+          {
+            id: "g-multi-domain",
+            name: "Multi",
+            matches: ["example.com", "https://docs.python.org/*"],
+            active: true,
+            glossaries: [{ k: "LLM", v: "大语言模型" }],
+          },
+          {
+            id: "g-global-wildcards",
+            name: "Wildcards",
+            matches: ["<all_urls>"],
+            active: true,
+            glossaries: [{ k: "Prompt", v: "提示词" }],
+          },
+          {
+            id: "g-regex",
+            name: "Regex",
+            matches: ["^https://foo\\.com/.*$"],
+            active: true,
+            glossaries: [{ k: "Agent", v: "智能体" }],
+          },
+          {
+            id: "g-inactive",
+            name: "Disabled group",
+            matches: ["disabled.com"],
+            active: false,
+            glossaries: [{ k: "ShouldSkip", v: "不应导入" }],
+          },
+        ],
+      },
+      glossaries: [
+        { k: "LLM", v: "大型语言模型" },
+        { k: "RAG", v: "检索增强生成" },
+      ],
+    };
+
+    const imported = parseImportedConfig(JSON.stringify(configWithTerms));
+    expect(imported.sourceFormat).toBe("v1");
+    expect(imported.patch.glossaries).toEqual([
+      { k: "comprehension", v: "推导式", domain: "docs.python.org" },
+      { k: "PEP", v: "Python 增强提案", domain: "peps.python.org" },
+      { k: "Widget", v: "小组件", domain: "example.com" },
+      { k: "LLM", v: "大型语言模型" },
+      { k: "Prompt", v: "提示词" },
+      { k: "Agent", v: "智能体" },
+      { k: "RAG", v: "检索增强生成" },
+    ]);
+    expect(imported.summary).toContain("术语表");
+
+    // Merging preserves existing glossaries and appends only non-duplicates
+    const current = structuredClone(DEFAULT_CONFIG);
+    current.glossaries = [
+      { k: "Existing", v: "已有词条" },
+      { k: "llm", v: "旧译法" },
+    ];
+    const merged = mergeImportedConfig(current, imported);
+    expect(merged.glossaries).toEqual([
+      { k: "Existing", v: "已有词条" },
+      { k: "llm", v: "旧译法" },
+      { k: "comprehension", v: "推导式", domain: "docs.python.org" },
+      { k: "PEP", v: "Python 增强提案", domain: "peps.python.org" },
+      { k: "Widget", v: "小组件", domain: "example.com" },
+      { k: "Prompt", v: "提示词" },
+      { k: "Agent", v: "智能体" },
+      { k: "RAG", v: "检索增强生成" },
+    ]);
+  });
+
+  it("includes all groups when every group in terms.data has active: false", () => {
+    const allDisabledTerms = {
+      terms: {
+        version: 1,
+        data: [
+          {
+            id: "d1",
+            matches: "https://foo.com/bar*",
+            active: false,
+            glossaries: [{ k: "Alpha", v: "阿尔法" }],
+          },
+          {
+            id: "d2",
+            matches: ["*"],
+            active: false,
+            glossaries: [{ k: "Beta", v: "贝塔" }],
+          },
+        ],
+      },
+    };
+    const imported = parseImportedConfig(JSON.stringify(allDisabledTerms));
+    expect(imported.sourceFormat).toBe("v1");
+    expect(imported.patch.glossaries).toEqual([
+      { k: "Alpha", v: "阿尔法", domain: "foo.com" },
+      { k: "Beta", v: "贝塔" },
+    ]);
+  });
+
+  it("recognizes standalone Immersive Translate terms JSON without tripping isV2Payload and preserves existing services/preferences", () => {
+    const standaloneTerms = {
+      version: 1,
+      exportedAt: "2026-04-10T12:00:00.000Z",
+      data: [
+        {
+          id: "group-1",
+          name: "AI Terms",
+          matches: ["https://arxiv.org/abs/*"],
+          active: true,
+          glossaries: [
+            { k: "Transformer", v: "Transformer" },
+            { k: "Attention", v: "注意力机制" },
+          ],
+        },
+      ],
+    };
+
+    const imported = parseImportedConfig(
+      `\uFEFF${JSON.stringify(standaloneTerms)}`,
+    );
+    expect(imported.sourceFormat).toBe("v1");
+    expect(imported.summary).toBe("已导入沉浸式翻译术语库（2 条术语）");
+    expect(imported.patch).toEqual({
+      glossaries: [
+        { k: "Transformer", v: "Transformer", domain: "arxiv.org" },
+        { k: "Attention", v: "注意力机制", domain: "arxiv.org" },
+      ],
+    });
+
+    const current = structuredClone(DEFAULT_CONFIG);
+    current.targetLanguage = "ja";
+    current.service = "claude";
+    current.services.claude = {
+      ...current.services.claude!,
+      enabled: true,
+      apiKey: "sk-ant-preserve-me",
+    };
+    current.glossaries = [{ k: "KeepMe", v: "保留我" }];
+
+    const merged = mergeImportedConfig(current, imported);
+    expect(merged.targetLanguage).toBeUndefined();
+    expect(merged.service).toBeUndefined();
+    expect(merged.services?.claude?.apiKey).toBe("sk-ant-preserve-me");
+    expect(merged.glossaries).toEqual([
+      { k: "KeepMe", v: "保留我" },
+      { k: "Transformer", v: "Transformer", domain: "arxiv.org" },
+      { k: "Attention", v: "注意力机制", domain: "arxiv.org" },
+    ]);
+
+    // Empty standalone terms payload throws unrecognizedFormat
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          data: [{ id: "empty", active: true, glossaries: [] }],
+        }),
+      ),
+    ).toThrow("未识别的配置格式");
+
+    // Regression: empty data: [] or data entries without glossaries must NOT be misclassified as v2 config
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          exportedAt: "2026-04-10T12:00:00.000Z",
+          data: [],
+        }),
+      ),
+    ).toThrow("未识别的配置格式");
+    expect(() =>
+      parseImportedConfig(
+        JSON.stringify({
+          version: 1,
+          exportedAt: "2026-04-10T12:00:00.000Z",
+          data: [{ id: "no-glossaries", name: "Empty group" }],
+        }),
+      ),
+    ).toThrow("未识别的配置格式");
+  });
+
+  it("parses glossary files across JSON (terms, data, flat/wrapper) and CSV/TSV/k=v text formats", () => {
+    // 1. JSON flat array with aliases
+    const flatJson = JSON.stringify([
+      { k: "LLM", v: "大语言模型" },
+      { source: "Token", target: "词元", domain: "openai.com" },
+      { original: "Fine-tuning", translation: "微调" },
+      { from: "Embedding", to: "向量嵌入" },
+      { term: "Inference", translation: "推理" },
+    ]);
+    expect(parseGlossaryFile(flatJson)).toEqual([
+      { k: "LLM", v: "大语言模型" },
+      { k: "Token", v: "词元", domain: "openai.com" },
+      { k: "Fine-tuning", v: "微调" },
+      { k: "Embedding", v: "向量嵌入" },
+      { k: "Inference", v: "推理" },
+    ]);
+
+    // 2. JSON wrapper objects & Immersive Translate standalone data / terms
+    expect(
+      parseGlossaryFile(
+        JSON.stringify({ customTerms: [{ k: "GPU", v: "显卡" }] }),
+      ),
+    ).toEqual([{ k: "GPU", v: "显卡" }]);
+    expect(
+      parseGlossaryFile(
+        JSON.stringify({
+          version: 1,
+          data: [
+            {
+              matches: ["example.com"],
+              active: true,
+              glossaries: [{ k: "Foo", v: "福" }],
+            },
+          ],
+        }),
+      ),
+    ).toEqual([{ k: "Foo", v: "福", domain: "example.com" }]);
+
+    // 3. CSV with UTF-8 BOM, comments, header skip, quoted commas, escaped quotes, optional 3rd domain col
+    const csv = [
+      "\uFEFF# Immersive Translate CSV export",
+      "",
+      "Source,Target,Domain",
+      '"Hello, world","你好，世界",example.com',
+      '"Say ""Hi""","说""嗨"""',
+      "LLM,大语言模型,github.com",
+      "llm,大型语言模型,GITHUB.COM",
+    ].join("\r\n");
+    expect(parseGlossaryFile(csv)).toEqual([
+      { k: "Hello, world", v: "你好，世界", domain: "example.com" },
+      { k: 'Say "Hi"', v: '说"嗨"' },
+      { k: "llm", v: "大型语言模型", domain: "GITHUB.COM" },
+    ]);
+
+    // 4. TSV with Chinese header skip and domain column
+    const tsv = [
+      "原文\t译文\t域名",
+      "Hello, world\t你好，世界\tdocs.example.com",
+      "Prompt\t提示词",
+    ].join("\n");
+    expect(parseGlossaryFile(tsv)).toEqual([
+      { k: "Hello, world", v: "你好，世界", domain: "docs.example.com" },
+      { k: "Prompt", v: "提示词" },
+    ]);
+
+    // 5. k=v text format
+    const kv = ["# manga names", "メイ=梅", "先輩=前辈", "invalid line"].join(
+      "\n",
+    );
+    expect(parseGlossaryFile(kv)).toEqual([
+      { k: "メイ", v: "梅" },
+      { k: "先輩", v: "前辈" },
+    ]);
+
+    // 6. mergeGlossaryEntries deduplicates case-insensitively on (k, domain)
+    const { merged, addedCount } = mergeGlossaryEntries(
+      [{ k: "LLM", v: "大语言模型" }],
+      [
+        { k: "llm", v: "重复项" },
+        { k: "LLM", v: "站点专用", domain: "github.com" },
+        { k: "RAG", v: "检索增强生成" },
+      ],
+    );
+    expect(addedCount).toBe(2);
+    expect(merged).toEqual([
+      { k: "LLM", v: "大语言模型" },
+      { k: "LLM", v: "站点专用", domain: "github.com" },
+      { k: "RAG", v: "检索增强生成" },
+    ]);
   });
 });

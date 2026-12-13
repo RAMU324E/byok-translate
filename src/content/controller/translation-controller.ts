@@ -36,7 +36,9 @@ import { decodePlaceholders } from "../extract/placeholder";
 import {
   ensureShadowStyles,
   injectStyles,
+  isRunSeparatorElement,
   markTranslated,
+  nodesOverlap,
   removeAll as removeRenderedTranslations,
   removeTranslation,
   renderTranslation,
@@ -122,6 +124,7 @@ export class TranslationController implements PageControllerActions {
   private stopEditing?: () => void;
   private stopDirectHover?: () => void;
   private readonly paragraphs = new Map<string, AdvancedParagraph>();
+  private readonly paragraphsByContainer = new Map<Element, Set<string>>();
   private readonly pendingIds = new Set<string>();
   private readonly renderedIds = new Set<string>();
   private readonly errorIds = new Set<string>();
@@ -190,6 +193,13 @@ export class TranslationController implements PageControllerActions {
     if (this.active || this.destroyed) return;
     this.active = true;
     this.scope = scope;
+    this.paragraphs.clear();
+    this.paragraphsByContainer.clear();
+    this.pendingIds.clear();
+    this.renderedIds.clear();
+    this.errorIds.clear();
+    removeRenderedTranslations(document);
+    this.cleanConfiguredShadowRoots();
     if (!this.stopMutation && document.body) {
       this.installMutationObserver();
     }
@@ -365,7 +375,7 @@ export class TranslationController implements PageControllerActions {
       this.syncShadowStyles(paragraph);
       if (!this.registerParagraph(paragraph)) continue;
       const override = await this.overrideStore.get(paragraph.id);
-      if (!this.paragraphs.has(paragraph.id)) continue;
+      if (this.paragraphs.get(paragraph.id) !== paragraph) continue;
       if (override !== undefined) {
         this.renderText(paragraph, override, false);
       } else {
@@ -437,7 +447,9 @@ export class TranslationController implements PageControllerActions {
     this.renderedIds.clear();
     this.errorIds.clear();
     this.paragraphs.clear();
+    this.paragraphsByContainer.clear();
     removeRenderedTranslations(document);
+    this.cleanConfiguredShadowRoots();
     this.restoreGlobalAttributes();
     setRenderedMask(document, false);
     this.emitState();
@@ -655,6 +667,59 @@ export class TranslationController implements PageControllerActions {
     this.appliedGlobalAttributes.clear();
   }
 
+  private cleanConfiguredShadowRoots(
+    root: Document | ShadowRoot = document,
+    visited = new Set<ShadowRoot>(),
+  ): void {
+    const selectors = this.rule.shadowRootSelectors;
+    if (!selectors?.length) return;
+    for (const selector of selectors) {
+      let hosts: NodeListOf<Element>;
+      try {
+        hosts = root.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+      for (const host of hosts) {
+        const shadow = host.shadowRoot;
+        if (!shadow || visited.has(shadow)) continue;
+        visited.add(shadow);
+        removeRenderedTranslations(shadow);
+        host.classList.remove("imt-translation-mask");
+        this.cleanConfiguredShadowRoots(shadow, visited);
+      }
+    }
+  }
+
+  private promoteToTrackedAncestor(
+    element: Element,
+    boundary: Element | null,
+  ): Element {
+    const isBlockBoundary = isRunSeparatorElement(element);
+    let cursor: Element | null = element;
+    while (cursor && cursor !== document.documentElement) {
+      const ids = this.paragraphsByContainer.get(cursor);
+      if (ids && ids.size > 0) {
+        if (cursor === element) return cursor;
+        for (const id of ids) {
+          const prev = this.paragraphs.get(id);
+          if (!prev) continue;
+          if (
+            nodesOverlap(prev.nodes, [element]) ||
+            (!isBlockBoundary && nodesOverlap(prev.nodes, [element], cursor))
+          ) {
+            return cursor;
+          }
+        }
+      }
+      if ((boundary && cursor === boundary) || cursor === document.body) {
+        break;
+      }
+      cursor = cursor.parentElement;
+    }
+    return element;
+  }
+
   private extractFromMutatedNodes(
     mutatedNodes: readonly Node[],
     rule: AdvancedPageRule,
@@ -662,6 +727,7 @@ export class TranslationController implements PageControllerActions {
   ): AdvancedParagraph[] {
     const results: AdvancedParagraph[] = [];
     const seenIds = new Set<string>();
+    const seenTargets = new Set<Element>();
     const pushAll = (items: Paragraph[]): void => {
       for (const item of items) {
         if (seenIds.has(item.id)) continue;
@@ -679,38 +745,40 @@ export class TranslationController implements PageControllerActions {
       if (!node.isConnected) continue;
       if (mainTarget) {
         if (node === mainTarget || node.contains(mainTarget)) {
-          pushAll(extractParagraphs(mainTarget, rule));
+          if (!seenTargets.has(mainTarget)) {
+            seenTargets.add(mainTarget);
+            pushAll(extractParagraphs(mainTarget, rule));
+          }
           continue;
         }
         if (!mainTarget.contains(node)) continue;
       }
 
+      const rawTarget =
+        node.nodeType === Node.ELEMENT_NODE
+          ? (node as Element)
+          : node.parentElement;
+      if (!rawTarget) continue;
+
+      const target = this.promoteToTrackedAncestor(rawTarget, mainTarget);
+      if (seenTargets.has(target)) continue;
+      seenTargets.add(target);
+
       if (selectors.length) {
-        const el =
-          node.nodeType === Node.ELEMENT_NODE
-            ? (node as Element)
-            : node.parentElement;
-        if (!el) continue;
         const insideSelectorRoot = selectors.some((sel) => {
           try {
-            return el.closest(sel) !== null;
+            return target.closest(sel) !== null;
           } catch {
             return false;
           }
         });
         if (insideSelectorRoot) {
-          pushAll(extractParagraphs(el, noSelectorRule));
+          pushAll(extractParagraphs(target, noSelectorRule));
         } else {
-          pushAll(extractParagraphs(el, rule));
-        }
-      } else {
-        const target =
-          node.nodeType === Node.ELEMENT_NODE
-            ? (node as Element)
-            : node.parentElement;
-        if (target) {
           pushAll(extractParagraphs(target, rule));
         }
+      } else {
+        pushAll(extractParagraphs(target, rule));
       }
     }
 
@@ -759,6 +827,7 @@ export class TranslationController implements PageControllerActions {
       if (!this.registerParagraph(paragraph)) continue;
       const override = await this.overrideStore.get(paragraph.id);
       if (!this.active || generation !== this.generation) return;
+      if (this.paragraphs.get(paragraph.id) !== paragraph) continue;
       if (override !== undefined) this.renderText(paragraph, override, false);
       else queued.push(paragraph.id);
     }
@@ -775,13 +844,120 @@ export class TranslationController implements PageControllerActions {
     this.emitState();
   }
 
+  private retireParagraph(prev: AdvancedParagraph): void {
+    this.paragraphs.delete(prev.id);
+    this.pendingIds.delete(prev.id);
+    this.renderedIds.delete(prev.id);
+    this.errorIds.delete(prev.id);
+    const containerIds = this.paragraphsByContainer.get(prev.container);
+    if (containerIds) {
+      containerIds.delete(prev.id);
+      if (containerIds.size === 0) {
+        this.paragraphsByContainer.delete(prev.container);
+      }
+    }
+    this.viewport?.remove(prev.id);
+    removeTranslation(prev);
+  }
+
+  private findOverlappingParagraphs(
+    paragraph: AdvancedParagraph,
+  ): AdvancedParagraph[] {
+    const matches: AdvancedParagraph[] = [];
+    const seenIds = new Set<string>();
+    const addMatch = (prev: AdvancedParagraph): void => {
+      if (seenIds.has(prev.id)) return;
+      seenIds.add(prev.id);
+      matches.push(prev);
+    };
+
+    // 1. Same container overlap
+    const sameIds = this.paragraphsByContainer.get(paragraph.container);
+    if (sameIds && sameIds.size > 0) {
+      for (const id of sameIds) {
+        const prev = this.paragraphs.get(id);
+        if (!prev) continue;
+        if (nodesOverlap(prev.nodes, paragraph.nodes, paragraph.container)) {
+          addMatch(prev);
+        }
+      }
+    }
+
+    // 2. Ancestor container overlap (e.g., inline <span> inside an already-tracked <p>)
+    let ancestor: Element | null = paragraph.container.parentElement;
+    while (ancestor && ancestor !== document.documentElement) {
+      const ancestorIds = this.paragraphsByContainer.get(ancestor);
+      if (ancestorIds && ancestorIds.size > 0) {
+        for (const id of ancestorIds) {
+          const prev = this.paragraphs.get(id);
+          if (!prev) continue;
+          if (
+            nodesOverlap(prev.nodes, [paragraph.container]) ||
+            nodesOverlap(prev.nodes, paragraph.nodes)
+          ) {
+            addMatch(prev);
+          }
+        }
+      }
+      if (ancestor === document.body) break;
+      ancestor = ancestor.parentElement;
+    }
+
+    // 3. Descendant container overlap (e.g., outer <p> wrapping an already-tracked inline <span>)
+    if (this.paragraphsByContainer.size > 0) {
+      const checkDescendant = (el: Element): void => {
+        if (el === paragraph.container) return;
+        const descIds = this.paragraphsByContainer.get(el);
+        if (!descIds || descIds.size === 0) return;
+        for (const id of descIds) {
+          const prev = this.paragraphs.get(id);
+          if (!prev) continue;
+          if (
+            nodesOverlap(prev.nodes, paragraph.nodes) ||
+            nodesOverlap([el], paragraph.nodes)
+          ) {
+            addMatch(prev);
+          }
+        }
+      };
+      for (const node of paragraph.nodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const el = node as Element;
+        checkDescendant(el);
+        for (const desc of el.querySelectorAll("*")) {
+          checkDescendant(desc);
+        }
+      }
+    }
+
+    return matches;
+  }
+
   private registerParagraph(paragraph: AdvancedParagraph): boolean {
     if (
       this.paragraphs.has(paragraph.id) ||
       this.pendingIds.has(paragraph.id) ||
       this.renderedIds.has(paragraph.id)
-    )
+    ) {
       return false;
+    }
+
+    const overlapping = this.findOverlappingParagraphs(paragraph);
+    for (const prev of overlapping) {
+      if (
+        prev.text === paragraph.text &&
+        (this.paragraphs.has(prev.id) ||
+          this.pendingIds.has(prev.id) ||
+          this.renderedIds.has(prev.id))
+      ) {
+        return false;
+      }
+    }
+
+    for (const prev of overlapping) {
+      this.retireParagraph(prev);
+    }
+
     const detected = detectTextLanguage(paragraph.text);
     paragraph.lang = detected;
     if (
@@ -791,9 +967,16 @@ export class TranslationController implements PageControllerActions {
         this.config.targetLanguage,
         this.config.translationLanguagePairs,
       )
-    )
+    ) {
       return false;
+    }
     this.paragraphs.set(paragraph.id, paragraph);
+    let containerIds = this.paragraphsByContainer.get(paragraph.container);
+    if (!containerIds) {
+      containerIds = new Set<string>();
+      this.paragraphsByContainer.set(paragraph.container, containerIds);
+    }
+    containerIds.add(paragraph.id);
     return true;
   }
 
@@ -896,14 +1079,24 @@ export class TranslationController implements PageControllerActions {
             priority,
           )
         : [];
-      if (generation !== this.generation) return;
+      if (
+        generation !== this.generation ||
+        this.paragraphs.get(paragraph.id) !== paragraph
+      ) {
+        return;
+      }
       this.renderText(
         paragraph,
         joinPreLikeTranslation(lines, translations),
         false,
       );
     } catch {
-      if (generation !== this.generation) return;
+      if (
+        generation !== this.generation ||
+        this.paragraphs.get(paragraph.id) !== paragraph
+      ) {
+        return;
+      }
       this.pendingIds.delete(paragraph.id);
       this.errorIds.add(paragraph.id);
       setError(paragraph, controllerT("translationFailed"), () => {
@@ -1237,6 +1430,9 @@ export class TranslationController implements PageControllerActions {
     text: string,
     decode: boolean,
   ): void {
+    if (this.paragraphs.get(paragraph.id) !== paragraph) {
+      return;
+    }
     try {
       const mode = this.currentMode();
       const normalizeCompare = (value: string) =>

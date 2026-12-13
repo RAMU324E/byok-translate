@@ -63,6 +63,7 @@ interface RenderState {
   useBlockPrefix: boolean;
   lineBreak?: HTMLBRElement;
   target?: HTMLElement;
+  loadingHost?: Element;
   isTitle?: boolean;
   titleOriginal?: string;
   titleTranslated?: string;
@@ -119,7 +120,6 @@ const FAST_BLOCK_TAGS = new Set([
 
 const BLOCK_TAGS = new Set([
   ...FAST_BLOCK_TAGS,
-  "BUTTON",
   "CANVAS",
   "DIV",
   "FOOTER",
@@ -133,6 +133,71 @@ const BLOCK_TAGS = new Set([
   "SOURCE",
   "VIDEO",
 ]);
+
+const INLINE_DEFAULT_TAGS = new Set([
+  "A",
+  "ABBR",
+  "B",
+  "BDI",
+  "BDO",
+  "BUTTON",
+  "CITE",
+  "CODE",
+  "DATA",
+  "DFN",
+  "EM",
+  "I",
+  "KBD",
+  "LABEL",
+  "MARK",
+  "Q",
+  "S",
+  "SAMP",
+  "SMALL",
+  "SPAN",
+  "STRONG",
+  "SUB",
+  "SUP",
+  "TIME",
+  "U",
+  "VAR",
+]);
+
+const ORPHAN_IMT_VALUES = new Set(["br", "target", "loading", "error"]);
+
+const BLOCK_DESCENDANT_SELECTOR =
+  "div,p,section,article,aside,header,footer,main,nav,ul,ol,li,dl,dt,dd,table,thead,tbody,tfoot,tr,td,th,blockquote,pre,figure,figcaption,fieldset,form,hr,br:not([data-imt]),button,label,h1,h2,h3,h4,h5,h6";
+
+/** Report whether an element acts as a block/run boundary separating sibling inline runs. */
+export function isRunSeparatorElement(el: Element): boolean {
+  if (el.hasAttribute("data-imt")) return false;
+  const tag = el.tagName.toUpperCase();
+  if (
+    tag === "BR" ||
+    tag === "BUTTON" ||
+    tag === "LABEL" ||
+    BLOCK_TAGS.has(tag) ||
+    Boolean(el.shadowRoot)
+  ) {
+    return true;
+  }
+  const inlineDisplay = (el as HTMLElement).style?.display?.toLowerCase();
+  if (inlineDisplay && BLOCK_DISPLAYS.has(inlineDisplay)) {
+    return true;
+  }
+  const computedDisplay = getSafeComputedStyle(el)?.display?.toLowerCase();
+  if (computedDisplay && BLOCK_DISPLAYS.has(computedDisplay)) {
+    return true;
+  }
+  try {
+    if (el.querySelector(BLOCK_DESCENDANT_SELECTOR) !== null) {
+      return true;
+    }
+  } catch {
+    // Ignore selector errors on unusual nodes.
+  }
+  return false;
+}
 
 const BLOCK_DISPLAYS = new Set([
   "block",
@@ -211,35 +276,163 @@ function isRowFlexOrMultiColGrid(style: CSSStyleDeclaration | undefined): boolea
   return false;
 }
 
-function isBlockContainer(container: Element): boolean {
-  const tag = container.tagName.toUpperCase();
-  if (FAST_BLOCK_TAGS.has(tag)) {
-    const inlineDisplay = (container as HTMLElement).style?.display?.toLowerCase();
-    if (inlineDisplay === "flex" || inlineDisplay === "inline-flex" || inlineDisplay === "grid") {
-      try {
-        const style = container.ownerDocument.defaultView?.getComputedStyle(container);
-        if (isRowFlexOrMultiColGrid(style)) return false;
-      } catch {
-        // Detached jsdom nodes may not have a usable Window.
-      }
-    }
+function getSafeComputedStyle(element: Element): CSSStyleDeclaration | undefined {
+  try {
+    return element.ownerDocument.defaultView?.getComputedStyle(element);
+  } catch {
+    // Detached jsdom nodes may not have a usable Window.
+    return undefined;
+  }
+}
+
+function isNowrapStyle(
+  element: Element,
+  style?: CSSStyleDeclaration,
+): boolean {
+  const inlineWhiteSpace =
+    (element as HTMLElement).style?.whiteSpace?.toLowerCase() ?? "";
+  if (inlineWhiteSpace.split(/\s+/).includes("nowrap")) return true;
+  const computedWhiteSpace = style?.whiteSpace?.toLowerCase() ?? "";
+  if (computedWhiteSpace.split(/\s+/).includes("nowrap")) return true;
+  return false;
+}
+
+function isParentFlexOrGrid(container: Element): boolean {
+  const parent = container.parentElement;
+  if (!parent) return false;
+  const inlineDisplay = (parent as HTMLElement).style?.display?.toLowerCase();
+  if (
+    inlineDisplay === "flex" ||
+    inlineDisplay === "inline-flex" ||
+    inlineDisplay === "grid" ||
+    inlineDisplay === "inline-grid"
+  ) {
     return true;
   }
+  const parentDisplay = getSafeComputedStyle(parent)?.display?.toLowerCase();
+  return (
+    parentDisplay === "flex" ||
+    parentDisplay === "inline-flex" ||
+    parentDisplay === "grid" ||
+    parentDisplay === "inline-grid"
+  );
+}
 
-  const isBlockTag = BLOCK_TAGS.has(tag);
-  let style: CSSStyleDeclaration | undefined;
-  try {
-    style = container.ownerDocument.defaultView?.getComputedStyle(container);
-  } catch {
-    return isBlockTag;
+function isFragileLoadingContainer(container: Element): boolean {
+  const tag = container.tagName.toUpperCase();
+  if (tag === "BUTTON") return true;
+  const style = getSafeComputedStyle(container);
+  if (isRowFlexOrMultiColGrid(style)) return true;
+  if (isNowrapStyle(container, style)) return true;
+  return false;
+}
+
+function isBlockContainer(container: Element): boolean {
+  const tag = container.tagName.toUpperCase();
+  if (tag === "BUTTON") {
+    return false;
+  }
+
+  const style = getSafeComputedStyle(container);
+  if (isNowrapStyle(container, style)) {
+    return false;
   }
   if (isRowFlexOrMultiColGrid(style)) {
     return false;
   }
-  if (isBlockTag) {
+
+  if (INLINE_DEFAULT_TAGS.has(tag)) {
+    if (isParentFlexOrGrid(container)) {
+      return false;
+    }
+    return BLOCK_DISPLAYS.has(style?.display?.toLowerCase() ?? "");
+  }
+
+  if (BLOCK_TAGS.has(tag)) {
     return true;
   }
   return BLOCK_DISPLAYS.has(style?.display?.toLowerCase() ?? "");
+}
+
+function topChildInParent(node: Node, parent: Node): Node | null {
+  let current: Node | null = node;
+  while (current && current.parentNode && current.parentNode !== parent) {
+    current = current.parentNode;
+  }
+  return current && current.parentNode === parent ? current : null;
+}
+
+/** Report whether two source-node runs overlap or occupy the same unsplit run within a container. */
+export function nodesOverlap(
+  a: readonly Node[],
+  b: readonly Node[],
+  container?: Element,
+): boolean {
+  if (a.length === 0 || b.length === 0) {
+    return a.length === 0 && b.length === 0;
+  }
+
+  for (const nodeA of a) {
+    for (const nodeB of b) {
+      if (
+        nodeA === nodeB ||
+        (nodeA.nodeType === Node.ELEMENT_NODE && nodeA.contains(nodeB)) ||
+        (nodeB.nodeType === Node.ELEMENT_NODE && nodeB.contains(nodeA))
+      ) {
+        return true;
+      }
+    }
+  }
+
+  if (!container) return false;
+
+  const firstBRoot = b[0]?.getRootNode();
+  const root: Node =
+    isShadowRootNode(firstBRoot) && firstBRoot.host === container
+      ? firstBRoot
+      : container;
+
+  const children = Array.from(root.childNodes);
+  const collectIndices = (nodes: readonly Node[]): number[] => {
+    const indices: number[] = [];
+    for (const node of nodes) {
+      if (!root.contains(node)) continue;
+      const top = topChildInParent(node, root);
+      if (!top) continue;
+      const idx = children.indexOf(top as ChildNode);
+      if (idx >= 0) indices.push(idx);
+    }
+    return indices;
+  };
+
+  const indicesA = collectIndices(a);
+  if (indicesA.length === 0) {
+    // All previous source nodes have been removed/replaced from this container.
+    return true;
+  }
+  const indicesB = collectIndices(b);
+  if (indicesB.length === 0) {
+    return false;
+  }
+
+  const minA = Math.min(...indicesA);
+  const maxA = Math.max(...indicesA);
+  const minB = Math.min(...indicesB);
+  const maxB = Math.max(...indicesB);
+  if (minA <= maxB && minB <= maxA) {
+    return true;
+  }
+
+  const gapStart = Math.min(maxA, maxB) + 1;
+  const gapEnd = Math.max(minA, minB);
+  for (let i = gapStart; i < gapEnd; i += 1) {
+    const child = children[i];
+    if (!child || child.nodeType !== Node.ELEMENT_NODE) continue;
+    if (isRunSeparatorElement(child as Element)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isTitleContainer(container: Element): boolean {
@@ -299,6 +492,42 @@ export function ensureShadowStyles(
   ensureShadowStylesForNode(node, extraCss);
 }
 
+function stripOrphanedSiblings(
+  container: Element,
+  startNode: Node | null,
+): Node | null {
+  const ownedNodes = new Set<Node>();
+  const containerMap = statesByContainer.get(container);
+  if (containerMap) {
+    for (const activeState of containerMap.values()) {
+      for (const el of activeState.injected) {
+        ownedNodes.add(el);
+      }
+      if (activeState.lineBreak) ownedNodes.add(activeState.lineBreak);
+      if (activeState.target) ownedNodes.add(activeState.target);
+    }
+  }
+
+  let cursor = startNode;
+  while (cursor) {
+    if (cursor.nodeType !== Node.ELEMENT_NODE) {
+      break;
+    }
+    const el = cursor as Element;
+    const imt = el.getAttribute("data-imt");
+    if (!imt || !ORPHAN_IMT_VALUES.has(imt)) {
+      break;
+    }
+    if (ownedNodes.has(el)) {
+      break;
+    }
+    const next = cursor.nextSibling;
+    el.remove();
+    cursor = next;
+  }
+  return cursor;
+}
+
 function appendTarget(
   paragraph: Paragraph,
   target: HTMLElement,
@@ -314,16 +543,20 @@ function appendTarget(
 
   const anchor = findInsertionAnchor(paragraph);
   ensureShadowStylesForNode(anchor.parent);
+  const insertionRef = stripOrphanedSiblings(
+    paragraph.container,
+    anchor.nextSibling,
+  );
 
   if (useBlockPrefix && mode !== "translation") {
     const lineBreak = paragraph.container.ownerDocument.createElement("br");
     lineBreak.dataset.imt = "br";
-    anchor.parent.insertBefore(lineBreak, anchor.nextSibling);
+    anchor.parent.insertBefore(lineBreak, insertionRef);
     state.lineBreak = lineBreak;
     state.injected.push(lineBreak);
   }
 
-  anchor.parent.insertBefore(target, anchor.nextSibling);
+  anchor.parent.insertBefore(target, insertionRef);
   state.injected.push(target);
 }
 
@@ -340,9 +573,26 @@ function newState(paragraph: Paragraph): RenderState {
   const existing = statesByContainer
     .get(paragraph.container)
     ?.get(paragraph.id);
-  const preservedTitleOriginal = existing?.titleOriginal;
+  let preservedTitleOriginal = existing?.titleOriginal;
   if (existing) {
     clearState(existing);
+  }
+  const remainingMap = statesByContainer.get(paragraph.container);
+  if (remainingMap) {
+    for (const other of [...remainingMap.values()]) {
+      if (
+        isTitleContainer(paragraph.container) ||
+        nodesOverlap(other.paragraph.nodes, paragraph.nodes, paragraph.container)
+      ) {
+        if (
+          preservedTitleOriginal === undefined &&
+          other.titleOriginal !== undefined
+        ) {
+          preservedTitleOriginal = other.titleOriginal;
+        }
+        clearState(other);
+      }
+    }
   }
   const state: RenderState = {
     paragraph,
@@ -476,6 +726,10 @@ function clearState(state: RenderState): void {
   state.lineBreak?.remove();
   state.lineBreak = undefined;
   state.target = undefined;
+  if (state.loadingHost) {
+    state.loadingHost.removeAttribute("data-imt-loading");
+    state.loadingHost = undefined;
+  }
   for (const element of state.injected) {
     element.remove();
   }
@@ -595,10 +849,16 @@ export function setLoading(paragraph: Paragraph): void {
     return;
   }
   const state = newState(paragraph);
+  if (isFragileLoadingContainer(paragraph.container)) {
+    ensureShadowStylesForNode(paragraph.container);
+    paragraph.container.setAttribute("data-imt-loading", "true");
+    state.loadingHost = paragraph.container;
+    return;
+  }
   const target = createTarget(paragraph, "loading");
   target.classList.add("imt-loading");
   target.setAttribute("aria-label", "Translating");
-  appendTarget(paragraph, target, "smart", state);
+  appendTarget(paragraph, target, "inline", state);
 }
 
 /** Replace the current result with an error message and retry button. */
@@ -667,6 +927,12 @@ function cleanDomNodesInRoot(root: Document | ShadowRoot | Element): void {
   for (const wrapper of queryElements(root, '[data-imt="source"]')) {
     wrapper.replaceWith(...wrapper.childNodes);
   }
+  for (const element of queryElements(root, ".imt-source-hidden")) {
+    element.classList.remove("imt-source-hidden");
+    if (element.getAttribute("class") === "") {
+      element.removeAttribute("class");
+    }
+  }
   for (const element of queryElements(
     root,
     '[data-imt="target"], [data-imt="loading"], [data-imt="error"], [data-imt="br"]',
@@ -675,6 +941,9 @@ function cleanDomNodesInRoot(root: Document | ShadowRoot | Element): void {
   }
   for (const element of queryElements(root, "[data-imt-id]")) {
     element.removeAttribute("data-imt-id");
+  }
+  for (const element of queryElements(root, "[data-imt-loading]")) {
+    element.removeAttribute("data-imt-loading");
   }
 }
 

@@ -436,6 +436,164 @@ describe("renderTranslation", () => {
     expect(css).toContain("var(--imt-target-color, #26211e)");
     expect(css).toContain(".imt-target:not(.imt-loading, .imt-error)");
   });
+
+  it("evicts overlapping RenderStates with different ids and strips orphaned siblings at insertion anchor", () => {
+    document.body.innerHTML =
+      '<p>Hello world<br data-imt="br"><font class="imt-target" data-imt="target">孤立旧译文</font></p>';
+    const p = document.querySelector("p")!;
+    const textNode = p.firstChild!;
+
+    // First render must strip orphaned untracked <br>/<font> left in DOM.
+    renderTranslation(
+      {
+        id: "stream-1",
+        container: p,
+        nodes: [textNode],
+        text: "Hello world",
+        placeholders: new Map(),
+      },
+      translationFragment("你好世界"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(p.querySelectorAll('[data-imt="br"]')).toHaveLength(1);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe("你好世界");
+
+    // Streaming text update with a new paragraph id on the same container & source node must replace, not duplicate.
+    textNode.nodeValue = "Hello world updated";
+    renderTranslation(
+      {
+        id: "stream-2",
+        container: p,
+        nodes: [textNode],
+        text: "Hello world updated",
+        placeholders: new Map(),
+      },
+      translationFragment("你好世界已更新"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(p.querySelectorAll('[data-imt="br"]')).toHaveLength(1);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "你好世界已更新",
+    );
+  });
+
+  it("never injects <br> on setLoading and uses data-imt-loading without flex child on buttons/flex/nowrap", () => {
+    document.body.innerHTML =
+      '<p id="prose">Normal paragraph</p>' +
+      '<button id="btn" style="display: inline-flex">Follow</button>' +
+      '<span id="nowrap" style="white-space: nowrap">1:18 AM</span>';
+    const prose = document.querySelector("#prose")!;
+    const btn = document.querySelector("#btn")!;
+    const nowrap = document.querySelector("#nowrap")!;
+
+    const proseP = { ...makeParagraph(prose), id: "prose-1" };
+    const btnP = { ...makeParagraph(btn), id: "btn-1" };
+    const nowrapP = { ...makeParagraph(nowrap), id: "nowrap-1" };
+
+    setLoading(proseP);
+    expect(prose.querySelector('[data-imt="loading"]')).not.toBeNull();
+    expect(prose.querySelector('[data-imt="br"]')).toBeNull();
+
+    setLoading(btnP);
+    expect(btn.getAttribute("data-imt-loading")).toBe("true");
+    expect(btn.querySelector('[data-imt="loading"]')).toBeNull();
+    expect(btn.querySelector('[data-imt="br"]')).toBeNull();
+
+    setLoading(nowrapP);
+    expect(nowrap.getAttribute("data-imt-loading")).toBe("true");
+    expect(nowrap.querySelector('[data-imt="loading"]')).toBeNull();
+
+    // Rendering translation clears data-imt-loading cleanly.
+    renderTranslation(btnP, translationFragment("关注"), {
+      mode: "dual",
+      theme: "none",
+      wrapperTag: "font",
+      prefix: "smart",
+    });
+    expect(btn.hasAttribute("data-imt-loading")).toBe(false);
+    expect(btn.querySelector('[data-imt="br"]')).toBeNull();
+    expect(btn.querySelector('[data-imt="target"]')?.textContent).toBe("关注");
+
+    // removeAll also clears data-imt-loading cleanly.
+    removeAll(document);
+    expect(nowrap.hasAttribute("data-imt-loading")).toBe(false);
+
+    const css = readFileSync("src/content/render/themes.css", "utf8");
+    expect(css).toContain('[data-imt-loading="true"]');
+    expect(css).toContain("overflow: hidden !important;");
+    expect(css).toContain("contain: layout paint !important;");
+  });
+
+  it("never injects <br> into flex-blockified nowrap spans or buttons on renderTranslation", () => {
+    document.body.innerHTML =
+      '<div style="display: flex">' +
+      '<span id="ts" class="whitespace-nowrap" style="display: block; white-space: nowrap">1:18 AM</span>' +
+      '<span id="flex-span" style="display: block">Flex blockified label</span>' +
+      '<button id="plain-btn">Follow</button>' +
+      '<button id="flex-btn" style="display: inline-flex; white-space: nowrap">Share</button>' +
+      "</div>";
+    const ts = document.querySelector("#ts")!;
+    const flexSpan = document.querySelector("#flex-span")!;
+    const plainBtn = document.querySelector("#plain-btn")!;
+    const flexBtn = document.querySelector("#flex-btn")!;
+
+    for (const [idx, el] of [ts, flexSpan, plainBtn, flexBtn].entries()) {
+      renderTranslation(
+        { ...makeParagraph(el), id: `inline-${idx}` },
+        translationFragment(`译文${idx}`),
+        { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+      );
+      expect(el.querySelector('[data-imt="br"]')).toBeNull();
+      expect(
+        el.querySelector<HTMLElement>('[data-imt="target"]')?.dataset.imtInline,
+      ).toBe("true");
+    }
+  });
+
+  it("preserves sibling runs separated by <button>, <label>, display:block spans, or block-containing wrappers", () => {
+    document.body.innerHTML =
+      '<div id="btn-split">First sentence.<button>Follow</button>Second sentence.</div>' +
+      '<div id="span-split">Part A<span style="display: block">Middle</span>Part B</div>' +
+      '<div id="anchor-split">Before<a href="#"><div>Card</div></a>After</div>';
+
+    for (const selector of ["#btn-split", "#span-split", "#anchor-split"]) {
+      const container = document.querySelector(selector)!;
+      const p1: Paragraph = {
+        id: `${selector}-1`,
+        container,
+        nodes: [container.childNodes[0]!],
+        text: container.childNodes[0]!.textContent ?? "",
+        placeholders: new Map(),
+      };
+      const p2: Paragraph = {
+        id: `${selector}-2`,
+        container,
+        nodes: [container.childNodes[2]!],
+        text: container.childNodes[2]!.textContent ?? "",
+        placeholders: new Map(),
+      };
+
+      renderTranslation(p1, translationFragment("前段译文"), {
+        mode: "dual",
+        theme: "none",
+        wrapperTag: "font",
+        prefix: "smart",
+      });
+      renderTranslation(p2, translationFragment("后段译文"), {
+        mode: "dual",
+        theme: "none",
+        wrapperTag: "font",
+        prefix: "smart",
+      });
+
+      const targets = container.querySelectorAll('[data-imt="target"]');
+      expect(targets).toHaveLength(2);
+      expect(targets[0]?.textContent).toBe("前段译文");
+      expect(targets[1]?.textContent).toBe("后段译文");
+    }
+  });
 });
 
 describe("injectStyles", () => {

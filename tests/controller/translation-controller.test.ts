@@ -386,4 +386,317 @@ describe("TranslationController", () => {
 
     controller.destroy();
   });
+
+  it("cleans orphaned [data-imt] nodes on start() so reloaded instances never produce duplicate translations", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <article>
+        <p data-imt-id="imt-stale-1">This paragraph already has an orphaned translation from an extension reload.<br data-imt="br"><font class="imt-target imt-theme-none" data-imt="target">旧的孤立译文</font></p>
+      </article>`;
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    // Orphaned nodes must be wiped immediately on start before translation arrives.
+    const p = document.querySelector("p")!;
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+    expect(p.querySelectorAll('[data-imt="br"]')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(150);
+    const req = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(req).toBeDefined();
+    expect(req.paragraphs).toHaveLength(1);
+
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: req.requestId,
+      results: [{ id: req.paragraphs[0]!.id, text: "全新唯一译文" }],
+      done: true,
+    });
+
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(p.querySelectorAll('[data-imt="br"]')).toHaveLength(1);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "全新唯一译文",
+    );
+    controller.destroy();
+  });
+
+  it("replaces old translation cleanly on SPA streaming text updates and ignores stale late responses", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      "<article><p id='stream'>Initial streaming sentence with enough English words.</p></article>";
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(firstReq).toBeDefined();
+    const firstId = firstReq.paragraphs[0]!.id;
+
+    // Render initial translation.
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstId, text: "第一版流式译文" }],
+      done: true,
+    });
+    const p = document.querySelector("#stream")!;
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "第一版流式译文",
+    );
+
+    // Simulate SPA streaming update mutating the text node in place.
+    p.firstChild!.nodeValue =
+      "Updated streaming sentence with more English words appended now.";
+    await vi.advanceTimersByTimeAsync(300);
+
+    const translateReqs = portPosts.filter(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    );
+    expect(translateReqs).toHaveLength(2);
+    const secondReq = translateReqs[1]!;
+    const secondId = secondReq.paragraphs[0]!.id;
+    expect(secondId).not.toBe(firstId);
+
+    // Old translation must have been retired (not left alongside loading indicator).
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+
+    // Simulate a third streaming update BEFORE secondReq returns, then deliver stale secondReq late!
+    p.firstChild!.nodeValue =
+      "Final streaming sentence after third chunk arrived in chat.";
+    await vi.advanceTimersByTimeAsync(300);
+
+    const allReqs = portPosts.filter(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    );
+    expect(allReqs).toHaveLength(3);
+    const thirdReq = allReqs[2]!;
+    const thirdId = thirdReq.paragraphs[0]!.id;
+
+    // Deliver stale secondReq late -> must be ignored!
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: secondReq.requestId,
+      results: [{ id: secondId, text: "过期中间译文" }],
+      done: true,
+    });
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+
+    // Deliver latest thirdReq -> strictly 1 translation!
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: thirdReq.requestId,
+      results: [{ id: thirdId, text: "最终流式译文" }],
+      done: true,
+    });
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(p.querySelectorAll('[data-imt="br"]')).toHaveLength(1);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "最终流式译文",
+    );
+    controller.destroy();
+  });
+
+  it("skips unchanged translated paragraphs during MutationObserver rescans with zero duplicate requests or injections", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      "<article><p id='stable'>This stable paragraph should only ever be translated once.</p></article>";
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const initialReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: initialReq.requestId,
+      results: [{ id: initialReq.paragraphs[0]!.id, text: "稳定唯一译文" }],
+      done: true,
+    });
+
+    const stableP = document.querySelector("#stable")!;
+    expect(stableP.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    const postsAfterInitial = portPosts.length;
+
+    // Prepend a sibling before #stable (shifting nth-of-type) and remove an empty comment/node to trigger MutationObserver rescan of <article>.
+    const article = document.querySelector("article")!;
+    const spacer = document.createElement("div");
+    article.insertBefore(spacer, stableP);
+    spacer.remove();
+    // Also remove data-imt-id to simulate a container whose id would re-hash differently.
+    stableP.removeAttribute("data-imt-id");
+    const extra = document.createElement("span");
+    article.insertBefore(extra, stableP);
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(portPosts.length).toBe(postsAfterInitial);
+    expect(stableP.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(stableP.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "稳定唯一译文",
+    );
+    controller.destroy();
+  });
+
+  it("promotes streaming text mutations inside inline <span> children to the tracked <p> without nested duplicates", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      '<article><p id="multi"><span>Initial first segment </span><span id="s2">and second English segment.</span></p></article>';
+    const rule = { ...generalRule, isTranslateTitle: false };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const firstReq = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(firstReq).toBeDefined();
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: firstReq.requestId,
+      results: [{ id: firstReq.paragraphs[0]!.id, text: "第一版整段译文" }],
+      done: true,
+    });
+
+    const p = document.querySelector("#multi")!;
+    const s2 = document.querySelector("#s2")!;
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(s2.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+
+    // Mutate text inside nested inline <span id="s2"> (simulating SPA/React streaming).
+    s2.firstChild!.nodeValue = "and updated second English segment streamed in.";
+    await vi.advanceTimersByTimeAsync(300);
+
+    const translateReqs = portPosts.filter(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    );
+    expect(translateReqs).toHaveLength(2);
+    const secondReq = translateReqs[1]!;
+    expect(secondReq.paragraphs).toHaveLength(1);
+    expect(secondReq.paragraphs[0]!.text).toContain("Initial first segment");
+    expect(secondReq.paragraphs[0]!.text).toContain("updated second English");
+
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: secondReq.requestId,
+      results: [{ id: secondReq.paragraphs[0]!.id, text: "更新后整段译文" }],
+      done: true,
+    });
+
+    // Strictly 1 translation on <p>, 0 nested translations inside <span>!
+    expect(p.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    expect(s2.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+    expect(p.querySelector('[data-imt="target"]')?.textContent).toBe(
+      "更新后整段译文",
+    );
+    controller.destroy();
+  });
+
+  it("restores orphaned .imt-source-hidden elements and cleans open Shadow DOM orphans on start()", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      '<article><p data-imt-id="stale-light"><em class="imt-source-hidden">Hidden source</em> still needs clean reload.<font data-imt="target">旧译文</font></p><shadow-box></shadow-box></article>';
+    const host = document.querySelector("shadow-box")!;
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML =
+      '<p data-imt-id="stale-shadow"><span class="imt-source-hidden">Shadow paragraph</span> with enough English words.<br data-imt="br"><font data-imt="target">旧影子译文</font></p>';
+
+    const rule = {
+      ...generalRule,
+      isTranslateTitle: false,
+      shadowRootSelectors: ["shadow-box"],
+    };
+    const controller = new TranslationController(config(), rule);
+
+    controller.start("main");
+
+    // Orphaned .imt-source-hidden and [data-imt="target"] in BOTH light DOM and open ShadowRoot must be cleaned immediately.
+    const lightEm = document.querySelector("em")!;
+    expect(lightEm.classList.contains("imt-source-hidden")).toBe(false);
+    expect(lightEm.hasAttribute("class")).toBe(false);
+    expect(document.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+
+    const shadowSpan = shadow.querySelector("span")!;
+    expect(shadowSpan.classList.contains("imt-source-hidden")).toBe(false);
+    expect(shadow.querySelectorAll('[data-imt="target"]')).toHaveLength(0);
+    expect(shadow.querySelectorAll('[data-imt="br"]')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(150);
+    const req = portPosts.find(
+      (
+        item,
+      ): item is {
+        type: "translate";
+        requestId: string;
+        paragraphs: Array<{ id: string; text: string }>;
+      } => (item as { type?: string }).type === "translate",
+    )!;
+    expect(req).toBeDefined();
+    portListeners[0]?.({
+      type: "translateResult",
+      requestId: req.requestId,
+      results: req.paragraphs.map(({ id }, i) => ({
+        id,
+        text: `新译文-${i}`,
+      })),
+      done: true,
+    });
+
+    expect(document.querySelectorAll('article > p [data-imt="target"]')).toHaveLength(1);
+    expect(shadow.querySelectorAll('[data-imt="target"]')).toHaveLength(1);
+    controller.destroy();
+  });
 });

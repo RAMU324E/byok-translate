@@ -10,7 +10,11 @@ import {
   resolvePromptPreset,
   type PromptPresetId,
 } from "../../shared/prompt-presets";
-import type { LangCode, TranslationMode } from "../../shared/types";
+import type {
+  LangCode,
+  MangaUpscaleModel,
+  TranslationMode,
+} from "../../shared/types";
 import { Button, Select, Toggle } from "../shared/components";
 import {
   currentUiLocale,
@@ -41,10 +45,92 @@ interface MenuStatus {
   isError?: boolean;
 }
 
+interface PopupMangaState {
+  isMangaPage: boolean;
+  chapterActive: boolean;
+  chapterDone: number;
+  chapterTotal: number;
+  exportCount: number;
+  activeUpscaleModel: MangaUpscaleModel;
+  standaloneUpscaleActive: boolean;
+  upscaleDone: number;
+  upscaleTotal: number;
+  upscaleBusy: boolean;
+}
+
+const UPSCALE_OPTIONS: ReadonlyArray<{
+  model: MangaUpscaleModel;
+  labelKey:
+    | "floatBall.upscaleOff"
+    | "floatBall.upscaleArtcnn"
+    | "floatBall.upscaleWaifu2x"
+    | "floatBall.upscaleSpan";
+}> = [
+  { model: "off", labelKey: "floatBall.upscaleOff" },
+  { model: "artcnn-c4f32", labelKey: "floatBall.upscaleArtcnn" },
+  { model: "waifu2x-upconv7", labelKey: "floatBall.upscaleWaifu2x" },
+  { model: "span-ludvae", labelKey: "floatBall.upscaleSpan" },
+];
+
+function isMangaUpscaleModel(value: unknown): value is MangaUpscaleModel {
+  return (
+    value === "off" ||
+    value === "artcnn-c4f32" ||
+    value === "waifu2x-upconv7" ||
+    value === "span-ludvae"
+  );
+}
+
+function parsePopupMangaState(raw: unknown): PopupMangaState | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const candidate =
+    "state" in raw &&
+    typeof (raw as { state?: unknown }).state === "object" &&
+    (raw as { state?: unknown }).state !== null
+      ? (raw as { state: Record<string, unknown> }).state
+      : (raw as Record<string, unknown>);
+  if (typeof candidate.isMangaPage !== "boolean") return null;
+  return {
+    isMangaPage: candidate.isMangaPage,
+    chapterActive: candidate.chapterActive === true,
+    chapterDone:
+      typeof candidate.chapterDone === "number" &&
+      Number.isFinite(candidate.chapterDone)
+        ? candidate.chapterDone
+        : 0,
+    chapterTotal:
+      typeof candidate.chapterTotal === "number" &&
+      Number.isFinite(candidate.chapterTotal)
+        ? candidate.chapterTotal
+        : 0,
+    exportCount:
+      typeof candidate.exportCount === "number" &&
+      Number.isFinite(candidate.exportCount)
+        ? candidate.exportCount
+        : 0,
+    activeUpscaleModel: isMangaUpscaleModel(candidate.activeUpscaleModel)
+      ? candidate.activeUpscaleModel
+      : "off",
+    standaloneUpscaleActive: candidate.standaloneUpscaleActive === true,
+    upscaleDone:
+      typeof candidate.upscaleDone === "number" &&
+      Number.isFinite(candidate.upscaleDone)
+        ? candidate.upscaleDone
+        : 0,
+    upscaleTotal:
+      typeof candidate.upscaleTotal === "number" &&
+      Number.isFinite(candidate.upscaleTotal)
+        ? candidate.upscaleTotal
+        : 0,
+    upscaleBusy: candidate.upscaleBusy === true,
+  };
+}
+
 export function Popup(): preact.JSX.Element {
   const { config, error, updateConfig } = useKConfig();
   const [activeTab, setActiveTab] = useState<ActiveTab>({});
   const [translated, setTranslated] = useState(false);
+  const [mangaState, setMangaState] = useState<PopupMangaState | null>(null);
   const [toggleError, setToggleError] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [menuStatus, setMenuStatus] = useState<MenuStatus>();
@@ -58,6 +144,15 @@ export function Popup(): preact.JSX.Element {
   }>({ loaded: false, value: "" });
   const serviceSelectRef = useRef<HTMLSelectElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  const mangaStateSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,20 +204,29 @@ export function Popup(): preact.JSX.Element {
         if (cancelled) return;
         setActiveTab(tab);
         if (tab.id === undefined) return;
-        try {
-          const state: unknown = await browser.tabs.sendMessage(tab.id, {
-            type: "getPageState",
-          });
-          if (
-            !cancelled &&
-            typeof state === "object" &&
-            state !== null &&
-            "translated" in state
-          ) {
-            setTranslated((state as { translated?: unknown }).translated === true);
-          }
-        } catch {
-          // Content script may not be available on restricted pages.
+        const seq = mangaStateSeqRef.current;
+        const [pageState, mangaRaw] = await Promise.all([
+          browser.tabs
+            .sendMessage(tab.id, { type: "getPageState" })
+            .catch(() => undefined),
+          browser.tabs
+            .sendMessage(tab.id, { type: "byok_manga_get_state" })
+            .catch(() => undefined),
+        ]);
+        if (cancelled || !mountedRef.current) return;
+        if (
+          typeof pageState === "object" &&
+          pageState !== null &&
+          "translated" in pageState
+        ) {
+          setTranslated(
+            (pageState as { translated?: unknown }).translated === true,
+          );
+        }
+        if (seq !== mangaStateSeqRef.current) return;
+        const parsedManga = parsePopupMangaState(mangaRaw);
+        if (parsedManga) {
+          setMangaState(parsedManga);
         }
       })
       .catch(console.error);
@@ -130,6 +234,51 @@ export function Popup(): preact.JSX.Element {
       cancelled = true;
     };
   }, []);
+
+  const shouldPollManga = Boolean(
+    activeTab.id !== undefined &&
+      mangaState &&
+      (mangaState.upscaleBusy ||
+        (mangaState.standaloneUpscaleActive &&
+          mangaState.upscaleTotal > 0 &&
+          mangaState.upscaleDone < mangaState.upscaleTotal) ||
+        (mangaState.chapterActive &&
+          mangaState.chapterTotal > 0 &&
+          mangaState.chapterDone < mangaState.chapterTotal)),
+  );
+
+  useEffect(() => {
+    const tabId = activeTab.id;
+    if (!shouldPollManga || tabId === undefined) return;
+    let cancelled = false;
+    let inFlight = false;
+    const timer = window.setInterval(() => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      const seq = mangaStateSeqRef.current;
+      void browser.tabs
+        .sendMessage(tabId, { type: "byok_manga_get_state" })
+        .then((raw) => {
+          if (
+            cancelled ||
+            !mountedRef.current ||
+            seq !== mangaStateSeqRef.current
+          ) {
+            return;
+          }
+          const parsed = parsePopupMangaState(raw);
+          if (parsed) setMangaState(parsed);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab.id, shouldPollManga]);
 
   const uiTheme = (config as { uiTheme?: UiTheme } | undefined)?.uiTheme;
   useEffect(() => {
@@ -210,17 +359,105 @@ export function Popup(): preact.JSX.Element {
     setClearCacheConfirmCount(null);
   };
 
+  const refreshMangaState = async (
+    tabId: number,
+    expectedSeq: number = mangaStateSeqRef.current,
+  ): Promise<void> => {
+    try {
+      const raw = await browser.tabs.sendMessage(tabId, {
+        type: "byok_manga_get_state",
+      });
+      if (!mountedRef.current || expectedSeq !== mangaStateSeqRef.current) {
+        return;
+      }
+      const parsed = parsePopupMangaState(raw);
+      if (parsed) setMangaState(parsed);
+    } catch {
+      // Ignore on restricted pages.
+    }
+  };
+
   const triggerManga = async (): Promise<void> => {
     if (activeTab.id === undefined) return;
     if (config.manga && !config.manga.enabled) {
       setMenuStatus({ text: t("floatBall.mangaDisabled"), isError: true });
       return;
     }
+    const seq = ++mangaStateSeqRef.current;
+    const wasChapterActive = mangaState?.chapterActive === true;
     try {
-      await sendTabMessageWithRecover(activeTab.id, {
+      const res = await sendTabMessageWithRecover(activeTab.id, {
         type: "byok_manga_toggle_chapter",
       });
-      setMenuStatus({ text: t("popup.mangaTriggered") });
+      if (!mountedRef.current || seq !== mangaStateSeqRef.current) return;
+      const parsed = parsePopupMangaState(res);
+      if (parsed) {
+        setMangaState(parsed);
+      } else {
+        void refreshMangaState(activeTab.id, seq);
+      }
+      const isNowActive = parsed ? parsed.chapterActive : !wasChapterActive;
+      setMenuStatus(
+        isNowActive ? { text: t("popup.mangaTriggered") } : undefined,
+      );
+    } catch {
+      if (!mountedRef.current || seq !== mangaStateSeqRef.current) return;
+      setMenuStatus({ text: t("popup.pageNotReady"), isError: true });
+    }
+  };
+
+  const selectMangaUpscale = async (
+    model: MangaUpscaleModel,
+  ): Promise<void> => {
+    if (activeTab.id === undefined) return;
+    const seq = ++mangaStateSeqRef.current;
+    const prevState = mangaState;
+    setMangaState((prev) =>
+      prev
+        ? {
+            ...prev,
+            activeUpscaleModel: model,
+            standaloneUpscaleActive: model !== "off" && !prev.chapterActive,
+            upscaleBusy: model !== "off" && !prev.chapterActive,
+            ...(model === "off" ? { upscaleDone: 0, upscaleTotal: 0 } : {}),
+          }
+        : prev,
+    );
+    try {
+      const res = await sendTabMessageWithRecover(activeTab.id, {
+        type: "byok_manga_set_upscale",
+        model,
+      });
+      if (!mountedRef.current || seq !== mangaStateSeqRef.current) return;
+      const parsed = parsePopupMangaState(res);
+      if (parsed) {
+        setMangaState(parsed);
+        return;
+      }
+      setMangaState(prevState);
+      if (
+        typeof res === "object" &&
+        res !== null &&
+        (res as { ok?: unknown }).ok === false
+      ) {
+        setMenuStatus({ text: t("popup.pageNotReady"), isError: true });
+      } else {
+        void refreshMangaState(activeTab.id, seq);
+      }
+    } catch {
+      if (!mountedRef.current || seq !== mangaStateSeqRef.current) return;
+      setMangaState(prevState);
+      setMenuStatus({ text: t("popup.pageNotReady"), isError: true });
+    }
+  };
+
+  const triggerMangaExport = async (format: "pdf" | "zip"): Promise<void> => {
+    if (activeTab.id === undefined) return;
+    try {
+      await sendTabMessageWithRecover(activeTab.id, {
+        type: "byok_manga_export",
+        format,
+      });
     } catch {
       setMenuStatus({ text: t("popup.pageNotReady"), isError: true });
     }
@@ -333,6 +570,38 @@ export function Popup(): preact.JSX.Element {
         ? t("popup.themeLight")
         : t("popup.themeSystem");
 
+  const mangaButtonLabel = mangaState?.chapterActive
+    ? mangaState.chapterTotal > 0 &&
+      mangaState.chapterDone < mangaState.chapterTotal
+      ? t("popup.mangaProgress", {
+          done: mangaState.chapterDone,
+          total: mangaState.chapterTotal,
+        })
+      : t("popup.mangaRestore")
+    : t("popup.manga");
+
+  const showContextualManga = Boolean(
+    config.manga?.enabled !== false &&
+      mangaState &&
+      (mangaState.isMangaPage ||
+        mangaState.chapterActive ||
+        mangaState.standaloneUpscaleActive ||
+        mangaState.exportCount > 0),
+  );
+
+  const upscaleHeading =
+    mangaState &&
+    mangaState.standaloneUpscaleActive &&
+    mangaState.upscaleTotal > 0
+      ? mangaState.upscaleBusy ||
+        mangaState.upscaleDone < mangaState.upscaleTotal
+        ? t("floatBall.upscaleProgress", {
+            done: mangaState.upscaleDone,
+            total: mangaState.upscaleTotal,
+          })
+        : t("floatBall.upscaleDone", { count: mangaState.upscaleDone })
+      : t("floatBall.upscaleLabel");
+
   return (
     <main class="popup-shell">
       <header class="popup-header">
@@ -402,10 +671,12 @@ export function Popup(): preact.JSX.Element {
         </Button>
         <Button
           variant="secondary"
+          class={mangaState?.chapterActive ? "popup-manga-active" : undefined}
+          aria-pressed={mangaState?.chapterActive ? true : undefined}
           title={t("popup.mangaTitle")}
           onClick={() => void triggerManga()}
         >
-          {t("popup.manga")}
+          {mangaButtonLabel}
         </Button>
         {config.sidePanel?.enabled !== false && (
           <Button
@@ -542,6 +813,58 @@ export function Popup(): preact.JSX.Element {
         </div>
       </div>
 
+      {showContextualManga && mangaState && (
+        <section
+          class="popup-section popup-manga"
+          aria-label={t("popup.mangaSection")}
+        >
+          <h2 class="popup-manga-heading">{upscaleHeading}</h2>
+          <div
+            class="segmented popup-upscale-segmented"
+            role="group"
+            aria-label={t("floatBall.upscaleLabel")}
+          >
+            {UPSCALE_OPTIONS.map((option) => (
+              <button
+                key={option.model}
+                type="button"
+                aria-pressed={mangaState.activeUpscaleModel === option.model}
+                onClick={() => void selectMangaUpscale(option.model)}
+              >
+                {t(option.labelKey)}
+              </button>
+            ))}
+          </div>
+          <div class="popup-manga-actions">
+            <button
+              type="button"
+              class="popup-manga-action-btn"
+              onClick={() => void triggerPickImage()}
+            >
+              {t("popup.pickImageShort")}
+            </button>
+            {mangaState.exportCount > 0 && (
+              <>
+                <button
+                  type="button"
+                  class="popup-manga-action-btn"
+                  onClick={() => void triggerMangaExport("pdf")}
+                >
+                  {t("popup.exportPdfShort", { count: mangaState.exportCount })}
+                </button>
+                <button
+                  type="button"
+                  class="popup-manga-action-btn"
+                  onClick={() => void triggerMangaExport("zip")}
+                >
+                  {t("popup.exportZipShort", { count: mangaState.exportCount })}
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
       <div class="popup-divider" />
 
       <section class="popup-section popup-site">
@@ -562,6 +885,24 @@ export function Popup(): preact.JSX.Element {
         ) : (
           <p class="ui-status">{t("popup.noSite")}</p>
         )}
+        <div class="popup-floatball-row">
+          <Toggle
+            checked={Boolean(config.floatBall?.enabled)}
+            label={t("popup.showFloatBall")}
+            onChange={(enabled) => {
+              void updateConfig((current) => ({
+                floatBall: { ...current.floatBall, enabled },
+              })).catch(console.error);
+              if (enabled && activeTab.id !== undefined) {
+                void browser.tabs
+                  .sendMessage(activeTab.id, {
+                    type: "byok_float_ball_restore_page",
+                  })
+                  .catch(() => undefined);
+              }
+            }}
+          />
+        </div>
       </section>
 
       {error && (

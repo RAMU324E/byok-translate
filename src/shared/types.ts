@@ -389,6 +389,8 @@ export interface Config {
   floatBall: {
     enabled: boolean;
     position: "left" | "right";
+    showMenuButton?: boolean;
+    showUpscaleButton?: boolean;
   };
   subtitle: SubtitleConfig;
   manga: MangaConfig;

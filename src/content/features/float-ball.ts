@@ -27,13 +27,36 @@ function normalizeUpscaleModel(value: unknown): MangaUpscaleModel {
     : "off";
 }
 
+function labelForUpscaleModel(model: MangaUpscaleModel): string {
+  const labelKey =
+    UPSCALE_OPTIONS.find((opt) => opt.value === model)?.labelKey ??
+    "floatBall.upscaleOff";
+  return t(labelKey);
+}
+
 export const FLOAT_BALL_POSITION_KEY = "floatBallPos";
 export const FLOAT_BALL_TRANSLATE_MANGA_EVENT = "byok:translate-manga";
 export const FLOAT_BALL_PICK_IMAGE_EVENT = "byok:pick-manga-image";
 export const FLOAT_BALL_EXPORT_MANGA_EVENT = "byok:export-manga";
 export const FLOAT_BALL_MANGA_EXPORT_STATE_EVENT = "byok:manga-export-state";
+export const FLOAT_BALL_UPSCALE_SELECT_EVENT = "byok:manga-upscale-select";
+export const FLOAT_BALL_UPSCALE_STATE_EVENT = "byok:manga-upscale-state";
 export const FLOAT_DOCK_READY_EVENT = "byok:float-dock-ready";
 export const MENU_CLOSE_DELAY_MS = 220;
+
+export interface MangaUpscaleSelectDetail {
+  model: MangaUpscaleModel;
+  modeLabel: string;
+  handled?: boolean;
+}
+
+export interface MangaUpscaleUiState {
+  activeModel: MangaUpscaleModel;
+  standaloneActive: boolean;
+  done: number;
+  total: number;
+  busy: boolean;
+}
 
 export interface EdgeDockMangaSlotState {
   active: boolean;
@@ -67,10 +90,78 @@ interface FloatBallPosition {
 type DockWindow = Window & {
   __byokEdgeDock?: EdgeDockBridge;
   __byokMangaExportCount?: number;
+  __byokMangaUpscaleState?: MangaUpscaleUiState;
   __byokFloatBallHiddenOnPage?: boolean;
 };
 
 const hiddenDockPages = new Set<string>();
+let wasGloballyDisabled = false;
+
+function normalizeUpscaleUiState(raw: unknown): MangaUpscaleUiState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<MangaUpscaleUiState>;
+  const activeModel = normalizeUpscaleModel(candidate.activeModel);
+  const standaloneActive =
+    Boolean(candidate.standaloneActive) && activeModel !== "off";
+  const total =
+    typeof candidate.total === "number" && Number.isFinite(candidate.total)
+      ? Math.max(0, Math.floor(candidate.total))
+      : 0;
+  const rawDone =
+    typeof candidate.done === "number" && Number.isFinite(candidate.done)
+      ? Math.max(0, Math.floor(candidate.done))
+      : 0;
+  const done = total > 0 ? Math.min(total, rawDone) : rawDone;
+  const busy = standaloneActive && Boolean(candidate.busy);
+  return {
+    activeModel,
+    standaloneActive,
+    done,
+    total,
+    busy,
+  };
+}
+
+interface RuntimeMessageEventLike {
+  addListener?: (
+    fn: (
+      msg: unknown,
+      sender?: unknown,
+      sendResponse?: (response?: unknown) => void,
+    ) => unknown,
+  ) => void;
+  removeListener?: (
+    fn: (
+      msg: unknown,
+      sender?: unknown,
+      sendResponse?: (response?: unknown) => void,
+    ) => unknown,
+  ) => void;
+}
+
+function getRuntimeOnMessage(): RuntimeMessageEventLike | undefined {
+  const chromeOnMessage = (
+    globalThis as unknown as {
+      chrome?: { runtime?: { onMessage?: RuntimeMessageEventLike } };
+    }
+  ).chrome?.runtime?.onMessage;
+  if (chromeOnMessage?.addListener) return chromeOnMessage;
+  const browserOnMessage = (
+    browser.runtime as unknown as { onMessage?: RuntimeMessageEventLike }
+  )?.onMessage;
+  if (browserOnMessage?.addListener) return browserOnMessage;
+  return undefined;
+}
+
+function clearHiddenDockPages(): void {
+  hiddenDockPages.clear();
+  delete (window as DockWindow).__byokFloatBallHiddenOnPage;
+  try {
+    window.sessionStorage?.removeItem(getHiddenDockKey());
+  } catch {
+    // ignore
+  }
+}
 
 function getHiddenDockKey(): string {
   try {
@@ -103,13 +194,8 @@ function markDockHiddenForCurrentPage(): void {
 
 /** Reset SPA hidden-dock state for the current page (used by tests). */
 export function resetHiddenDockPages(): void {
-  hiddenDockPages.clear();
-  delete (window as DockWindow).__byokFloatBallHiddenOnPage;
-  try {
-    window.sessionStorage?.removeItem(getHiddenDockKey());
-  } catch {
-    // ignore
-  }
+  wasGloballyDisabled = false;
+  clearHiddenDockPages();
 }
 
 function showDockToast(text: string): void {
@@ -171,12 +257,59 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   if (window !== window.top) return () => undefined;
   const dockWindow = window as DockWindow;
   if (!ctx.config.floatBall.enabled) {
+    wasGloballyDisabled = true;
     dockWindow.__byokFloatBallHiddenOnPage = false;
     return () => undefined;
   }
+  if (wasGloballyDisabled) {
+    clearHiddenDockPages();
+    wasGloballyDisabled = false;
+  }
   if (isDockHiddenForCurrentPage()) {
     dockWindow.__byokFloatBallHiddenOnPage = true;
-    return () => undefined;
+    let restoredDispose: FloatBallDisposer | null = null;
+    const runtimeOnMessage = getRuntimeOnMessage();
+    const onHiddenRestoreMessage = (
+      msg: unknown,
+      _sender?: unknown,
+      sendResponse?: (response?: unknown) => void,
+    ): void => {
+      if (
+        !msg ||
+        typeof msg !== "object" ||
+        (msg as { type?: unknown }).type !== "byok_float_ball_restore_page"
+      ) {
+        return;
+      }
+      clearHiddenDockPages();
+      try {
+        runtimeOnMessage?.removeListener?.(onHiddenRestoreMessage);
+      } catch {
+        // ignore
+      }
+      if (!restoredDispose) {
+        restoredDispose = init(ctx);
+      }
+      sendResponse?.({ ok: true });
+    };
+    try {
+      runtimeOnMessage?.addListener?.(onHiddenRestoreMessage);
+    } catch {
+      // ignore
+    }
+    const hiddenDispose: FloatBallDisposer = () => {
+      try {
+        runtimeOnMessage?.removeListener?.(onHiddenRestoreMessage);
+      } catch {
+        // ignore
+      }
+      restoredDispose?.();
+      restoredDispose = null;
+    };
+    hiddenDispose.refresh = () => {
+      restoredDispose?.refresh?.();
+    };
+    return hiddenDispose;
   }
   dockWindow.__byokFloatBallHiddenOnPage = false;
 
@@ -421,6 +554,112 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       .m-badge[hidden] {
         display: none;
       }
+      .upscale-badge {
+        width: 28px;
+        min-height: 18px;
+        padding: 1px 2px;
+        box-sizing: border-box;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--fb-muted);
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        cursor: pointer;
+        user-select: none;
+        touch-action: manipulation;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease,
+          box-shadow 140ms ease,
+          transform 120ms ease;
+      }
+      .upscale-badge[hidden] {
+        display: none;
+      }
+      .upscale-badge:hover,
+      .upscale-badge:focus-visible {
+        background: var(--fb-hover);
+        color: var(--fb-text);
+        outline: none;
+      }
+      .upscale-badge[data-active="1"] {
+        border-color: var(--fb-accent-ring);
+        background: var(--fb-active-bg);
+        color: var(--fb-active-text);
+      }
+      .upscale-badge[data-active="1"]:hover,
+      .upscale-badge[data-active="1"]:focus-visible {
+        background: var(--fb-active-bg);
+        color: var(--fb-active-text);
+      }
+      .upscale-badge:active {
+        transform: scale(0.94);
+      }
+      .upscale-badge[data-busy="1"] {
+        box-shadow: 0 0 0 1px var(--fb-accent-ring);
+        animation: fbTerracottaPulse 1.3s ease-in-out infinite;
+      }
+      .menu-divider {
+        width: 18px;
+        height: 1px;
+        background: var(--fb-divider);
+        pointer-events: none;
+      }
+      .menu-divider[hidden] {
+        display: none;
+      }
+      .menu-btn {
+        width: 28px;
+        height: 20px;
+        padding: 0;
+        box-sizing: border-box;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--fb-muted);
+        cursor: pointer;
+        user-select: none;
+        touch-action: manipulation;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition:
+          background-color 140ms ease,
+          color 140ms ease,
+          transform 120ms ease;
+      }
+      .menu-btn[hidden] {
+        display: none;
+      }
+      .menu-btn:hover,
+      .menu-btn:focus-visible {
+        background: var(--fb-hover);
+        color: var(--fb-text);
+        outline: none;
+      }
+      .menu-btn[aria-expanded="true"] {
+        background: var(--fb-active-bg);
+        color: var(--fb-active-text);
+      }
+      .menu-btn:active {
+        transform: scale(0.94);
+      }
+      .menu-btn svg {
+        display: block;
+        width: 14px;
+        height: 14px;
+        pointer-events: none;
+      }
       .menu {
         position: absolute;
         right: 40px;
@@ -486,6 +725,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         padding: 4px 6px 5px;
         box-sizing: border-box;
       }
+      .upscale-row[hidden] {
+        display: none;
+      }
       .upscale-label {
         font-size: 11px;
         font-weight: 500;
@@ -548,6 +790,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
           width: 32px;
           height: 32px;
         }
+        .upscale-badge {
+          width: 32px;
+          min-height: 20px;
+          font-size: 10px;
+        }
+        .menu-btn {
+          width: 32px;
+          height: 22px;
+        }
         .m-badge {
           right: 44px;
         }
@@ -599,6 +850,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
           <span class="m-dot" aria-hidden="true"></span>
           <span class="m-badge" hidden></span>
         </div>
+        <button class="upscale-badge" type="button" hidden data-active="0" data-busy="0" aria-label="${t("floatBall.upscaleLabel")}">2×</button>
+        <div class="menu-divider" hidden aria-hidden="true"></div>
+        <button class="menu-btn" type="button" hidden title="${t("floatBall.openMenu")}" aria-label="${t("floatBall.openMenu")}" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <circle cx="3.5" cy="8" r="1.4" fill="currentColor"/>
+            <circle cx="8" cy="8" r="1.4" fill="currentColor"/>
+            <circle cx="12.5" cy="8" r="1.4" fill="currentColor"/>
+          </svg>
+        </button>
       </div>
       <div class="menu" role="menu" hidden>
         <button type="button" role="menuitem" data-action="toggle-mode">${t("floatBall.switchToTranslationOnly")}</button>
@@ -606,7 +866,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         <button type="button" role="menuitem" data-action="pick-image">${t("floatBall.pickImage")}</button>
         <button type="button" role="menuitem" data-action="export-manga-pdf" hidden></button>
         <button type="button" role="menuitem" data-action="export-manga-zip" hidden></button>
-        <div class="upscale-row" role="group" aria-label="${t("floatBall.upscaleLabel")}">
+        <div class="upscale-row" role="group" aria-label="${t("floatBall.upscaleLabel")}" hidden>
           <div class="upscale-label">${t("floatBall.upscaleLabel")}</div>
           <div class="upscale-seg">
             <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="off" aria-pressed="true">${t("floatBall.upscaleOff")}</button>
@@ -632,6 +892,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const mangaSlot = shadow.querySelector<HTMLElement>(".manga-slot")!;
   const mangaButton = shadow.querySelector<HTMLButtonElement>(".m-btn")!;
   const mangaBadge = shadow.querySelector<HTMLSpanElement>(".m-badge")!;
+  const upscaleBadge = shadow.querySelector<HTMLButtonElement>(".upscale-badge")!;
+  const menuDivider = shadow.querySelector<HTMLElement>(".menu-divider")!;
+  const menuBtn = shadow.querySelector<HTMLButtonElement>(".menu-btn")!;
   const menu = shadow.querySelector<HTMLElement>(".menu")!;
   const toggleModeBtn = menu.querySelector<HTMLButtonElement>(
     '[data-action="toggle-mode"]',
@@ -651,6 +914,8 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   const neverSiteBtn = menu.querySelector<HTMLButtonElement>(
     '[data-action="never-site"]',
   )!;
+  const upscaleRow = menu.querySelector<HTMLElement>(".upscale-row")!;
+  const upscaleLabel = menu.querySelector<HTMLElement>(".upscale-label")!;
   const upscaleButtons = Array.from(
     menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
   );
@@ -662,6 +927,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   );
   let currentMode: TranslationMode = ctx.config.translationMode ?? "dual";
   let currentUpscaleModel: MangaUpscaleModel = lastSyncedUpscaleModel;
+  let upscaleUiState: MangaUpscaleUiState | null = normalizeUpscaleUiState(
+    dockWindow.__byokMangaUpscaleState,
+  );
+  let lastActiveUpscaleTier: Exclude<MangaUpscaleModel, "off"> =
+    upscaleUiState && upscaleUiState.activeModel !== "off"
+      ? upscaleUiState.activeModel
+      : currentUpscaleModel !== "off"
+        ? currentUpscaleModel
+        : "artcnn-c4f32";
   let alwaysSites = [...(ctx.config.alwaysTranslateSites ?? [])];
   let neverSites = [...(ctx.config.neverTranslateSites ?? [])];
 
@@ -792,12 +1066,124 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   };
 
   const syncDockActive = (): void => {
+    const quickMode = Boolean(ctx.config.floatBall?.showUpscaleButton);
+    const activeUpscaleModel =
+      upscaleUiState !== null
+        ? upscaleUiState.activeModel
+        : currentUpscaleModel;
     const active =
       !menu.hidden ||
       ctx.isTranslated() ||
       ballBusy ||
-      (mangaMounted && (mangaActive || mangaBusy));
+      (mangaMounted &&
+        (mangaActive ||
+          mangaBusy ||
+          Boolean(upscaleUiState?.standaloneActive) ||
+          (quickMode &&
+            ctx.config.manga?.enabled !== false &&
+            activeUpscaleModel !== "off")));
     dock.dataset.active = active ? "true" : "false";
+  };
+
+  const syncMenuButton = (): void => {
+    const showMenuBtn = Boolean(ctx.config.floatBall?.showMenuButton);
+    const wasHidden = menuBtn.hidden;
+    menuBtn.hidden = !showMenuBtn;
+    menuDivider.hidden = !showMenuBtn;
+    const openMenuLabel = t("floatBall.openMenu");
+    menuBtn.title = openMenuLabel;
+    menuBtn.setAttribute("aria-label", openMenuLabel);
+    if (wasHidden !== menuBtn.hidden && !disposed) {
+      clampDockIntoViewport();
+    }
+  };
+
+  const syncUpscaleBadge = (): void => {
+    const quickMode = Boolean(ctx.config.floatBall?.showUpscaleButton);
+    const mangaAllowed = mangaMounted && ctx.config.manga?.enabled !== false;
+    const wasHidden = upscaleBadge.hidden;
+
+    if (quickMode) {
+      upscaleBadge.hidden = !mangaAllowed;
+      if (mangaAllowed) {
+        const activeModel =
+          upscaleUiState !== null
+            ? upscaleUiState.activeModel
+            : currentUpscaleModel;
+        const isActive = activeModel !== "off";
+        upscaleBadge.dataset.active = isActive ? "1" : "0";
+        upscaleBadge.setAttribute("aria-pressed", String(isActive));
+        if (
+          isActive &&
+          upscaleUiState?.standaloneActive &&
+          upscaleUiState.busy &&
+          upscaleUiState.total > 0
+        ) {
+          upscaleBadge.dataset.busy = "1";
+          upscaleBadge.textContent = `${upscaleUiState.done}/${upscaleUiState.total}`;
+          const progressTitle = t("floatBall.upscaleProgress", {
+            done: upscaleUiState.done,
+            total: upscaleUiState.total,
+          });
+          upscaleBadge.title = progressTitle;
+          upscaleBadge.setAttribute("aria-label", progressTitle);
+        } else {
+          upscaleBadge.dataset.busy = "0";
+          upscaleBadge.textContent = "2×";
+          const quickTitle = t("floatBall.quickUpscaleTitle");
+          upscaleBadge.title = quickTitle;
+          upscaleBadge.setAttribute("aria-label", quickTitle);
+        }
+      } else {
+        upscaleBadge.dataset.active = "0";
+        upscaleBadge.dataset.busy = "0";
+        upscaleBadge.setAttribute("aria-pressed", "false");
+        upscaleBadge.textContent = "2×";
+        const quickTitle = t("floatBall.quickUpscaleTitle");
+        upscaleBadge.title = quickTitle;
+        upscaleBadge.setAttribute("aria-label", quickTitle);
+      }
+    } else {
+      upscaleBadge.removeAttribute("aria-pressed");
+      const show =
+        mangaAllowed &&
+        Boolean(upscaleUiState?.standaloneActive) &&
+        !mangaActive;
+      upscaleBadge.hidden = !show;
+      if (show && upscaleUiState) {
+        upscaleBadge.dataset.active = "1";
+        const isBusy =
+          upscaleUiState.busy ||
+          (upscaleUiState.total > 0 &&
+            upscaleUiState.done < upscaleUiState.total);
+        upscaleBadge.dataset.busy = isBusy ? "1" : "0";
+        upscaleBadge.textContent =
+          isBusy && upscaleUiState.total > 0
+            ? `${upscaleUiState.done}/${upscaleUiState.total}`
+            : "2×";
+        const statusTitle =
+          upscaleUiState.total > 0
+            ? isBusy
+              ? t("floatBall.upscaleProgress", {
+                  done: upscaleUiState.done,
+                  total: upscaleUiState.total,
+                })
+              : t("floatBall.upscaleDone", { count: upscaleUiState.done })
+            : t("floatBall.upscaleLabel");
+        upscaleBadge.title = statusTitle;
+        upscaleBadge.setAttribute("aria-label", statusTitle);
+      } else {
+        upscaleBadge.dataset.active = "0";
+        upscaleBadge.dataset.busy = "0";
+        upscaleBadge.textContent = "2×";
+        upscaleBadge.title = t("floatBall.upscaleLabel");
+        upscaleBadge.setAttribute("aria-label", t("floatBall.upscaleLabel"));
+      }
+    }
+
+    if (wasHidden !== upscaleBadge.hidden && !disposed) {
+      clampDockIntoViewport();
+    }
   };
 
   const syncMenuLabels = (): void => {
@@ -831,11 +1217,29 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       });
     }
 
+    upscaleRow.hidden = !mangaMounted || ctx.config.manga?.enabled === false;
+    if (upscaleUiState?.standaloneActive && upscaleUiState.total > 0) {
+      if (upscaleUiState.busy || upscaleUiState.done < upscaleUiState.total) {
+        upscaleLabel.textContent = t("floatBall.upscaleProgress", {
+          done: upscaleUiState.done,
+          total: upscaleUiState.total,
+        });
+      } else {
+        upscaleLabel.textContent = t("floatBall.upscaleDone", {
+          count: upscaleUiState.done,
+        });
+      }
+    } else {
+      upscaleLabel.textContent = t("floatBall.upscaleLabel");
+    }
+    const displayedUpscaleModel: MangaUpscaleModel =
+      upscaleUiState !== null ? upscaleUiState.activeModel : currentUpscaleModel;
     for (const btn of upscaleButtons) {
-      const active = btn.dataset.upscale === currentUpscaleModel;
+      const active = btn.dataset.upscale === displayedUpscaleModel;
       btn.setAttribute("aria-pressed", String(active));
       btn.classList.toggle("active", active);
     }
+    syncMenuButton();
   };
 
   const syncBallState = (busy = false): void => {
@@ -855,10 +1259,14 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     lastSyncedUpscaleModel = syncedUpscaleModel;
     currentMode = ctx.config.translationMode ?? "dual";
     currentUpscaleModel = syncedUpscaleModel;
+    if (syncedUpscaleModel !== "off") {
+      lastActiveUpscaleTier = syncedUpscaleModel;
+    }
     alwaysSites = [...(ctx.config.alwaysTranslateSites ?? [])];
     neverSites = [...(ctx.config.neverTranslateSites ?? [])];
     host.dataset.theme = ctx.config.uiTheme ?? "system";
     syncMenuLabels();
+    syncUpscaleBadge();
     syncBallState(ballBusy);
   };
 
@@ -873,6 +1281,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     if (nextUpscaleModel !== lastSyncedUpscaleModel) {
       lastSyncedUpscaleModel = nextUpscaleModel;
       currentUpscaleModel = nextUpscaleModel;
+      if (nextUpscaleModel !== "off") {
+        lastActiveUpscaleTier = nextUpscaleModel;
+      }
     }
   };
 
@@ -892,6 +1303,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       mangaTranslatedCount = Math.max(0, Math.floor(state.translatedCount));
       syncMenuLabels();
     }
+    syncUpscaleBadge();
     syncDockActive();
   };
 
@@ -901,13 +1313,17 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     mangaClickHandler = null;
     mangaActive = false;
     mangaBusy = false;
+    upscaleUiState = null;
     slotDivider.hidden = true;
     mangaSlot.hidden = true;
+    upscaleRow.hidden = true;
     translateMangaBtn.hidden = false;
     mangaButton.setAttribute("aria-pressed", "false");
     mangaButton.dataset.busy = "0";
     mangaBadge.textContent = "";
     mangaBadge.hidden = true;
+    syncUpscaleBadge();
+    syncMenuLabels();
     syncDockActive();
     if (!disposed) {
       clampDockIntoViewport();
@@ -919,8 +1335,17 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   ): EdgeDockMangaSlotHandle => {
     mangaMounted = true;
     mangaClickHandler = options.onClick;
+    if (upscaleUiState === null && dockWindow.__byokMangaUpscaleState) {
+      upscaleUiState = normalizeUpscaleUiState(
+        dockWindow.__byokMangaUpscaleState,
+      );
+      if (upscaleUiState && upscaleUiState.activeModel !== "off") {
+        lastActiveUpscaleTier = upscaleUiState.activeModel;
+      }
+    }
     slotDivider.hidden = false;
     mangaSlot.hidden = false;
+    upscaleRow.hidden = ctx.config.manga?.enabled === false;
     translateMangaBtn.hidden = true;
     const initial = options.initialState ?? options.getState?.();
     if (initial) {
@@ -928,6 +1353,8 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     } else {
       applyMangaState({ active: false, busy: false });
     }
+    syncMenuLabels();
+    syncUpscaleBadge();
     clampDockIntoViewport();
 
     const handle: EdgeDockMangaSlotHandle = {
@@ -953,15 +1380,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   };
 
   syncMenuLabels();
+  syncUpscaleBadge();
   syncBallState(false);
   document.documentElement.append(host);
-
-  dockWindow.__byokEdgeDock = dockBridge;
-  window.dispatchEvent(
-    new CustomEvent<EdgeDockBridge>(FLOAT_DOCK_READY_EVENT, {
-      detail: dockBridge,
-    }),
-  );
 
   let positionTouched = false;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -992,6 +1413,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     syncMenuLabels();
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
+    menuBtn.setAttribute("aria-expanded", "true");
     positionMenu();
     syncDockActive();
   };
@@ -1000,6 +1422,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     cancelCloseTimer();
     menu.hidden = true;
     button.setAttribute("aria-expanded", "false");
+    menuBtn.setAttribute("aria-expanded", "false");
     syncDockActive();
   };
 
@@ -1147,6 +1570,85 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       return;
     }
     mangaClickHandler?.();
+  };
+
+  const selectUpscaleTier = (nextModel: MangaUpscaleModel): void => {
+    currentUpscaleModel = nextModel;
+    if (nextModel !== "off") {
+      lastActiveUpscaleTier = nextModel;
+    }
+    if (upscaleUiState !== null) {
+      upscaleUiState =
+        nextModel === "off"
+          ? {
+              activeModel: "off",
+              standaloneActive: false,
+              done: 0,
+              total: 0,
+              busy: false,
+            }
+          : {
+              ...upscaleUiState,
+              activeModel: nextModel,
+            };
+    }
+    syncMenuLabels();
+    syncUpscaleBadge();
+    syncDockActive();
+    void sendToBackground({
+      type: "setConfig",
+      patch: {
+        manga: {
+          upscaleModel: nextModel,
+        } as unknown as FeatureContext["config"]["manga"],
+      },
+    }).catch(() => undefined);
+    const modeLabel = labelForUpscaleModel(nextModel);
+    const detail: MangaUpscaleSelectDetail = {
+      model: nextModel,
+      modeLabel,
+    };
+    const selectEvent = new CustomEvent<MangaUpscaleSelectDetail>(
+      FLOAT_BALL_UPSCALE_SELECT_EVENT,
+      {
+        detail,
+        cancelable: true,
+      },
+    );
+    const notPrevented = window.dispatchEvent(selectEvent);
+    if (notPrevented && !detail.handled) {
+      showDockToast(t("floatBall.upscaleSwitched", { mode: modeLabel }));
+    }
+  };
+
+  const onUpscaleBadgeClick = (event: MouseEvent): void => {
+    event.stopPropagation();
+    if (ctx.config.floatBall?.showUpscaleButton) {
+      closeMenu();
+      if (isContextInvalidated()) {
+        showDockToast(t("floatBall.contextInvalidated"));
+        return;
+      }
+      syncConfigIfChanged();
+      const activeModel =
+        upscaleUiState !== null
+          ? upscaleUiState.activeModel
+          : currentUpscaleModel;
+      if (activeModel !== "off") {
+        selectUpscaleTier("off");
+      } else {
+        selectUpscaleTier(lastActiveUpscaleTier);
+      }
+      return;
+    }
+    if (menu.hidden) openMenu();
+    else closeMenu();
+  };
+
+  const onMenuBtnClick = (event: MouseEvent): void => {
+    event.stopPropagation();
+    if (menu.hidden) openMenu();
+    else closeMenu();
   };
 
   const onContextMenu = (event: MouseEvent): void => {
@@ -1299,20 +1801,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
 
     if (action === "set-upscale") {
       const nextModel = normalizeUpscaleModel(target.dataset.upscale);
-      currentUpscaleModel = nextModel;
-      syncMenuLabels();
-      void sendToBackground({
-        type: "setConfig",
-        patch: {
-          manga: {
-            upscaleModel: nextModel,
-          } as unknown as FeatureContext["config"]["manga"],
-        },
-      }).catch(() => undefined);
-      const labelKey =
-        UPSCALE_OPTIONS.find((opt) => opt.value === nextModel)?.labelKey ??
-        "floatBall.upscaleOff";
-      showDockToast(t("floatBall.upscaleSwitched", { mode: t(labelKey) }));
+      selectUpscaleTier(nextModel);
       return;
     }
 
@@ -1406,11 +1895,57 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     }
   };
 
+  const onMangaUpscaleState = (event: Event): void => {
+    if (disposed) return;
+    const detail = (
+      event as CustomEvent<MangaUpscaleUiState | null | undefined>
+    ).detail;
+    upscaleUiState = normalizeUpscaleUiState(detail);
+    if (upscaleUiState && upscaleUiState.activeModel !== "off") {
+      lastActiveUpscaleTier = upscaleUiState.activeModel;
+    }
+    syncMenuLabels();
+    syncUpscaleBadge();
+    syncDockActive();
+  };
+
+  const runtimeOnMessage = getRuntimeOnMessage();
+  const onRuntimeMessage = (
+    msg: unknown,
+    _sender?: unknown,
+    sendResponse?: (response?: unknown) => void,
+  ): void => {
+    if (
+      disposed ||
+      !msg ||
+      typeof msg !== "object" ||
+      (msg as { type?: unknown }).type !== "byok_float_ball_restore_page"
+    ) {
+      return;
+    }
+    clearHiddenDockPages();
+    dockWindow.__byokFloatBallHiddenOnPage = false;
+    if (host.hidden || host.style.display === "none") {
+      host.hidden = false;
+      host.style.display = "";
+      dockWindow.__byokEdgeDock = dockBridge;
+      window.dispatchEvent(
+        new CustomEvent<EdgeDockBridge>(FLOAT_DOCK_READY_EVENT, {
+          detail: dockBridge,
+        }),
+      );
+      clampDockIntoViewport();
+    }
+    sendResponse?.({ ok: true });
+  };
+
   button.addEventListener("pointerdown", onPointerDown);
   button.addEventListener("click", onClick);
   button.addEventListener("contextmenu", onContextMenu);
   button.addEventListener("keydown", onBallKeyDown);
   mangaButton.addEventListener("click", onMangaSlotClick);
+  upscaleBadge.addEventListener("click", onUpscaleBadgeClick);
+  menuBtn.addEventListener("click", onMenuBtnClick);
   wrap.addEventListener("touchstart", onTouchInteraction, { passive: true });
   wrap.addEventListener("touchend", onTouchInteraction, { passive: true });
   wrap.addEventListener("mouseenter", onMouseEnter);
@@ -1428,11 +1963,28 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     FLOAT_BALL_MANGA_EXPORT_STATE_EVENT,
     onMangaExportState,
   );
+  window.addEventListener(
+    FLOAT_BALL_UPSCALE_STATE_EVENT,
+    onMangaUpscaleState,
+  );
+  try {
+    runtimeOnMessage?.addListener?.(onRuntimeMessage);
+  } catch {
+    // ignore in unit tests
+  }
   document.addEventListener("pointerdown", onDocumentPointerDown);
   document.addEventListener("keydown", onKeyDown);
 
+  dockWindow.__byokEdgeDock = dockBridge;
+  window.dispatchEvent(
+    new CustomEvent<EdgeDockBridge>(FLOAT_DOCK_READY_EVENT, {
+      detail: dockBridge,
+    }),
+  );
+
   const dispose: FloatBallDisposer = () => {
     disposed = true;
+    upscaleUiState = null;
     cancelCloseTimer();
     cancelLongPress();
     if (busyTimer !== undefined) clearTimeout(busyTimer);
@@ -1445,6 +1997,8 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     button.removeEventListener("contextmenu", onContextMenu);
     button.removeEventListener("keydown", onBallKeyDown);
     mangaButton.removeEventListener("click", onMangaSlotClick);
+    upscaleBadge.removeEventListener("click", onUpscaleBadgeClick);
+    menuBtn.removeEventListener("click", onMenuBtnClick);
     wrap.removeEventListener("touchstart", onTouchInteraction);
     wrap.removeEventListener("touchend", onTouchInteraction);
     wrap.removeEventListener("mouseenter", onMouseEnter);
@@ -1462,6 +2016,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       FLOAT_BALL_MANGA_EXPORT_STATE_EVENT,
       onMangaExportState,
     );
+    window.removeEventListener(
+      FLOAT_BALL_UPSCALE_STATE_EVENT,
+      onMangaUpscaleState,
+    );
+    try {
+      runtimeOnMessage?.removeListener?.(onRuntimeMessage);
+    } catch {
+      // ignore
+    }
     document.removeEventListener("pointerdown", onDocumentPointerDown);
     document.removeEventListener("keydown", onKeyDown);
     host.remove();

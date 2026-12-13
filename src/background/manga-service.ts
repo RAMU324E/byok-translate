@@ -33,6 +33,9 @@ const DYNAMIC_DNR_MAX = 9530;
 const BG_MANGA_CACHE_TTL_MS = 30 * 60 * 1000;
 const BG_MANGA_CACHE_MAX_ENTRIES = 24;
 const BG_MANGA_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+const BG_UPSCALE_BASE_CACHE_TTL_MS = 30 * 60 * 1000;
+const BG_UPSCALE_BASE_CACHE_MAX_ENTRIES = 16;
+const BG_UPSCALE_BASE_CACHE_MAX_CHARS = 24 * 1024 * 1024;
 const OFFSCREEN_IDLE_CLOSE_MS = 3 * 60 * 1000;
 const IMAGE_FETCH_TIMEOUT_MS = 25_000;
 let nextDynamicDnrId = DYNAMIC_DNR_MIN;
@@ -81,10 +84,140 @@ interface BgMangaCacheEntry {
   size: number;
 }
 
+interface BgUpscaledBaseEntry {
+  dataUrl: string;
+  effectiveModel?: string;
+  backend?: string;
+  downgradedFrom?: string;
+  ts: number;
+  size: number;
+}
+
+interface BgUpscaleResult {
+  ok?: boolean;
+  dataUrl?: string;
+  upscaled?: boolean;
+  scale?: number;
+  effectiveModel?: string;
+  backend?: string;
+  downgradedFrom?: string;
+  skippedReason?: string;
+  elapsedMs?: number;
+  fromCache?: boolean;
+  error?: string;
+}
+
 let bgMangaCacheGen = 0;
 let bgMangaCacheTotalChars = 0;
 const bgMangaResultCache = new Map<string, BgMangaCacheEntry>();
 const bgMangaInFlight = new Map<string, Promise<BgMangaTranslateResult>>();
+let bgUpscaledBaseCacheTotalChars = 0;
+const bgUpscaledBaseCache = new Map<string, BgUpscaledBaseEntry>();
+const bgUpscaleInFlight = new Map<string, Promise<BgUpscaleResult>>();
+
+function isActiveUpscaleModel(
+  value: unknown,
+): value is "artcnn-c4f32" | "waifu2x-upconv7" | "span-ludvae" {
+  return (
+    value === "artcnn-c4f32" ||
+    value === "waifu2x-upconv7" ||
+    value === "span-ludvae"
+  );
+}
+
+function isValidHttpImageUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function buildBgUpscaledBaseCacheKey(
+  imageUrl: string,
+  upscaleModel: MangaUpscaleModel,
+): string {
+  const normalizedUrl = imageUrl.trim();
+  if (!isValidHttpImageUrl(normalizedUrl) || !isActiveUpscaleModel(upscaleModel)) {
+    return "";
+  }
+  return JSON.stringify([normalizedUrl, upscaleModel]);
+}
+
+function getBgUpscaledBase(key: string): {
+  dataUrl: string;
+  effectiveModel?: string;
+  backend?: string;
+  downgradedFrom?: string;
+} | null {
+  if (!key) return null;
+  const entry = bgUpscaledBaseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > BG_UPSCALE_BASE_CACHE_TTL_MS) {
+    bgUpscaledBaseCache.delete(key);
+    bgUpscaledBaseCacheTotalChars = Math.max(
+      0,
+      bgUpscaledBaseCacheTotalChars - entry.size,
+    );
+    return null;
+  }
+  // Refresh LRU recency
+  bgUpscaledBaseCache.delete(key);
+  bgUpscaledBaseCache.set(key, entry);
+  return {
+    dataUrl: entry.dataUrl,
+    effectiveModel: entry.effectiveModel,
+    backend: entry.backend,
+    downgradedFrom: entry.downgradedFrom,
+  };
+}
+
+function setBgUpscaledBase(
+  key: string,
+  entry: {
+    dataUrl: string;
+    effectiveModel?: string;
+    backend?: string;
+    downgradedFrom?: string;
+  },
+  gen: number,
+): void {
+  if (!key || gen !== bgMangaCacheGen || !entry.dataUrl) return;
+  const size = entry.dataUrl.length;
+  if (size > BG_UPSCALE_BASE_CACHE_MAX_CHARS) return;
+  const prev = bgUpscaledBaseCache.get(key);
+  if (prev) {
+    bgUpscaledBaseCache.delete(key);
+    bgUpscaledBaseCacheTotalChars = Math.max(
+      0,
+      bgUpscaledBaseCacheTotalChars - prev.size,
+    );
+  }
+  bgUpscaledBaseCache.set(key, {
+    ...entry,
+    ts: Date.now(),
+    size,
+  });
+  bgUpscaledBaseCacheTotalChars += size;
+  while (
+    bgUpscaledBaseCache.size > BG_UPSCALE_BASE_CACHE_MAX_ENTRIES ||
+    bgUpscaledBaseCacheTotalChars > BG_UPSCALE_BASE_CACHE_MAX_CHARS
+  ) {
+    const oldestKey = bgUpscaledBaseCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = bgUpscaledBaseCache.get(oldestKey);
+    bgUpscaledBaseCache.delete(oldestKey);
+    if (oldest) {
+      bgUpscaledBaseCacheTotalChars = Math.max(
+        0,
+        bgUpscaledBaseCacheTotalChars - oldest.size,
+      );
+    }
+  }
+}
 
 function buildBgMangaCacheKey(
   imageUrl: string,
@@ -173,9 +306,12 @@ function setBgMangaCachedResult(
 export function purgeBgMangaMemoryCache(maxAgeMs = 0): void {
   bgMangaCacheGen += 1;
   bgMangaInFlight.clear();
+  bgUpscaleInFlight.clear();
   if (!(maxAgeMs > 0)) {
     bgMangaResultCache.clear();
     bgMangaCacheTotalChars = 0;
+    bgUpscaledBaseCache.clear();
+    bgUpscaledBaseCacheTotalChars = 0;
     return;
   }
   const cutoff = Date.now() - maxAgeMs;
@@ -183,6 +319,15 @@ export function purgeBgMangaMemoryCache(maxAgeMs = 0): void {
     if (entry.ts >= cutoff) {
       bgMangaResultCache.delete(k);
       bgMangaCacheTotalChars = Math.max(0, bgMangaCacheTotalChars - entry.size);
+    }
+  }
+  for (const [k, entry] of bgUpscaledBaseCache.entries()) {
+    if (entry.ts >= cutoff) {
+      bgUpscaledBaseCache.delete(k);
+      bgUpscaledBaseCacheTotalChars = Math.max(
+        0,
+        bgUpscaledBaseCacheTotalChars - entry.size,
+      );
     }
   }
 }
@@ -926,11 +1071,34 @@ export function registerMangaBackgroundHandlers(): void {
               return { ok: false, error: "缺少有效图片数据" };
             }
 
+            const preUpscaled =
+              upscaleModel !== "off" && !bypassCache && !isIncognito
+                ? getBgUpscaledBase(
+                    buildBgUpscaledBaseCacheKey(imageUrl, upscaleModel),
+                  )
+                : null;
+
             const res = await sendOffscreenMessage<BgMangaTranslateResult>({
               type: "byok_offscreen_translate_manga",
               imageDataUrl,
               visionCfg,
               renderOpts,
+              ...(preUpscaled
+                ? {
+                    preUpscaledDataUrl: preUpscaled.dataUrl,
+                    preUpscaledMeta: {
+                      ...(preUpscaled.effectiveModel
+                        ? { effectiveModel: preUpscaled.effectiveModel }
+                        : {}),
+                      ...(preUpscaled.backend
+                        ? { backend: preUpscaled.backend }
+                        : {}),
+                      ...(preUpscaled.downgradedFrom
+                        ? { downgradedFrom: preUpscaled.downgradedFrom }
+                        : {}),
+                    },
+                  }
+                : {}),
               ...(bypassCache ? { bypassCache: true } : {}),
               ...(includeEditableData ? { includeEditableData: true } : {}),
               ...(skipSameLanguage ? { skipSameLanguage: true } : {}),
@@ -1021,10 +1189,7 @@ export function registerMangaBackgroundHandlers(): void {
     }
 
     if (type === "byok_upscale_manga_image") {
-      if (!isExtensionPageSender()) {
-        sendResponse({ ok: false, error: "Forbidden sender" });
-        return false;
-      }
+      const fromExtensionPage = isExtensionPageSender();
       void (async () => {
         try {
           const config = await loadConfig();
@@ -1034,30 +1199,122 @@ export function registerMangaBackgroundHandlers(): void {
           );
           const upscaleModel =
             raw.upscaleModel !== undefined
-              ? normalizeUpscaleModel(raw.upscaleModel, configuredUpscale)
+              ? normalizeUpscaleModel(
+                  raw.upscaleModel,
+                  fromExtensionPage ? configuredUpscale : "off",
+                )
               : configuredUpscale;
 
-          let imageDataUrl = String(raw.imageDataUrl || "");
-          if (imageDataUrl && !imageDataUrl.startsWith("data:image/")) {
-            imageDataUrl = "";
-          }
-          const imageUrl = String(raw.imageUrl || "");
+          const imageUrl = String(raw.imageUrl || "").trim();
           const pageReferer =
             String(raw.pageUrl || "") || sender.tab?.url || "";
-          if (!imageDataUrl && imageUrl) {
-            imageDataUrl = await fetchImageWithAntiHotlink(imageUrl, pageReferer);
-          }
-          if (!imageDataUrl) {
-            return { ok: false, error: "缺少有效图片数据" };
+          const ignoreResolutionCap = fromExtensionPage
+            ? Boolean(raw.ignoreResolutionCap)
+            : false;
+
+          let imageDataUrl = "";
+          if (fromExtensionPage) {
+            const rawDataUrl = String(raw.imageDataUrl || "");
+            if (rawDataUrl.startsWith("data:image/")) {
+              imageDataUrl = rawDataUrl;
+            }
+          } else {
+            if (config.manga.enabled !== true) {
+              return { ok: false, error: "Forbidden" };
+            }
+            if (!isActiveUpscaleModel(upscaleModel)) {
+              return { ok: false, error: "Invalid upscale model" };
+            }
+            if (!isValidHttpImageUrl(imageUrl)) {
+              return { ok: false, error: "Invalid image URL" };
+            }
           }
 
-          const res = await sendOffscreenMessage<Record<string, unknown>>({
-            type: "byok_offscreen_upscale_manga",
-            imageDataUrl,
-            upscaleModel,
-            ...(raw.ignoreResolutionCap ? { ignoreResolutionCap: true } : {}),
-          });
-          return res ?? { ok: false, error: "Offscreen returned empty response" };
+          const isIncognito = Boolean(
+            (sender.tab as { incognito?: boolean } | undefined)?.incognito,
+          );
+          const baseCacheKey =
+            !isIncognito &&
+            !ignoreResolutionCap &&
+            !imageDataUrl &&
+            isValidHttpImageUrl(imageUrl) &&
+            isActiveUpscaleModel(upscaleModel)
+              ? buildBgUpscaledBaseCacheKey(imageUrl, upscaleModel)
+              : "";
+
+          if (baseCacheKey) {
+            const cachedBase = getBgUpscaledBase(baseCacheKey);
+            if (cachedBase) {
+              return {
+                ok: true,
+                dataUrl: cachedBase.dataUrl,
+                upscaled: true,
+                scale: 2,
+                effectiveModel: cachedBase.effectiveModel ?? upscaleModel,
+                backend: cachedBase.backend ?? "wasm",
+                ...(cachedBase.downgradedFrom
+                  ? { downgradedFrom: cachedBase.downgradedFrom }
+                  : {}),
+                fromCache: true,
+              };
+            }
+            const existingInFlight = bgUpscaleInFlight.get(baseCacheKey);
+            if (existingInFlight) {
+              return await existingInFlight;
+            }
+          }
+
+          const reqGen = bgMangaCacheGen;
+          const runUpscale = async (): Promise<BgUpscaleResult> => {
+            if (!imageDataUrl && imageUrl) {
+              imageDataUrl = await fetchImageWithAntiHotlink(
+                imageUrl,
+                pageReferer,
+              );
+            }
+            if (!imageDataUrl) {
+              return { ok: false, error: "缺少有效图片数据" };
+            }
+
+            const res = await sendOffscreenMessage<BgUpscaleResult>({
+              type: "byok_offscreen_upscale_manga",
+              imageDataUrl,
+              upscaleModel,
+              ...(ignoreResolutionCap ? { ignoreResolutionCap: true } : {}),
+            });
+            const finalRes =
+              res ?? { ok: false, error: "Offscreen returned empty response" };
+            if (
+              baseCacheKey &&
+              finalRes.ok &&
+              finalRes.upscaled &&
+              finalRes.dataUrl
+            ) {
+              setBgUpscaledBase(
+                baseCacheKey,
+                {
+                  dataUrl: finalRes.dataUrl,
+                  effectiveModel: finalRes.effectiveModel,
+                  backend: finalRes.backend,
+                  downgradedFrom: finalRes.downgradedFrom,
+                },
+                reqGen,
+              );
+            }
+            return finalRes;
+          };
+
+          if (baseCacheKey) {
+            const task = runUpscale().finally(() => {
+              if (bgUpscaleInFlight.get(baseCacheKey) === task) {
+                bgUpscaleInFlight.delete(baseCacheKey);
+              }
+            });
+            bgUpscaleInFlight.set(baseCacheKey, task);
+            return await task;
+          }
+
+          return await runUpscale();
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
           void appendByokLog(

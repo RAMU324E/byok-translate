@@ -447,4 +447,390 @@ describe("Popup", () => {
     expect(coarseItemBlock).toMatch(/padding:\s*9px\s+12px\s*;/);
     expect(coarseItemBlock).toMatch(/line-height:\s*1\.4\s*;/);
   });
+
+  it("toggles floating ball visibility, persists floatBall.enabled, restores page float ball on re-enable, and stays visible on restricted pages", async () => {
+    render(<Popup />);
+
+    const floatBallToggle = (await screen.findByRole("checkbox", {
+      name: "显示悬浮球",
+    })) as HTMLInputElement;
+    expect(floatBallToggle.checked).toBe(true);
+
+    fireEvent.click(floatBallToggle);
+    await waitFor(() => expect(stored.floatBall.enabled).toBe(false));
+    expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(42, {
+      type: "byok_float_ball_restore_page",
+    });
+
+    fireEvent.click(floatBallToggle);
+    await waitFor(() => expect(stored.floatBall.enabled).toBe(true));
+    await waitFor(() =>
+      expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(42, {
+        type: "byok_float_ball_restore_page",
+      }),
+    );
+
+    cleanup();
+    browserMock.tabs.query.mockResolvedValue([
+      { id: 99, url: "chrome://extensions" },
+    ]);
+    render(<Popup />);
+    await screen.findByText("当前页面不能设置站点规则");
+    expect(
+      screen.getByRole("checkbox", { name: "显示悬浮球" }),
+    ).toBeTruthy();
+  });
+
+  it("does not render contextual manga controls on normal pages or when manga state query fails", async () => {
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          return {
+            isMangaPage: false,
+            chapterActive: false,
+            chapterDone: 0,
+            chapterTotal: 0,
+            exportCount: 0,
+            activeUpscaleModel: "off",
+            standaloneUpscaleActive: false,
+            upscaleDone: 0,
+            upscaleTotal: 0,
+            upscaleBusy: false,
+          };
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    await screen.findByRole("button", { name: "翻译" });
+    await waitFor(() =>
+      expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(42, {
+        type: "byok_manga_get_state",
+      }),
+    );
+    expect(screen.queryByRole("group", { name: "漫画 2× 超分" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "点选单图" })).toBeNull();
+
+    cleanup();
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          throw new Error("Receiving end does not exist");
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    await screen.findByRole("button", { name: "翻译" });
+    expect(screen.queryByRole("group", { name: "漫画 2× 超分" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "点选单图" })).toBeNull();
+  });
+
+  it("renders contextual manga upscale, live progress polling, pick-image, export, and active manga button state on manga pages", async () => {
+    let mangaStateResponse = {
+      isMangaPage: true,
+      chapterActive: false,
+      chapterDone: 0,
+      chapterTotal: 0,
+      exportCount: 5,
+      activeUpscaleModel: "off",
+      standaloneUpscaleActive: false,
+      upscaleDone: 0,
+      upscaleTotal: 0,
+      upscaleBusy: false,
+    };
+
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (
+        _tabId: number,
+        message: { type?: string; model?: string; format?: string },
+      ) => {
+        if (message.type === "byok_manga_get_state") {
+          return { ...mangaStateResponse };
+        }
+        if (message.type === "byok_manga_set_upscale") {
+          mangaStateResponse = {
+            ...mangaStateResponse,
+            activeUpscaleModel: message.model ?? "off",
+            standaloneUpscaleActive: message.model !== "off",
+            upscaleDone: 2,
+            upscaleTotal: 8,
+            upscaleBusy: true,
+          };
+          // Next poll settles at 8/8 complete
+          setTimeout(() => {
+            mangaStateResponse = {
+              ...mangaStateResponse,
+              upscaleDone: 8,
+              upscaleTotal: 8,
+              upscaleBusy: false,
+            };
+          }, 150);
+          return { ok: true, state: { ...mangaStateResponse } };
+        }
+        if (message.type === "byok_manga_toggle_chapter") {
+          mangaStateResponse = {
+            ...mangaStateResponse,
+            chapterActive: true,
+            chapterDone: 6,
+            chapterTotal: 6,
+          };
+          return { ok: true, state: { ...mangaStateResponse } };
+        }
+        if (message.type === "byok_manga_export") {
+          return { ok: true };
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    await screen.findByRole("group", { name: "漫画 2× 超分" });
+
+    expect(
+      screen.getByRole("button", { name: "关" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByRole("button", { name: "点选单图" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "导出 PDF (5)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "导出 ZIP (5)" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "去噪" }));
+    await waitFor(() =>
+      expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(42, {
+        type: "byok_manga_set_upscale",
+        model: "waifu2x-upconv7",
+      }),
+    );
+    await screen.findByText("漫画 2× 超分 · 2/8");
+    await screen.findByText("漫画 2× 超分 · 已超分 8 页", undefined, {
+      timeout: 2000,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "导出 PDF (5)" }));
+    await waitFor(() =>
+      expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(42, {
+        type: "byok_manga_export",
+        format: "pdf",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "漫画" }));
+    const restoreBtn = await screen.findByRole("button", { name: "还原漫画" });
+    expect(restoreBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(restoreBtn.className).toContain("popup-manga-active");
+  });
+
+  it("reverts optimistic upscale highlight when byok_manga_set_upscale returns started:false state or undefined", async () => {
+    const initialState = {
+      isMangaPage: true,
+      chapterActive: false,
+      chapterDone: 0,
+      chapterTotal: 0,
+      exportCount: 0,
+      activeUpscaleModel: "off",
+      standaloneUpscaleActive: false,
+      upscaleDone: 0,
+      upscaleTotal: 0,
+      upscaleBusy: false,
+    };
+
+    let mode: "started-false" | "undefined" = "started-false";
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          return { ...initialState };
+        }
+        if (message.type === "byok_manga_set_upscale") {
+          if (mode === "started-false") {
+            return { ok: true, started: false, state: { ...initialState } };
+          }
+          return undefined;
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    await screen.findByRole("group", { name: "漫画 2× 超分" });
+
+    // Case 1: { ok: true, started: false, state } reverts highlight to "off"
+    fireEvent.click(screen.getByRole("button", { name: "去噪" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "关" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(
+      screen.getByRole("button", { name: "去噪" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    // Case 2: undefined response reverts optimistic highlight and stops busy polling
+    mode = "undefined";
+    fireEvent.click(screen.getByRole("button", { name: "彩漫" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "关" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(
+      screen.getByRole("button", { name: "彩漫" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("ignores stale in-flight 600ms poll responses that resolve after a fresh upscale tier click", async () => {
+    let pollCallCount = 0;
+    let resolveStalePoll: ((value: unknown) => void) | undefined;
+
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string; model?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          pollCallCount += 1;
+          if (pollCallCount === 1) {
+            return {
+              isMangaPage: true,
+              chapterActive: false,
+              chapterDone: 0,
+              chapterTotal: 0,
+              exportCount: 0,
+              activeUpscaleModel: "artcnn-c4f32",
+              standaloneUpscaleActive: true,
+              upscaleDone: 1,
+              upscaleTotal: 8,
+              upscaleBusy: true,
+            };
+          }
+          if (pollCallCount === 2) {
+            // In-flight 600ms poll that will resolve AFTER the user switches tier
+            return await new Promise((resolve) => {
+              resolveStalePoll = resolve;
+            });
+          }
+          return {
+            isMangaPage: true,
+            chapterActive: false,
+            chapterDone: 0,
+            chapterTotal: 0,
+            exportCount: 0,
+            activeUpscaleModel: "span-ludvae",
+            standaloneUpscaleActive: true,
+            upscaleDone: 3,
+            upscaleTotal: 8,
+            upscaleBusy: true,
+          };
+        }
+        if (message.type === "byok_manga_set_upscale") {
+          return {
+            ok: true,
+            state: {
+              isMangaPage: true,
+              chapterActive: false,
+              chapterDone: 0,
+              chapterTotal: 0,
+              exportCount: 0,
+              activeUpscaleModel: message.model ?? "span-ludvae",
+              standaloneUpscaleActive: true,
+              upscaleDone: 3,
+              upscaleTotal: 8,
+              upscaleBusy: true,
+            },
+          };
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    await screen.findByText("漫画 2× 超分 · 1/8");
+
+    // Wait for the 600ms poll to go in-flight
+    await waitFor(() => expect(resolveStalePoll).toBeDefined(), {
+      timeout: 1500,
+    });
+
+    // User clicks a new tier while the poll is still in-flight (shouldPollManga stays true!)
+    fireEvent.click(screen.getByRole("button", { name: "彩漫" }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "彩漫" })
+          .getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+
+    // Now the stale poll resolves with the old "artcnn-c4f32" tier
+    resolveStalePoll!({
+      isMangaPage: true,
+      chapterActive: false,
+      chapterDone: 0,
+      chapterTotal: 0,
+      exportCount: 0,
+      activeUpscaleModel: "artcnn-c4f32",
+      standaloneUpscaleActive: true,
+      upscaleDone: 2,
+      upscaleTotal: 8,
+      upscaleBusy: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Fresh tier selection must NOT be overwritten by the stale poll
+    expect(
+      screen.getByRole("button", { name: "彩漫" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "轻量" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(screen.getByText("漫画 2× 超分 · 3/8")).toBeTruthy();
+  });
+
+  it("restores chapter back to inactive without displaying mangaTriggered status when clicking 还原漫画", async () => {
+    let chapterActive = true;
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          return {
+            isMangaPage: true,
+            chapterActive,
+            chapterDone: chapterActive ? 6 : 0,
+            chapterTotal: chapterActive ? 6 : 0,
+            exportCount: chapterActive ? 6 : 0,
+            activeUpscaleModel: "off",
+            standaloneUpscaleActive: false,
+            upscaleDone: 0,
+            upscaleTotal: 0,
+            upscaleBusy: false,
+          };
+        }
+        if (message.type === "byok_manga_toggle_chapter") {
+          chapterActive = !chapterActive;
+          return {
+            ok: true,
+            state: {
+              isMangaPage: true,
+              chapterActive,
+              chapterDone: chapterActive ? 6 : 0,
+              chapterTotal: chapterActive ? 6 : 0,
+              exportCount: chapterActive ? 6 : 0,
+              activeUpscaleModel: "off",
+              standaloneUpscaleActive: false,
+              upscaleDone: 0,
+              upscaleTotal: 0,
+              upscaleBusy: false,
+            },
+          };
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    const restoreBtn = await screen.findByRole("button", { name: "还原漫画" });
+    expect(restoreBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(restoreBtn);
+    const mangaBtn = await screen.findByRole("button", { name: "漫画" });
+    expect(mangaBtn.getAttribute("aria-pressed")).toBeNull();
+    expect(screen.queryByText("已触发当前页漫画翻译")).toBeNull();
+  });
 });

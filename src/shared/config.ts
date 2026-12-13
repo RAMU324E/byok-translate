@@ -281,6 +281,8 @@ const selectionObjectSchema = z.object({
 const floatBallObjectSchema = z.object({
   enabled: z.boolean().default(true),
   position: z.enum(["left", "right"]).default("right"),
+  showMenuButton: z.boolean().default(false),
+  showUpscaleButton: z.boolean().default(false),
 });
 
 const subtitleObjectSchema = z.object({
@@ -428,6 +430,8 @@ const configObjectSchema = z.object({
   floatBall: floatBallObjectSchema.default({
     enabled: true,
     position: "right",
+    showMenuButton: false,
+    showUpscaleButton: false,
   }),
   subtitle: subtitleObjectSchema.default(DEFAULT_SUBTITLE_CONFIG),
   manga: mangaObjectSchema.default(DEFAULT_MANGA_CONFIG),

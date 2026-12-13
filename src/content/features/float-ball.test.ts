@@ -22,9 +22,13 @@ import {
   FLOAT_BALL_MANGA_EXPORT_STATE_EVENT,
   FLOAT_BALL_POSITION_KEY,
   FLOAT_BALL_TRANSLATE_MANGA_EVENT,
+  FLOAT_BALL_UPSCALE_SELECT_EVENT,
+  FLOAT_BALL_UPSCALE_STATE_EVENT,
   FLOAT_DOCK_READY_EVENT,
   MENU_CLOSE_DELAY_MS,
   type EdgeDockBridge,
+  type MangaUpscaleSelectDetail,
+  type MangaUpscaleUiState,
   init,
   resetHiddenDockPages,
 } from "./float-ball";
@@ -65,6 +69,9 @@ afterEach(() => {
   resetHiddenDockPages();
   delete (window as Window & { __byokMangaExportCount?: number })
     .__byokMangaExportCount;
+  delete (window as Window & { __byokMangaUpscaleState?: MangaUpscaleUiState })
+    .__byokMangaUpscaleState;
+  delete (globalThis as unknown as { chrome?: unknown }).chrome;
   document.body.replaceChildren();
   document.documentElement
     .querySelectorAll("[data-imt], [data-byok]")
@@ -1008,6 +1015,459 @@ describe("upgraded floating ball", () => {
       if (origHeight) {
         Object.defineProperty(window, "innerHeight", origHeight);
       }
+    }
+  });
+
+  it("hides .upscale-row on normal pages and shows it ONLY while mountMangaSlot() is active", () => {
+    const { ctx } = createContext({
+      manga: { enabled: true, upscaleModel: "off" } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const upscaleRow = menu.querySelector<HTMLElement>(".upscale-row")!;
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+
+    // Normal website (no manga slot mounted) -> hidden
+    expect(upscaleRow.hidden).toBe(true);
+
+    // Mount manga slot -> upscale row becomes visible
+    const handle = dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+    expect(upscaleRow.hidden).toBe(false);
+
+    // Unmount manga slot -> upscale row hides again
+    handle.unmount();
+    expect(upscaleRow.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("dispatches byok:manga-upscale-select on tier click, persists minimal config, and suppresses generic toast when handled", () => {
+    const { ctx } = createContext({
+      manga: { enabled: true, upscaleModel: "off" } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+    const handle = dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const buttons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+    );
+
+    const received: MangaUpscaleSelectDetail[] = [];
+    const onSelect = (e: Event) => {
+      const detail = (e as CustomEvent<MangaUpscaleSelectDetail>).detail;
+      received.push({ ...detail });
+      e.preventDefault();
+      detail.handled = true;
+    };
+    window.addEventListener(FLOAT_BALL_UPSCALE_SELECT_EVENT, onSelect);
+    try {
+      buttons[1]!.click();
+
+      expect(received).toEqual([{ model: "artcnn-c4f32", modeLabel: "轻量" }]);
+      expect(browserMock.runtime.sendMessage).toHaveBeenLastCalledWith({
+        type: "setConfig",
+        patch: { manga: { upscaleModel: "artcnn-c4f32" } },
+      });
+      // Suppressed generic toast because listener handled it
+      expect(document.querySelector('[data-byok="dock-toast"]')).toBeNull();
+    } finally {
+      window.removeEventListener(FLOAT_BALL_UPSCALE_SELECT_EVENT, onSelect);
+      handle.unmount();
+      dispose();
+    }
+  });
+
+  it("displays Plan A active upscale state, live progress label, and 2x dock badge for standalone upscale", () => {
+    const { ctx } = createContext({
+      manga: {
+        enabled: true,
+        upscaleModel: "waifu2x-upconv7",
+      } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+    const handle = dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const upscaleLabel = menu.querySelector<HTMLElement>(".upscale-label")!;
+    const upscaleBadge = host.shadowRoot!.querySelector<HTMLButtonElement>(
+      ".upscale-badge",
+    )!;
+    const buttons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[data-action="set-upscale"]'),
+    );
+
+    // Plan A: fresh chapter reports activeModel="off" -> highlights "off" despite saved config preset
+    window.dispatchEvent(
+      new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+        detail: {
+          activeModel: "off",
+          standaloneActive: false,
+          done: 0,
+          total: 0,
+          busy: false,
+        },
+      }),
+    );
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "true",
+      "false",
+      "false",
+      "false",
+    ]);
+    expect(upscaleLabel.textContent).toBe("漫画 2× 超分");
+    expect(upscaleBadge.hidden).toBe(true);
+
+    // Standalone 2x upscale busy progress (2/8)
+    window.dispatchEvent(
+      new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+        detail: {
+          activeModel: "waifu2x-upconv7",
+          standaloneActive: true,
+          done: 2,
+          total: 8,
+          busy: true,
+        },
+      }),
+    );
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(upscaleLabel.textContent).toBe("漫画 2× 超分 · 2/8");
+    expect(upscaleBadge.hidden).toBe(false);
+    expect(upscaleBadge.textContent).toBe("2/8");
+    expect(upscaleBadge.dataset.busy).toBe("1");
+
+    // Clicking .upscale-badge toggles the quick menu open/closed
+    expect(menu.hidden).toBe(true);
+    upscaleBadge.click();
+    expect(menu.hidden).toBe(false);
+    upscaleBadge.click();
+    expect(menu.hidden).toBe(true);
+
+    // Standalone 2x upscale completed (8/8)
+    window.dispatchEvent(
+      new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+        detail: {
+          activeModel: "waifu2x-upconv7",
+          standaloneActive: true,
+          done: 8,
+          total: 8,
+          busy: false,
+        },
+      }),
+    );
+    expect(upscaleLabel.textContent).toBe("漫画 2× 超分 · 已超分 8 页");
+    expect(upscaleBadge.hidden).toBe(false);
+    expect(upscaleBadge.textContent).toBe("2×");
+    expect(upscaleBadge.dataset.busy).toBe("0");
+
+    // When M chapter translation becomes active, .upscale-badge hides
+    handle.setState({ active: true, busy: false });
+    expect(upscaleBadge.hidden).toBe(true);
+
+    // When M becomes inactive while standalone is active, .upscale-badge shows again
+    handle.setState({ active: false, busy: false });
+    expect(upscaleBadge.hidden).toBe(false);
+
+    // Unmounting manga slot hides .upscale-badge cleanly
+    handle.unmount();
+    expect(upscaleBadge.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("clears hiddenDockPages when floatBall.enabled toggles false -> true and restores on byok_float_ball_restore_page", () => {
+    const listeners = new Set<
+      (
+        msg: unknown,
+        sender?: unknown,
+        sendResponse?: (resp?: unknown) => void,
+      ) => void
+    >();
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        onMessage: {
+          addListener: (fn: (msg: unknown) => void) => listeners.add(fn),
+          removeListener: (fn: (msg: unknown) => void) => listeners.delete(fn),
+        },
+      },
+    };
+
+    const { ctx } = createContext();
+    const dispose1 = init(ctx);
+    const host1 = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    host1.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-action="hide-page"]')!
+      .click();
+    expect(host1.hidden).toBe(true);
+
+    // Runtime restore message un-hides an already-mounted page-hidden dock
+    const sendResponse1 = vi.fn();
+    for (const fn of Array.from(listeners)) {
+      fn({ type: "byok_float_ball_restore_page" }, undefined, sendResponse1);
+    }
+    expect(host1.hidden).toBe(false);
+    expect(host1.style.display).toBe("");
+    expect(sendResponse1).toHaveBeenCalledWith({ ok: true });
+
+    // Hide again, dispose, and simulate Popup toggling floatBall.enabled OFF -> ON
+    host1.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-action="hide-page"]')!
+      .click();
+    dispose1();
+
+    const { ctx: disabledCtx } = createContext({
+      floatBall: { enabled: false, position: "right" },
+    });
+    const disposeDisabled = init(disabledCtx);
+    expect(document.querySelector('[data-imt="float-ball"]')).toBeNull();
+    disposeDisabled();
+
+    const disposeReenabled = init(ctx);
+    const restoredHost = document.querySelector<HTMLElement>(
+      '[data-imt="float-ball"]',
+    );
+    expect(restoredHost).not.toBeNull();
+    expect(restoredHost!.hidden).toBe(false);
+    disposeReenabled();
+  });
+
+  it("hides .menu-btn and idle .upscale-badge by default when showMenuButton/showUpscaleButton are unset or false", () => {
+    const { ctx } = createContext({
+      manga: {
+        enabled: true,
+        upscaleModel: "off",
+      } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+    const handle = dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menuBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(".menu-btn")!;
+    const menuDivider = host.shadowRoot!.querySelector<HTMLElement>(".menu-divider")!;
+    const upscaleBadge = host.shadowRoot!.querySelector<HTMLButtonElement>(
+      ".upscale-badge",
+    )!;
+
+    expect(menuBtn.hidden).toBe(true);
+    expect(menuDivider.hidden).toBe(true);
+    expect(upscaleBadge.hidden).toBe(true);
+
+    handle.unmount();
+    dispose();
+  });
+
+  it("toggles .menu-btn visibility via config/refresh and opens/closes quick menu with aria-expanded sync", () => {
+    const { ctx } = createContext({
+      floatBall: { enabled: true, position: "right", showMenuButton: false },
+    });
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const menuBtn = host.shadowRoot!.querySelector<HTMLButtonElement>(".menu-btn")!;
+    const menuDivider = host.shadowRoot!.querySelector<HTMLElement>(".menu-divider")!;
+
+    expect(menuBtn.hidden).toBe(true);
+    expect(menuDivider.hidden).toBe(true);
+    expect(menuBtn.getAttribute("aria-haspopup")).toBe("menu");
+    expect(menuBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // Live-enable via dispose.refresh()
+    ctx.config = {
+      ...ctx.config,
+      floatBall: { ...ctx.config.floatBall, showMenuButton: true },
+    };
+    dispose.refresh?.();
+
+    expect(menuBtn.hidden).toBe(false);
+    expect(menuDivider.hidden).toBe(false);
+    expect(menuBtn.querySelectorAll("svg circle")).toHaveLength(3);
+
+    // Clicking .menu-btn opens the menu and syncs aria-expanded="true"
+    expect(menu.hidden).toBe(true);
+    menuBtn.click();
+    expect(menu.hidden).toBe(false);
+    expect(menuBtn.getAttribute("aria-expanded")).toBe("true");
+
+    // Clicking .menu-btn again closes the menu and syncs aria-expanded="false"
+    menuBtn.click();
+    expect(menu.hidden).toBe(true);
+    expect(menuBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // Live-disable via dispose.refresh()
+    ctx.config = {
+      ...ctx.config,
+      floatBall: { ...ctx.config.floatBall, showMenuButton: false },
+    };
+    dispose.refresh?.();
+    expect(menuBtn.hidden).toBe(true);
+    expect(menuDivider.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("supports persistent 2x quick-toggle button on manga pages when showUpscaleButton is true", () => {
+    const { ctx } = createContext({
+      floatBall: { enabled: true, position: "right", showUpscaleButton: true },
+      manga: {
+        enabled: true,
+        upscaleModel: "off",
+      } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const menu = host.shadowRoot!.querySelector<HTMLElement>(".menu")!;
+    const upscaleBadge = host.shadowRoot!.querySelector<HTMLButtonElement>(
+      ".upscale-badge",
+    )!;
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+
+    // Strictly hidden on non-manga pages (!mangaMounted)
+    expect(upscaleBadge.hidden).toBe(true);
+
+    // Mount manga slot -> visible immediately even when idle (activeModel: "off")
+    const handle = dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+    window.dispatchEvent(
+      new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+        detail: {
+          activeModel: "off",
+          standaloneActive: false,
+          done: 0,
+          total: 0,
+          busy: false,
+        },
+      }),
+    );
+
+    expect(upscaleBadge.hidden).toBe(false);
+    expect(upscaleBadge.dataset.active).toBe("0");
+    expect(upscaleBadge.dataset.busy).toBe("0");
+    expect(upscaleBadge.textContent).toBe("2×");
+    expect(upscaleBadge.title).toBe("一键开关漫画 2× 超分");
+
+    const received: MangaUpscaleSelectDetail[] = [];
+    const onSelect = (e: Event) => {
+      const detail = (e as CustomEvent<MangaUpscaleSelectDetail>).detail;
+      received.push({ ...detail });
+      e.preventDefault();
+      detail.handled = true;
+    };
+    window.addEventListener(FLOAT_BALL_UPSCALE_SELECT_EVENT, onSelect);
+
+    try {
+      // First click starts 2x upscale with default "artcnn-c4f32" without opening menu
+      upscaleBadge.click();
+      expect(menu.hidden).toBe(true);
+      expect(received).toEqual([{ model: "artcnn-c4f32", modeLabel: "轻量" }]);
+      expect(upscaleBadge.dataset.active).toBe("1");
+
+      // Busy standalone progress reflects done/total
+      window.dispatchEvent(
+        new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+          detail: {
+            activeModel: "artcnn-c4f32",
+            standaloneActive: true,
+            done: 3,
+            total: 10,
+            busy: true,
+          },
+        }),
+      );
+      expect(upscaleBadge.dataset.active).toBe("1");
+      expect(upscaleBadge.dataset.busy).toBe("1");
+      expect(upscaleBadge.textContent).toBe("3/10");
+
+      // Even when M chapter translation is active, quick 2x badge stays visible and clicking turns it off
+      handle.setState({ active: true, busy: false });
+      window.dispatchEvent(
+        new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
+          detail: {
+            activeModel: "artcnn-c4f32",
+            standaloneActive: false,
+            done: 0,
+            total: 0,
+            busy: false,
+          },
+        }),
+      );
+      expect(upscaleBadge.hidden).toBe(false);
+      expect(upscaleBadge.dataset.active).toBe("1");
+      expect(upscaleBadge.textContent).toBe("2×");
+
+      upscaleBadge.click();
+      expect(menu.hidden).toBe(true);
+      expect(received[received.length - 1]).toEqual({
+        model: "off",
+        modeLabel: "关",
+      });
+      expect(upscaleBadge.dataset.active).toBe("0");
+
+      // Selecting "waifu2x-upconv7" from menu remembers it as lastActiveUpscaleTier
+      const waifuBtn = menu.querySelector<HTMLButtonElement>(
+        '[data-action="set-upscale"][data-upscale="waifu2x-upconv7"]',
+      )!;
+      waifuBtn.click();
+      expect(received[received.length - 1]).toEqual({
+        model: "waifu2x-upconv7",
+        modeLabel: "去噪",
+      });
+      expect(upscaleBadge.dataset.active).toBe("1");
+
+      // Click 2x badge to turn off, then click again -> resumes remembered "waifu2x-upconv7"
+      upscaleBadge.click();
+      expect(received[received.length - 1]).toEqual({
+        model: "off",
+        modeLabel: "关",
+      });
+      expect(upscaleBadge.dataset.active).toBe("0");
+
+      upscaleBadge.click();
+      expect(received[received.length - 1]).toEqual({
+        model: "waifu2x-upconv7",
+        modeLabel: "去噪",
+      });
+      expect(upscaleBadge.dataset.active).toBe("1");
+    } finally {
+      window.removeEventListener(FLOAT_BALL_UPSCALE_SELECT_EVENT, onSelect);
+      handle.unmount();
+      expect(upscaleBadge.hidden).toBe(true);
+      dispose();
     }
   });
 });

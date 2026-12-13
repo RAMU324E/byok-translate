@@ -41,6 +41,12 @@ interface RenderOptions {
 interface TranslateMangaRequest {
   type: "byok_offscreen_translate_manga";
   imageDataUrl: string;
+  preUpscaledDataUrl?: string;
+  preUpscaledMeta?: {
+    effectiveModel?: string;
+    backend?: string;
+    downgradedFrom?: string;
+  };
   visionCfg: VisionCfg;
   renderOpts: RenderOptions;
   bypassCache?: boolean;
@@ -354,17 +360,73 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       ...(bypassCache ? { bypassCache: true } : {}),
       visionCfg: req.visionCfg,
     });
+    const runFreshUpscale = (): Promise<UpscaleResult> =>
+      upscaleCanvas2x(canvas!, requestedUpscale).catch((err: unknown) => ({
+        canvas: canvas!,
+        upscaled: false,
+        scale: 1 as const,
+        effectiveModel: "off" as const,
+        backend: "none" as const,
+        elapsedMs: 0,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+
+    const resolvePreUpscaledOrRun = async (): Promise<UpscaleResult> => {
+      if (
+        typeof req.preUpscaledDataUrl === "string" &&
+        req.preUpscaledDataUrl.startsWith("data:image/")
+      ) {
+        let preCanvas: HTMLCanvasElement | null = null;
+        try {
+          const decodedPre = await decodeImageToCanvas(req.preUpscaledDataUrl);
+          preCanvas = decodedPre.canvas;
+          if (
+            preCanvas.width === canvas!.width * 2 &&
+            preCanvas.height === canvas!.height * 2
+          ) {
+            const meta = req.preUpscaledMeta;
+            const effectiveModel =
+              meta?.effectiveModel === "artcnn-c4f32" ||
+              meta?.effectiveModel === "waifu2x-upconv7" ||
+              meta?.effectiveModel === "span-ludvae"
+                ? meta.effectiveModel
+                : requestedUpscale;
+            const backend =
+              meta?.backend === "webgpu" || meta?.backend === "wasm"
+                ? meta.backend
+                : "wasm";
+            const downgradedFrom =
+              meta?.downgradedFrom === "artcnn-c4f32" ||
+              meta?.downgradedFrom === "waifu2x-upconv7" ||
+              meta?.downgradedFrom === "span-ludvae"
+                ? meta.downgradedFrom
+                : undefined;
+            return {
+              canvas: preCanvas,
+              upscaled: true,
+              scale: 2,
+              effectiveModel,
+              backend,
+              elapsedMs: 0,
+              ...(downgradedFrom ? { downgradedFrom } : {}),
+            };
+          }
+          preCanvas.width = 0;
+          preCanvas.height = 0;
+          preCanvas = null;
+        } catch {
+          if (preCanvas) {
+            preCanvas.width = 0;
+            preCanvas.height = 0;
+          }
+        }
+      }
+      return runFreshUpscale();
+    };
+
     const upscalePromise: Promise<UpscaleResult | null> =
       requestedUpscale !== "off"
-        ? upscaleCanvas2x(canvas, requestedUpscale).catch((err: unknown) => ({
-            canvas: canvas!,
-            upscaled: false,
-            scale: 1 as const,
-            effectiveModel: "off" as const,
-            backend: "none" as const,
-            elapsedMs: 0,
-            error: err instanceof Error ? err.message : String(err),
-          }))
+        ? resolvePreUpscaledOrRun()
         : Promise.resolve(null);
 
     const [ocrSettled, upscaleSettled] = await Promise.allSettled([

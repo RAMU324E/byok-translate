@@ -98,6 +98,17 @@ body {
   padding-inline: 11px;
 }
 
+.popup-primary-actions > button.popup-manga-active {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+
+.popup-primary-actions > button.popup-manga-active:hover:not(:disabled) {
+  border-color: var(--ui-accent-hover);
+  background: var(--ui-accent-soft);
+}
+
 .popup-fields {
   display: grid;
   gap: 9px;
@@ -149,6 +160,58 @@ body {
 
 .popup-mode-bar .segmented {
   width: 100%;
+}
+
+.popup-manga {
+  gap: 7px;
+}
+
+.popup-manga .popup-manga-heading {
+  text-transform: none;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.popup-upscale-segmented {
+  width: 100%;
+}
+
+.popup-upscale-segmented button {
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.popup-manga-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.popup-manga-action-btn {
+  flex: 1 1 auto;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface);
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.popup-manga-action-btn:hover:not(:disabled) {
+  color: var(--ui-text);
+  background: var(--ui-surface-hover);
+  border-color: var(--ui-muted);
+}
+
+.popup-floatball-row {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ui-border);
 }
 
 .popup-footer {
@@ -352,5 +415,16 @@ body {
   .popup-confirm-actions button {
     min-height: 34px;
     padding: 6px 10px;
+  }
+
+  .popup-upscale-segmented button {
+    min-height: 36px;
+    font-size: 12.5px;
+  }
+
+  .popup-manga-action-btn {
+    min-height: 36px;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
 }

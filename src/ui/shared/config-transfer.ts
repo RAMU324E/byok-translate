@@ -129,7 +129,6 @@ function mergeServicePreservingCredentials(
 }
 
 const RECOGNIZED_V2_KEYS = new Set<string>([
-  "version",
   "targetLanguage",
   "sourceLanguage",
   "translationMode",
@@ -390,13 +389,20 @@ function isV2Payload(obj: Record<string, unknown>): boolean {
       return true;
     }
   }
-  if (typeof obj.version === "number" && !isV1Payload(obj)) {
+  if (
+    typeof obj.version === "number" &&
+    !isV1Payload(obj) &&
+    Object.keys(obj).some((key) => RECOGNIZED_V2_KEYS.has(key))
+  ) {
     return true;
   }
   return false;
 }
 
 function isV1Payload(obj: Record<string, unknown>): boolean {
+  if (isRecord(obj.terms) && Array.isArray(obj.terms.data)) {
+    return true;
+  }
   const v1Keys = [
     "translationServices",
     "userTranslationServices",
@@ -426,6 +432,17 @@ function isV1Payload(obj: Record<string, unknown>): boolean {
   return v1Keys.some((key) => key in obj);
 }
 
+function isStandaloneImmersiveTermsPayload(
+  obj: Record<string, unknown>,
+): boolean {
+  return (
+    Array.isArray(obj.data) &&
+    obj.data.some(
+      (group) => isRecord(group) && Array.isArray(group.glossaries),
+    )
+  );
+}
+
 function unwrapV1Root(obj: Record<string, unknown>): Record<string, unknown> {
   const fullLocal = isRecord(obj.fullLocalUserConfig)
     ? obj.fullLocalUserConfig
@@ -439,18 +456,350 @@ function unwrapV1Root(obj: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function parseGlossaries(value: unknown): GlossaryEntry[] | undefined {
+function stripBom(raw: string): string {
+  return raw.replace(/^\uFEFF/, "");
+}
+
+function glossaryEntryKey(entry: Pick<GlossaryEntry, "k" | "domain">): string {
+  return `${entry.k.trim().toLowerCase()}\0${(entry.domain ?? "").trim().toLowerCase()}`;
+}
+
+function dedupeGlossaryEntries(
+  entries: readonly GlossaryEntry[],
+): GlossaryEntry[] {
+  const result: GlossaryEntry[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const entry of entries) {
+    const k = entry.k.trim();
+    const v = entry.v.trim();
+    if (!k || !v) continue;
+    const domain = nonEmptyString(entry.domain);
+    const normalized: GlossaryEntry = domain ? { k, v, domain } : { k, v };
+    const key = glossaryEntryKey(normalized);
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      result[existingIdx] = normalized;
+    } else {
+      indexByKey.set(key, result.length);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+function extractConcreteHostname(pattern: string): string | undefined {
+  let candidate = pattern.trim();
+  if (!candidate) return undefined;
+  const lower = candidate.toLowerCase();
+  if (
+    candidate === "*" ||
+    lower === "<all_urls>" ||
+    candidate === "*://*" ||
+    candidate === "*://*/*"
+  ) {
+    return undefined;
+  }
+  // Skip regex literals or patterns with regex metacharacters
+  if (
+    (candidate.startsWith("/") && candidate.length > 1) ||
+    /[\^$()[\]\\+]/.test(candidate)
+  ) {
+    return undefined;
+  }
+
+  if (candidate.startsWith("*://")) {
+    candidate = `https://${candidate.slice(4)}`;
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+    if (!/^https?:\/\//i.test(candidate)) return undefined;
+  } else if (candidate.includes("://")) {
+    return undefined;
+  } else {
+    candidate = `https://${candidate}`;
+  }
+
+  candidate = candidate.replace(/^(https?:\/\/)\*\./i, "$1");
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || !host.includes(".") || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)) {
+    return undefined;
+  }
+  return host;
+}
+
+function extractFallbackDomainFromMatches(
+  matches: unknown,
+): string | undefined {
+  let items: string[];
+  if (Array.isArray(matches)) {
+    items = matches
+      .map((item) => nonEmptyString(item))
+      .filter((item): item is string => Boolean(item));
+  } else {
+    const single = nonEmptyString(matches);
+    items = single ? [single] : [];
+  }
+  if (!items.length) return undefined;
+
+  const hostnames = new Set<string>();
+  for (const item of items) {
+    const host = extractConcreteHostname(item);
+    if (!host) return undefined;
+    hostnames.add(host);
+    if (hostnames.size > 1) return undefined;
+  }
+  return hostnames.size === 1 ? Array.from(hostnames)[0] : undefined;
+}
+
+function parseGlossaries(
+  value: unknown,
+  fallbackDomain?: string,
+): GlossaryEntry[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const entries: GlossaryEntry[] = [];
   for (const item of value) {
     if (!isRecord(item)) continue;
-    const k = nonEmptyString(item.k ?? item.source ?? item.from ?? item.term);
-    const v = nonEmptyString(item.v ?? item.target ?? item.to ?? item.translation);
+    const k = nonEmptyString(
+      item.k ?? item.source ?? item.original ?? item.from ?? item.term,
+    );
+    const v = nonEmptyString(
+      item.v ?? item.target ?? item.translation ?? item.to,
+    );
     if (!k || !v) continue;
-    const domain = nonEmptyString(item.domain);
+    const domain = nonEmptyString(item.domain) ?? fallbackDomain;
     entries.push(domain ? { k, v, domain } : { k, v });
   }
   return entries.length ? entries : undefined;
+}
+
+function parseImmersiveTermsData(data: unknown): GlossaryEntry[] {
+  if (!Array.isArray(data)) return [];
+  const groups = data.filter(
+    (group): group is Record<string, unknown> =>
+      isRecord(group) && Array.isArray(group.glossaries),
+  );
+  if (!groups.length) return [];
+  const allInactive = groups.every((group) => group.active === false);
+
+  const collected: GlossaryEntry[] = [];
+  for (const group of groups) {
+    if (!allInactive && group.active === false) continue;
+    const fallbackDomain = extractFallbackDomainFromMatches(group.matches);
+    const parsed = parseGlossaries(group.glossaries, fallbackDomain);
+    if (parsed) {
+      collected.push(...parsed);
+    }
+  }
+  return collected;
+}
+
+function parseImmersiveTermsObject(value: unknown): GlossaryEntry[] {
+  if (!isRecord(value) || !Array.isArray(value.data)) return [];
+  return parseImmersiveTermsData(value.data);
+}
+
+const GLOSSARY_HEADER_PAIRS = new Set<string>([
+  "k|v",
+  "key|value",
+  "source|target",
+  "src|target",
+  "src|dst",
+  "original|translation",
+  "from|to",
+  "term|translation",
+  "原文|译文",
+  "原文|譯文",
+  "原文|翻译",
+  "原文|翻訳",
+  "源语言|目标语言",
+  "源語言|目標語言",
+  "源文|译文",
+]);
+
+function hasUnquotedDelimiter(line: string, delimiter: string): boolean {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      if (inQuotes && i + 1 < line.length && line[i + 1] === '"') {
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes && ch === delimiter) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseDelimitedLine(line: string, delimiter: string): string[] {
+  const fields: string[] = [];
+  let i = 0;
+  const len = line.length;
+
+  while (i <= len) {
+    let start = i;
+    while (start < len && line[start] === " ") start += 1;
+
+    if (start < len && line[start] === '"') {
+      let value = "";
+      i = start + 1;
+      while (i < len) {
+        const ch = line[i]!;
+        if (ch === '"') {
+          if (i + 1 < len && line[i + 1] === '"') {
+            value += '"';
+            i += 2;
+          } else {
+            i += 1;
+            break;
+          }
+        } else {
+          value += ch;
+          i += 1;
+        }
+      }
+      while (i < len && line[i] !== delimiter) {
+        i += 1;
+      }
+      fields.push(value.trim());
+    } else {
+      let end = i;
+      while (end < len && line[end] !== delimiter) {
+        end += 1;
+      }
+      fields.push(line.slice(i, end).trim());
+      i = end;
+    }
+
+    if (i < len && line[i] === delimiter) {
+      i += 1;
+      if (i === len) {
+        fields.push("");
+        break;
+      }
+    } else {
+      break;
+    }
+  }
+
+  return fields;
+}
+
+function parseGlossaryText(raw: string): GlossaryEntry[] {
+  const lines = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const entries: GlossaryEntry[] = [];
+  let sawDataRow = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    let cols: string[];
+    if (hasUnquotedDelimiter(rawLine, "\t")) {
+      cols = parseDelimitedLine(rawLine, "\t");
+    } else if (hasUnquotedDelimiter(rawLine, ",")) {
+      cols = parseDelimitedLine(rawLine, ",");
+    } else {
+      const eqIndex = trimmed.indexOf("=");
+      if (eqIndex <= 0) continue;
+      cols = [
+        trimmed.slice(0, eqIndex).trim(),
+        trimmed.slice(eqIndex + 1).trim(),
+      ];
+    }
+
+    const k = nonEmptyString(cols[0]);
+    const v = nonEmptyString(cols[1]);
+    if (!k || !v) continue;
+
+    if (!sawDataRow) {
+      sawDataRow = true;
+      if (GLOSSARY_HEADER_PAIRS.has(`${k.toLowerCase()}|${v.toLowerCase()}`)) {
+        continue;
+      }
+    }
+
+    const domain = nonEmptyString(cols[2]);
+    entries.push(domain ? { k, v, domain } : { k, v });
+  }
+
+  return entries;
+}
+
+/**
+ * Parse glossary entries from Immersive Translate JSON exports (`terms.data`,
+ * standalone `data`), flat/wrapped JSON arrays, or CSV / TSV / `k=v` text files.
+ */
+export function parseGlossaryFile(raw: string): GlossaryEntry[] {
+  const cleaned = stripBom(raw).trim();
+  if (!cleaned) return [];
+
+  let parsedJson: unknown;
+  let isJson = false;
+  try {
+    parsedJson = JSON.parse(cleaned);
+    isJson = true;
+  } catch {
+    isJson = false;
+  }
+
+  if (isJson) {
+    if (Array.isArray(parsedJson)) {
+      return dedupeGlossaryEntries(parseGlossaries(parsedJson) ?? []);
+    }
+    if (!isRecord(parsedJson)) return [];
+
+    const root = unwrapV1Root(parsedJson);
+    const collected: GlossaryEntry[] = [];
+    if (isRecord(root.terms) && Array.isArray(root.terms.data)) {
+      collected.push(...parseImmersiveTermsObject(root.terms));
+    }
+    if (Array.isArray(root.data)) {
+      collected.push(...parseImmersiveTermsData(root.data));
+    }
+    const flat = parseGlossaries(root.glossaries ?? root.customTerms);
+    if (flat) {
+      collected.push(...flat);
+    }
+    return dedupeGlossaryEntries(collected);
+  }
+
+  return dedupeGlossaryEntries(parseGlossaryText(cleaned));
+}
+
+/**
+ * Append non-duplicate glossary entries to `existing` while preserving order.
+ */
+export function mergeGlossaryEntries(
+  existing: readonly GlossaryEntry[],
+  incoming: readonly GlossaryEntry[],
+): { merged: GlossaryEntry[]; addedCount: number } {
+  const seen = new Set(existing.map((entry) => glossaryEntryKey(entry)));
+  const additions: GlossaryEntry[] = [];
+
+  for (const entry of incoming) {
+    const k = entry.k.trim();
+    const v = entry.v.trim();
+    if (!k || !v) continue;
+    const domain = nonEmptyString(entry.domain);
+    const normalized: GlossaryEntry = domain ? { k, v, domain } : { k, v };
+    const key = glossaryEntryKey(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    additions.push(normalized);
+  }
+
+  return {
+    merged: [...existing, ...additions],
+    addedCount: additions.length,
+  };
 }
 
 export function serializeConfig(
@@ -535,6 +884,14 @@ export function mergeImportedConfig(
       : current.subtitle;
     return {
       ...patch,
+      ...(patch.glossaries
+        ? {
+            glossaries: mergeGlossaryEntries(
+              current.glossaries,
+              patch.glossaries,
+            ).merged,
+          }
+        : {}),
       services: mergedServices,
       manga: imported.v1MangaPatch
         ? { ...current.manga, ...imported.v1MangaPatch }
@@ -586,12 +943,28 @@ export function mergeImportedConfig(
 export function parseImportedConfig(raw: string): ImportedConfigResult {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(stripBom(raw));
   } catch {
     throw new Error(t("configTransfer.invalidJson"));
   }
   if (!isRecord(parsed)) {
     throw new Error(t("configTransfer.mustBeObject"));
+  }
+
+  if (isStandaloneImmersiveTermsPayload(parsed) && !isV1Payload(parsed)) {
+    const glossaries = dedupeGlossaryEntries(
+      parseImmersiveTermsData(parsed.data),
+    );
+    if (!glossaries.length) {
+      throw new Error(t("configTransfer.unrecognizedFormat"));
+    }
+    return {
+      patch: { glossaries },
+      sourceFormat: "v1",
+      summary: t("configTransfer.v1TermsOnlySummary", {
+        count: glossaries.length,
+      }),
+    };
   }
 
   if (isV2Payload(parsed)) {
@@ -1009,8 +1382,14 @@ export function parseImportedConfig(raw: string): ImportedConfigResult {
     summaryParts.push(t("configTransfer.sectionSiteRules"));
   }
 
-  const glossaries = parseGlossaries(root.glossaries ?? root.customTerms);
-  if (glossaries) {
+  const glossariesFromTerms = parseImmersiveTermsObject(root.terms);
+  const glossariesFromFlat =
+    parseGlossaries(root.glossaries ?? root.customTerms) ?? [];
+  const glossaries = dedupeGlossaryEntries([
+    ...glossariesFromTerms,
+    ...glossariesFromFlat,
+  ]);
+  if (glossaries.length) {
     patch.glossaries = glossaries;
     summaryParts.push(t("configTransfer.sectionGlossary"));
   }

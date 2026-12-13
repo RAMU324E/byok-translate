@@ -31,7 +31,9 @@ import type {
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { UsagePanel } from "./usage-panel";
 import {
+  mergeGlossaryEntries,
   mergeImportedConfig,
+  parseGlossaryFile,
   parseImportedConfig,
   serializeConfig,
 } from "../shared/config-transfer";
@@ -410,6 +412,81 @@ const CURATED_THEMES: readonly (readonly [string, I18nKey])[] = [
   ["blur", "theme.blur"],
 ];
 
+const CUSTOM_FONT_SENTINEL = "__custom__";
+
+const FONT_PRESETS: readonly (readonly [string, I18nKey])[] = [
+  ["", "basic.followPageFont"],
+  ["system-ui", "basic.systemFont"],
+  ["PingFang SC", "basic.chineseFont"],
+  ['"LXGW WenKai", "Kaiti SC", "KaiTi", "STKaiti", serif', "basic.kaiFont"],
+  ['"Songti SC", "SimSun", "Noto Serif SC", Georgia, serif', "basic.songFont"],
+  ["serif", "basic.serifFont"],
+  ["monospace", "basic.monospaceFont"],
+];
+
+const PRESET_FONT_VALUES = new Set<string>(
+  FONT_PRESETS.map(([value]) => value),
+);
+
+const CSS_GENERIC_FONT_FAMILIES = new Set([
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "emoji",
+  "math",
+  "fangsong",
+]);
+
+const SAFE_UNQUOTED_FONT_IDENT =
+  /^[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\-\u0080-\uFFFF]*$/;
+
+const CSS_RESERVED_FONT_KEYWORDS = new Set([
+  "initial",
+  "inherit",
+  "unset",
+  "revert",
+  "revert-layer",
+  "default",
+]);
+
+/** Sanitize a user-entered CSS font-family list and safely quote non-identifier names. */
+export function sanitizeCustomFontFamily(raw: string): string {
+  const safe = raw.replace(/[;{}\r\n\\]/g, "");
+  const families: string[] = [];
+  for (const segment of safe.split(",")) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const isQuoted =
+      (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2);
+    const unwrapped = (isQuoted ? trimmed.slice(1, -1) : trimmed)
+      .replace(/["']/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!unwrapped) continue;
+    const lower = unwrapped.toLowerCase();
+    if (CSS_GENERIC_FONT_FAMILIES.has(lower)) {
+      families.push(lower);
+    } else if (
+      !isQuoted &&
+      SAFE_UNQUOTED_FONT_IDENT.test(unwrapped) &&
+      !CSS_RESERVED_FONT_KEYWORDS.has(lower)
+    ) {
+      families.push(unwrapped);
+    } else {
+      families.push(`"${unwrapped}"`);
+    }
+  }
+  return families.join(", ");
+}
+
 function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
   const languageOptions = LANGUAGE_CODES.map((code) => ({
     value: code,
@@ -420,6 +497,81 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
   );
   const currentTheme: UiTheme =
     (config as { uiTheme?: UiTheme }).uiTheme ?? "system";
+
+  const isCustomConfigFont = Boolean(
+    config.font && !PRESET_FONT_VALUES.has(config.font),
+  );
+  const [customFontMode, setCustomFontMode] = useState(isCustomConfigFont);
+  const [customFontDraft, setCustomFontDraft] = useState(
+    isCustomConfigFont ? (config.font ?? "") : "",
+  );
+  const customFontModeRef = useRef(customFontMode);
+  customFontModeRef.current = customFontMode;
+  const configFontRef = useRef(config.font);
+  configFontRef.current = config.font;
+  const customFontFocusedRef = useRef(false);
+  const prevConfigFontRef = useRef(config.font);
+  const selfCustomCommitRef = useRef<{
+    active: boolean;
+    value: string | undefined;
+  }>({ active: false, value: undefined });
+  const shouldFocusCustomFontRef = useRef(false);
+  const customFontInputRef = useRef<HTMLInputElement>(null);
+
+  const {
+    schedule: scheduleCustomFontSave,
+    flush: flushCustomFontSave,
+    cancel: cancelCustomFontSave,
+    hasPending: hasPendingCustomFontSave,
+  } = useDebouncedCallback((rawValue: string) => {
+    if (!customFontModeRef.current) return;
+    const sanitized = sanitizeCustomFontFamily(rawValue) || undefined;
+    if (sanitized !== configFontRef.current) {
+      selfCustomCommitRef.current = { active: true, value: sanitized };
+    }
+    save(onPatch, { font: sanitized });
+  });
+
+  useEffect(() => {
+    if (config.font !== prevConfigFontRef.current) {
+      prevConfigFontRef.current = config.font;
+      if (
+        selfCustomCommitRef.current.active &&
+        selfCustomCommitRef.current.value === config.font
+      ) {
+        selfCustomCommitRef.current = { active: false, value: undefined };
+        return;
+      }
+      selfCustomCommitRef.current = { active: false, value: undefined };
+      const nextIsCustom = Boolean(
+        config.font && !PRESET_FONT_VALUES.has(config.font),
+      );
+      if (!nextIsCustom) {
+        cancelCustomFontSave();
+        customFontFocusedRef.current = false;
+        customFontModeRef.current = false;
+        setCustomFontMode(false);
+        setCustomFontDraft("");
+      } else {
+        customFontModeRef.current = true;
+        setCustomFontMode(true);
+        if (!customFontFocusedRef.current && !hasPendingCustomFontSave()) {
+          setCustomFontDraft(config.font ?? "");
+        }
+      }
+    }
+  }, [config.font, cancelCustomFontSave, hasPendingCustomFontSave]);
+
+  useEffect(() => {
+    if (customFontMode && shouldFocusCustomFontRef.current) {
+      shouldFocusCustomFontRef.current = false;
+      customFontInputRef.current?.focus();
+    }
+  }, [customFontMode]);
+
+  const previewFont = customFontMode
+    ? sanitizeCustomFontFamily(customFontDraft)
+    : config.font;
 
   const fontSizeField = useDebouncedField(
     String(config.translationFontSize ?? ""),
@@ -693,7 +845,7 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
           <p
             class={`theme-preview theme-${config.theme}`}
             style={{
-              fontFamily: config.font || "inherit",
+              fontFamily: previewFont || "inherit",
               fontSize: config.translationFontSize
                 ? String(config.translationFontSize)
                 : undefined,
@@ -715,18 +867,71 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
             <div class="setting-row-control">
               <Select
                 id="translation-font"
-                value={config.font || ""}
+                value={customFontMode ? CUSTOM_FONT_SENTINEL : config.font || ""}
                 options={[
-                  { value: "", label: t("basic.followPageFont") },
-                  { value: "system-ui", label: t("basic.systemFont") },
-                  { value: "PingFang SC", label: t("basic.chineseFont") },
-                  { value: "serif", label: t("basic.serifFont") },
-                  { value: "monospace", label: t("basic.monospaceFont") },
+                  ...FONT_PRESETS.map(([value, labelKey]) => ({
+                    value,
+                    label: t(labelKey),
+                  })),
+                  {
+                    value: CUSTOM_FONT_SENTINEL,
+                    label: t("basic.customFontOption"),
+                  },
                 ]}
-                onChange={(font) => save(onPatch, { font: font || undefined })}
+                onChange={(value) => {
+                  if (value === CUSTOM_FONT_SENTINEL) {
+                    customFontModeRef.current = true;
+                    shouldFocusCustomFontRef.current = true;
+                    setCustomFontMode(true);
+                    return;
+                  }
+                  cancelCustomFontSave();
+                  selfCustomCommitRef.current = {
+                    active: false,
+                    value: undefined,
+                  };
+                  customFontFocusedRef.current = false;
+                  customFontModeRef.current = false;
+                  setCustomFontMode(false);
+                  setCustomFontDraft("");
+                  save(onPatch, { font: value || undefined });
+                }}
               />
             </div>
           </div>
+          {customFontMode && (
+            <div class="setting-row">
+              <div class="setting-row-label">
+                <label for="translation-custom-font">
+                  {t("basic.customFontLabel")}
+                </label>
+                <small>{t("basic.customFontHint")}</small>
+              </div>
+              <div class="setting-row-control">
+                <input
+                  ref={customFontInputRef}
+                  id="translation-custom-font"
+                  type="text"
+                  placeholder={t("basic.customFontPlaceholder")}
+                  value={customFontDraft}
+                  onFocus={() => {
+                    customFontFocusedRef.current = true;
+                  }}
+                  onInput={(e) => {
+                    const next = e.currentTarget.value;
+                    setCustomFontDraft(next);
+                    scheduleCustomFontSave(next);
+                  }}
+                  onBlur={() => {
+                    customFontFocusedRef.current = false;
+                    if (customFontModeRef.current) {
+                      flushCustomFontSave();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )}
           <div class="setting-row">
             <div class="setting-row-label">
               <span>{t("basic.translationMask")}</span>
@@ -837,6 +1042,44 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
                       position: position as "left" | "right",
                     },
                   })
+                }
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
+              <span>{t("basic.floatBallMenuButton")}</span>
+              <small>{t("basic.floatBallMenuButtonDesc")}</small>
+            </div>
+            <div class="setting-row-control-compact">
+              <Toggle
+                checked={Boolean(config.floatBall.showMenuButton)}
+                disabled={!config.floatBall.enabled}
+                label={t("basic.floatBallMenuButton")}
+                hideLabel
+                onChange={(showMenuButton) =>
+                  save(onPatch, (current) => ({
+                    floatBall: { ...current.floatBall, showMenuButton },
+                  }))
+                }
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
+              <span>{t("basic.floatBallUpscaleButton")}</span>
+              <small>{t("basic.floatBallUpscaleButtonDesc")}</small>
+            </div>
+            <div class="setting-row-control-compact">
+              <Toggle
+                checked={Boolean(config.floatBall.showUpscaleButton)}
+                disabled={!config.floatBall.enabled}
+                label={t("basic.floatBallUpscaleButton")}
+                hideLabel
+                onChange={(showUpscaleButton) =>
+                  save(onPatch, (current) => ({
+                    floatBall: { ...current.floatBall, showUpscaleButton },
+                  }))
                 }
               />
             </div>
@@ -2382,6 +2625,34 @@ function GlossaryPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
     );
   };
 
+  const importGlossaryFile = async (file: File): Promise<void> => {
+    let raw: string;
+    try {
+      raw = await file.text();
+    } catch {
+      setPackStatus(t("glossary.importEmpty"));
+      return;
+    }
+    const parsed = parseGlossaryFile(raw);
+    if (!parsed.length) {
+      setPackStatus(t("glossary.importEmpty"));
+      return;
+    }
+    const { merged, addedCount } = mergeGlossaryEntries(
+      config.glossaries,
+      parsed,
+    );
+    if (addedCount === 0) {
+      setPackStatus(t("glossary.importAlreadyExists"));
+      return;
+    }
+    for (let i = 0; i < addedCount; i += 1) {
+      rowKeysRef.current.push(allocateUid());
+    }
+    save(onPatch, { glossaries: merged });
+    setPackStatus(t("glossary.importImported", { count: addedCount }));
+  };
+
   return (
     <Card
       title={t("glossary.title")}
@@ -2399,8 +2670,25 @@ function GlossaryPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
             })}
           </Button>
         ))}
+        <label class="file-picker">
+          <span class="ui-button ui-button-secondary">
+            {t("glossary.importFile")}
+          </span>
+          <input
+            type="file"
+            accept=".json,.csv,.txt,application/json,text/csv,text/plain"
+            aria-label={t("glossary.importFile")}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              if (file) void importGlossaryFile(file);
+              event.currentTarget.value = "";
+            }}
+          />
+        </label>
         {packStatus && (
-          <span class="ui-status ui-status-success">{packStatus}</span>
+          <span role="status" class="ui-status ui-status-success">
+            {packStatus}
+          </span>
         )}
       </div>
       <div class="glossary-header" aria-hidden="true">
@@ -2568,7 +2856,7 @@ function DataPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
   const importFile = async (file: File): Promise<void> => {
     const raw = await file.text();
     try {
-      JSON.parse(raw);
+      JSON.parse(raw.replace(/^\uFEFF/, ""));
     } catch {
       setImportStatus({
         ok: false,
