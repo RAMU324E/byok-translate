@@ -130,19 +130,16 @@ function clampUnit(v: number): number {
 export function shouldUpscaleCanvas(
   width: number,
   height: number,
-  opts?: UpscaleCanvasOptions,
+  _opts?: UpscaleCanvasOptions,
 ): { should: boolean; reason?: UpscaleSkipReason } {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 32 || height < 32) {
     return { should: false, reason: "too_small" };
   }
-  if (height > 3600 || height / Math.max(1, width) > 3.5) {
+  if (height > 7500) {
     return { should: false, reason: "too_tall_webtoon" };
   }
-  if (width > 3600 || width * height > 6_000_000) {
+  if (width > 7500 || width * height > 6_000_000) {
     return { should: false, reason: "too_large" };
-  }
-  if (!opts?.ignoreResolutionCap && (width >= 1200 || width * height >= 1_800_000)) {
-    return { should: false, reason: "already_hd" };
   }
   return { should: true };
 }

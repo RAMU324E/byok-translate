@@ -4883,6 +4883,7 @@ describe("manga pipeline P0/P1 fixes", () => {
         activeModel: "waifu2x-upconv7",
         standaloneActive: true,
         done: 2,
+        succeeded: 2,
         total: 2,
         busy: false,
       });
@@ -4898,6 +4899,7 @@ describe("manga pipeline P0/P1 fixes", () => {
         activeUpscaleModel: "waifu2x-upconv7",
         standaloneUpscaleActive: true,
         upscaleDone: 2,
+        upscaleSucceeded: 2,
         upscaleTotal: 2,
         upscaleBusy: false,
       });
@@ -5147,6 +5149,7 @@ describe("manga pipeline P0/P1 fixes", () => {
           activeModel: "waifu2x-upconv7",
           standaloneActive: true,
           done: 1,
+          succeeded: 0,
           total: 1,
           busy: false,
         });

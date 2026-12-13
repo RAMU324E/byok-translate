@@ -54,6 +54,7 @@ interface PopupMangaState {
   activeUpscaleModel: MangaUpscaleModel;
   standaloneUpscaleActive: boolean;
   upscaleDone: number;
+  upscaleSucceeded?: number;
   upscaleTotal: number;
   upscaleBusy: boolean;
 }
@@ -117,6 +118,11 @@ function parsePopupMangaState(raw: unknown): PopupMangaState | null {
       Number.isFinite(candidate.upscaleDone)
         ? candidate.upscaleDone
         : 0,
+    upscaleSucceeded:
+      typeof candidate.upscaleSucceeded === "number" &&
+      Number.isFinite(candidate.upscaleSucceeded)
+        ? candidate.upscaleSucceeded
+        : undefined,
     upscaleTotal:
       typeof candidate.upscaleTotal === "number" &&
       Number.isFinite(candidate.upscaleTotal)
@@ -419,7 +425,9 @@ export function Popup(): preact.JSX.Element {
             activeUpscaleModel: model,
             standaloneUpscaleActive: model !== "off" && !prev.chapterActive,
             upscaleBusy: model !== "off" && !prev.chapterActive,
-            ...(model === "off" ? { upscaleDone: 0, upscaleTotal: 0 } : {}),
+            ...(model === "off"
+              ? { upscaleDone: 0, upscaleSucceeded: 0, upscaleTotal: 0 }
+              : {}),
           }
         : prev,
     );
@@ -599,7 +607,9 @@ export function Popup(): preact.JSX.Element {
             done: mangaState.upscaleDone,
             total: mangaState.upscaleTotal,
           })
-        : t("floatBall.upscaleDone", { count: mangaState.upscaleDone })
+        : t("floatBall.upscaleDone", {
+            count: mangaState.upscaleSucceeded ?? mangaState.upscaleDone,
+          })
       : t("floatBall.upscaleLabel");
 
   return (

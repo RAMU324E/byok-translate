@@ -1530,4 +1530,40 @@ describe("upgraded floating ball", () => {
 
     disposeDirect();
   });
+
+  it("preserves succeeded: 0 in upscale UI state so skipped pages are never reported as upscaled", () => {
+    const { ctx } = createContext({
+      manga: { enabled: true, upscaleModel: "waifu2x-upconv7" } as FeatureContext["config"]["manga"],
+    });
+    const dispose = init(ctx);
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    const dock = (window as Window & { __byokEdgeDock?: EdgeDockBridge })
+      .__byokEdgeDock!;
+    dock.mountMangaSlot({
+      onClick: vi.fn(),
+      initialState: { active: false, busy: false },
+    });
+
+    window.dispatchEvent(
+      new CustomEvent("byok:manga-upscale-state", {
+        detail: {
+          activeModel: "waifu2x-upconv7",
+          standaloneActive: true,
+          done: 10,
+          succeeded: 0,
+          total: 10,
+          busy: false,
+        },
+      }),
+    );
+
+    const upscaleLabel = host.shadowRoot!.querySelector<HTMLElement>(".upscale-label")!;
+    const upscaleBadge = host.shadowRoot!.querySelector<HTMLButtonElement>(".upscale-badge")!;
+    expect(upscaleLabel.textContent).toContain("0");
+    expect(upscaleLabel.textContent).not.toContain("10");
+    expect(upscaleBadge.title).toContain("0");
+    expect(upscaleBadge.title).not.toContain("10");
+
+    dispose();
+  });
 });

@@ -833,4 +833,31 @@ describe("Popup", () => {
     expect(mangaBtn.getAttribute("aria-pressed")).toBeNull();
     expect(screen.queryByText("已触发当前页漫画翻译")).toBeNull();
   });
+
+  it("displays upscaleSucceeded (including 0) rather than upscaleDone when standalone upscale finishes", async () => {
+    browserMock.tabs.sendMessage.mockImplementation(
+      async (_tabId: number, message: { type?: string }) => {
+        if (message.type === "byok_manga_get_state") {
+          return {
+            isMangaPage: true,
+            chapterActive: false,
+            chapterDone: 0,
+            chapterTotal: 0,
+            exportCount: 0,
+            activeUpscaleModel: "waifu2x-upconv7",
+            standaloneUpscaleActive: true,
+            upscaleDone: 8,
+            upscaleSucceeded: 0,
+            upscaleTotal: 8,
+            upscaleBusy: false,
+          };
+        }
+        return undefined;
+      },
+    );
+
+    render(<Popup />);
+    expect(await screen.findByText(/已超分\s*0\s*页/)).not.toBeNull();
+    expect(screen.queryByText(/已超分\s*8\s*页/)).toBeNull();
+  });
 });

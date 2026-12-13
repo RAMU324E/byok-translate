@@ -80,6 +80,7 @@ export interface MangaUpscaleUiState {
   activeModel: MangaUpscaleModel;
   standaloneActive: boolean;
   done: number;
+  succeeded?: number;
   total: number;
   busy: boolean;
 }
@@ -138,11 +139,17 @@ function normalizeUpscaleUiState(raw: unknown): MangaUpscaleUiState | null {
       ? Math.max(0, Math.floor(candidate.done))
       : 0;
   const done = total > 0 ? Math.min(total, rawDone) : rawDone;
+  const succeeded =
+    typeof candidate.succeeded === "number" &&
+    Number.isFinite(candidate.succeeded)
+      ? Math.min(done, Math.max(0, Math.floor(candidate.succeeded)))
+      : undefined;
   const busy = standaloneActive && Boolean(candidate.busy);
   return {
     activeModel,
     standaloneActive,
     done,
+    ...(succeeded !== undefined ? { succeeded } : {}),
     total,
     busy,
   };
@@ -1199,7 +1206,9 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
                   done: upscaleUiState.done,
                   total: upscaleUiState.total,
                 })
-              : t("floatBall.upscaleDone", { count: upscaleUiState.done })
+              : t("floatBall.upscaleDone", {
+                  count: upscaleUiState.succeeded ?? upscaleUiState.done,
+                })
             : t("floatBall.upscaleLabel");
         upscaleBadge.title = statusTitle;
         upscaleBadge.setAttribute("aria-label", statusTitle);
@@ -1280,7 +1289,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         });
       } else {
         upscaleLabel.textContent = t("floatBall.upscaleDone", {
-          count: upscaleUiState.done,
+          count: upscaleUiState.succeeded ?? upscaleUiState.done,
         });
       }
     } else {
@@ -1638,6 +1647,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
               activeModel: "off",
               standaloneActive: false,
               done: 0,
+              succeeded: 0,
               total: 0,
               busy: false,
             }

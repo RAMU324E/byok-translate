@@ -225,54 +225,40 @@ function makeNearest2xSession(channels: 1 | 3, colorJitter = 0) {
 }
 
 describe("upscaler pure helpers", () => {
-  it("shouldUpscaleCanvas enforces size, webtoon ratio, and HD cap rules", () => {
+  it("shouldUpscaleCanvas allows HD and normal webtoon slices while enforcing canvas/OOM hard limits", () => {
     expect(shouldUpscaleCanvas(16, 100)).toEqual({ should: false, reason: "too_small" });
     expect(shouldUpscaleCanvas(100, 31)).toEqual({ should: false, reason: "too_small" });
-    expect(shouldUpscaleCanvas(800, 3601)).toEqual({
+
+    // Extreme single-strip webtoons exceeding WebP/Canvas 16,383px 2x output ceiling
+    expect(shouldUpscaleCanvas(800, 7501)).toEqual({
       should: false,
       reason: "too_tall_webtoon",
     });
-    expect(shouldUpscaleCanvas(600, 2200)).toEqual({
-      should: false,
-      reason: "too_tall_webtoon",
-    });
-    // Webtoon cap is ALWAYS enforced even when ignoreResolutionCap is true
-    expect(shouldUpscaleCanvas(800, 4000, { ignoreResolutionCap: true })).toEqual({
-      should: false,
-      reason: "too_tall_webtoon",
-    });
-    expect(shouldUpscaleCanvas(500, 2000, { ignoreResolutionCap: true })).toEqual({
+    expect(shouldUpscaleCanvas(800, 9000, { ignoreResolutionCap: true })).toEqual({
       should: false,
       reason: "too_tall_webtoon",
     });
 
-    // Hard OOM safety ceiling is ALWAYS enforced even when ignoreResolutionCap is true
+    // Hard OOM / canvas safety ceiling (width > 7500 or pixels > 6MP)
+    expect(shouldUpscaleCanvas(7501, 500)).toEqual({
+      should: false,
+      reason: "too_large",
+    });
     expect(shouldUpscaleCanvas(4000, 3000, { ignoreResolutionCap: true })).toEqual({
       should: false,
       reason: "too_large",
     });
-    expect(shouldUpscaleCanvas(2500, 2500, { ignoreResolutionCap: true })).toEqual({
+    expect(shouldUpscaleCanvas(2500, 2500)).toEqual({
       should: false,
       reason: "too_large",
     });
-    expect(shouldUpscaleCanvas(1800, 2400, { ignoreResolutionCap: true })).toEqual({
-      should: true,
-    });
 
-    // Already HD cap
-    expect(shouldUpscaleCanvas(1200, 1400)).toEqual({
-      should: false,
-      reason: "already_hd",
-    });
-    expect(shouldUpscaleCanvas(1000, 1800)).toEqual({
-      should: false,
-      reason: "already_hd",
-    });
-    expect(shouldUpscaleCanvas(1200, 1400, { ignoreResolutionCap: true })).toEqual({
-      should: true,
-    });
-
-    // Typical low-res manga page
+    // HD manga pages and typical webtoon slices MUST be upscaled when enabled
+    expect(shouldUpscaleCanvas(1200, 1400)).toEqual({ should: true });
+    expect(shouldUpscaleCanvas(1351, 1920)).toEqual({ should: true });
+    expect(shouldUpscaleCanvas(1800, 2400)).toEqual({ should: true });
+    expect(shouldUpscaleCanvas(800, 3000)).toEqual({ should: true });
+    expect(shouldUpscaleCanvas(800, 6000)).toEqual({ should: true });
     expect(shouldUpscaleCanvas(800, 1200)).toEqual({ should: true });
     expect(shouldUpscaleCanvas(32, 32)).toEqual({ should: true });
   });

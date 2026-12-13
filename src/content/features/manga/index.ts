@@ -94,6 +94,7 @@ interface ImageRecord {
   origSrc: string;
   realOrigSrc: string;
   origSrcset: string;
+  origDecodingAttr: string | null;
   pictureSources: Array<{ el: HTMLSourceElement; srcset: string }>;
   lazyAttrs: Array<[string, string]>;
   pairedBgEl: HTMLElement | null;
@@ -127,7 +128,7 @@ const CHAPTER_ATTR_FILTER: string[] = [
 
 const imageRecords = new WeakMap<HTMLImageElement, ImageRecord>();
 const PAGE_URL_CACHE_MAX_ENTRIES = 48;
-const PAGE_URL_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+const PAGE_URL_CACHE_MAX_CHARS = 48 * 1024 * 1024;
 const pageUrlCache = new Map<string, string>();
 let pageUrlCacheChars = 0;
 let cacheGeneration = 0;
@@ -808,6 +809,10 @@ function applyTranslatedImage(
   const origSrc = existing?.origSrc ?? img.getAttribute("src") ?? img.src ?? "";
   const realOrigSrc = existing?.realOrigSrc || realOrigUrl || origSrc;
   const origSrcset = existing?.origSrcset ?? img.getAttribute("srcset") ?? "";
+  const origDecodingAttr =
+    existing !== undefined
+      ? existing.origDecodingAttr
+      : img.getAttribute("decoding");
   const pictureSources: Array<{ el: HTMLSourceElement; srcset: string }> =
     existing?.pictureSources ? [...existing.pictureSources] : [];
   if (img.parentElement?.tagName === "PICTURE") {
@@ -852,6 +857,7 @@ function applyTranslatedImage(
     origSrc,
     realOrigSrc,
     origSrcset,
+    origDecodingAttr,
     pictureSources,
     lazyAttrs,
     pairedBgEl,
@@ -871,6 +877,7 @@ function applyTranslatedImage(
   });
   img.dataset.byokTranslated = "1";
   if (origSrcset) img.removeAttribute("srcset");
+  img.decoding = "async";
   img.src = translatedUrl;
   if (pairedBgEl) {
     pairedBgEl.style.backgroundImage = `url("${translatedUrl}")`;
@@ -892,6 +899,11 @@ function restoreOriginalImage(img: HTMLImageElement): boolean {
   }
   for (const [attr, val] of rec.lazyAttrs) {
     img.setAttribute(attr, val);
+  }
+  if (rec.origDecodingAttr !== null) {
+    img.setAttribute("decoding", rec.origDecodingAttr);
+  } else {
+    img.removeAttribute("decoding");
   }
   img.src = rec.realOrigSrc || rec.origSrc;
   if (rec.pairedBgEl?.isConnected) {
@@ -959,7 +971,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   let upscaleTrackedOrigUrlMap = new WeakMap<HTMLImageElement, string>();
   let upscaleTotalCount = 0;
   let upscaleDoneCount = 0;
+  let upscaleSucceededCount = 0;
   let upscaleSettledSet = new WeakSet<HTMLImageElement>();
+  let upscaleSucceededSet = new WeakSet<HTMLImageElement>();
   let upscaleInFlightCount = 0;
   const upscaleInFlightImgs = new WeakSet<HTMLImageElement>();
   const activeUpscaleSpinners = new Set<() => void>();
@@ -1107,6 +1121,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const done = standaloneActive
       ? Math.min(upscaleDoneCount, upscaleTotalCount)
       : 0;
+    const succeeded = standaloneActive
+      ? Math.min(upscaleSucceededCount, done)
+      : 0;
     const busy =
       standaloneActive &&
       (upscaleRunningJobs > 0 ||
@@ -1117,6 +1134,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       activeModel,
       standaloneActive,
       done,
+      succeeded,
       total,
       busy,
     };
@@ -1132,6 +1150,20 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       new CustomEvent<MangaUpscaleUiState>(FLOAT_BALL_UPSCALE_STATE_EVENT, {
         detail: state,
       }),
+    );
+  };
+
+  const markUpscaleSucceeded = (
+    img: HTMLImageElement,
+    runId: number,
+  ): void => {
+    if (disposed || !upscaleChapterActive || runId !== upscaleRunId) return;
+    if (!upscaleTrackedSet.has(img)) return;
+    if (upscaleSucceededSet.has(img)) return;
+    upscaleSucceededSet.add(img);
+    upscaleSucceededCount = Math.min(
+      upscaleTotalCount,
+      upscaleSucceededCount + 1,
     );
   };
 
@@ -2715,7 +2747,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     upscaleTrackedOrigUrlMap = new WeakMap<HTMLImageElement, string>();
     upscaleTotalCount = 0;
     upscaleDoneCount = 0;
+    upscaleSucceededCount = 0;
     upscaleSettledSet = new WeakSet<HTMLImageElement>();
+    upscaleSucceededSet = new WeakSet<HTMLImageElement>();
     upscaleStartSeriesKey = "";
     emitUpscaleUiState();
   };
@@ -2777,6 +2811,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       existing.upscaledOnly &&
       existing.upscaledModel === model
     ) {
+      markUpscaleSucceeded(img, runId);
       markUpscaleSettled(img, runId);
       return true;
     }
@@ -2884,6 +2919,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           upscaledOnly: true,
           upscaledModel: model,
         });
+        markUpscaleSucceeded(img, runId);
         return true;
       }
       return false;
@@ -2933,6 +2969,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             imageRecords.delete(img);
             delete img.dataset.byokTranslated;
             upscaleTrackedOrigUrlMap.set(img, nextUrl);
+            if (upscaleSucceededSet.delete(img)) {
+              upscaleSucceededCount = Math.max(0, upscaleSucceededCount - 1);
+            }
             upscaleSettledSet.delete(img);
             requeuedForActiveRun = true;
             emitUpscaleUiState();
@@ -2947,10 +2986,12 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           const isMTranslated = Boolean(
             latestRec?.active && !latestRec.upscaledOnly,
           );
-          if (
-            !isMTranslated &&
-            latestRec?.upscaledModel !== activeStandaloneUpscaleModel
-          ) {
+          const alreadyUpscaledWithActiveModel = Boolean(
+            latestRec?.active &&
+              latestRec.upscaledOnly &&
+              latestRec.upscaledModel === activeStandaloneUpscaleModel,
+          );
+          if (!isMTranslated && !alreadyUpscaledWithActiveModel) {
             requeuedForActiveRun = true;
             void upscaleSingleImage(
               img,
@@ -2958,6 +2999,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
               upscaleRunId,
             );
           } else {
+            if (alreadyUpscaledWithActiveModel) {
+              markUpscaleSucceeded(img, upscaleRunId);
+            }
             markUpscaleSettled(img, upscaleRunId);
           }
         }
@@ -3109,8 +3153,12 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           imageRecords.delete(im);
           delete im.dataset.byokTranslated;
           upscaleTrackedOrigUrlMap.set(im, nextUrl);
-          if (upscaleSettledSet.delete(im)) {
+          const wasSettled = upscaleSettledSet.delete(im);
+          const wasSucceeded = upscaleSucceededSet.delete(im);
+          if (wasSettled) {
             upscaleTotalCount += 1;
+          } else if (wasSucceeded) {
+            upscaleSucceededCount = Math.max(0, upscaleSucceededCount - 1);
           }
           emitUpscaleUiState();
           void upscaleSingleImage(im, model, activeRunId);
@@ -4311,6 +4359,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       activeUpscaleModel: uiState.activeModel,
       standaloneUpscaleActive: uiState.standaloneActive,
       upscaleDone: uiState.done,
+      upscaleSucceeded: uiState.succeeded ?? uiState.done,
       upscaleTotal: uiState.total,
       upscaleBusy: uiState.busy,
     };
@@ -4603,7 +4652,43 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     lastPointerY = e.clientY;
   };
 
+  let peekBadgeEl: HTMLDivElement | null = null;
+  const hidePeekBadge = (): void => {
+    if (peekBadgeEl) {
+      peekBadgeEl.remove();
+      peekBadgeEl = null;
+    }
+  };
+  const showPeekBadge = (): void => {
+    if (peekBadgeEl?.isConnected) return;
+    const badge = document.createElement("div");
+    badge.setAttribute("data-byok", "peek-badge");
+    badge.textContent =
+      ctx.config.uiLanguage === "en" ? "Original" : "原图对比";
+    Object.assign(badge.style, {
+      position: "fixed",
+      top: "14px",
+      left: "50%",
+      transform: "translateX(-50%)",
+      zIndex: "2147483647",
+      padding: "4px 12px",
+      borderRadius: "999px",
+      background: "rgba(18, 22, 30, 0.82)",
+      color: "#fff",
+      fontSize: "12px",
+      fontWeight: "600",
+      lineHeight: "1.4",
+      letterSpacing: "0.02em",
+      boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
+      pointerEvents: "none",
+      userSelect: "none",
+    });
+    (document.documentElement || document.body)?.appendChild(badge);
+    peekBadgeEl = badge;
+  };
+
   const restorePeek = (): void => {
+    hidePeekBadge();
     if (!peekingImg) return;
     const rec = imageRecords.get(peekingImg);
     if (rec && rec.active && rec.translatedUrl) {
@@ -4621,7 +4706,20 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key !== "Alt" || e.repeat || e.ctrlKey || e.metaKey || e.shiftKey) {
+    if (e.key !== "Alt") {
+      if (peekingImg) {
+        restorePeek();
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (peekingImg) restorePeek();
+      return;
+    }
+    if (e.repeat) {
+      if (peekingImg) {
+        e.preventDefault();
+      }
       return;
     }
     const target =
@@ -4695,6 +4793,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const rec = imageRecords.get(targetImg);
     const peekSrc = rec?.realOrigSrc || rec?.origSrc;
     if (rec?.active && peekSrc) {
+      e.preventDefault();
       peekingImg = targetImg;
       for (const { el: srcEl, srcset } of rec.pictureSources) {
         if (srcEl.isConnected) {
@@ -4705,11 +4804,17 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       if (rec.pairedBgEl?.isConnected) {
         rec.pairedBgEl.style.backgroundImage = rec.origBgImage;
       }
+      showPeekBadge();
     }
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
-    if (e.key === "Alt") restorePeek();
+    if (e.key === "Alt") {
+      if (peekingImg) {
+        e.preventDefault();
+      }
+      restorePeek();
+    }
   };
 
   const onVisibilityChange = (): void => {

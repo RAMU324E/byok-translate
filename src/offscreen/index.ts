@@ -52,6 +52,7 @@ interface TranslateMangaRequest {
   bypassCache?: boolean;
   includeEditableData?: boolean;
   skipSameLanguage?: boolean;
+  maxOutputWidth?: number;
   meta?: {
     pageUrl?: string;
     pageOrder?: number;
@@ -73,6 +74,7 @@ interface UpscaleMangaRequest {
   imageDataUrl: string;
   upscaleModel: MangaUpscaleModel;
   ignoreResolutionCap?: boolean;
+  maxOutputWidth?: number;
 }
 
 interface MangaVisionGlobal {
@@ -319,16 +321,57 @@ async function decodeImageToCanvas(
   return { canvas, ctx };
 }
 
+function resolveEffectiveMaxWidth(
+  origWidth: number,
+  maxOutputWidth?: number,
+): number | null {
+  if (
+    typeof maxOutputWidth !== "number" ||
+    !Number.isFinite(maxOutputWidth) ||
+    maxOutputWidth <= 0
+  ) {
+    return null;
+  }
+  // Never shrink below the original image width; only cap oversized 2x output (SSAA supersampling)
+  return Math.max(Math.round(maxOutputWidth), origWidth);
+}
+
+function downsampleCanvasToMaxWidth(
+  src: HTMLCanvasElement,
+  origWidth: number,
+  maxOutputWidth?: number,
+): HTMLCanvasElement {
+  const effectiveMax = resolveEffectiveMaxWidth(origWidth, maxOutputWidth);
+  if (!effectiveMax || src.width <= effectiveMax) {
+    return src;
+  }
+  const outW = effectiveMax;
+  const outH = Math.max(1, Math.round((src.height * outW) / src.width));
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
+  if (!outCtx) {
+    outCanvas.width = 0;
+    outCanvas.height = 0;
+    return src;
+  }
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = "high";
+  outCtx.drawImage(src, 0, 0, outW, outH);
+  return outCanvas;
+}
+
 function encodeCanvasToDataUrl(canvas: HTMLCanvasElement): string {
-  // Use WebP (0.92) for smaller transfer payload with lossless-like text crispness; fallback to JPEG
+  // Use WebP (0.88) to cut 2x payload/decode overhead while preserving text & line sharpness; fallback to JPEG
   let dataUrl = "";
   try {
-    dataUrl = canvas.toDataURL("image/webp", 0.92);
+    dataUrl = canvas.toDataURL("image/webp", 0.88);
   } catch {
     dataUrl = "";
   }
   if (!dataUrl || !dataUrl.startsWith("data:image/webp")) {
-    dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    dataUrl = canvas.toDataURL("image/jpeg", 0.88);
   }
   return dataUrl;
 }
@@ -380,10 +423,23 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
         try {
           const decodedPre = await decodeImageToCanvas(req.preUpscaledDataUrl);
           preCanvas = decodedPre.canvas;
-          if (
+          const expectedMax = req.includeEditableData
+            ? null
+            : resolveEffectiveMaxWidth(canvas!.width, req.maxOutputWidth);
+          const expectedW = expectedMax
+            ? Math.min(canvas!.width * 2, expectedMax)
+            : canvas!.width * 2;
+          const expectedH = Math.max(
+            1,
+            Math.round((canvas!.height * expectedW) / canvas!.width),
+          );
+          const matchesFull2x =
             preCanvas.width === canvas!.width * 2 &&
-            preCanvas.height === canvas!.height * 2
-          ) {
+            preCanvas.height === canvas!.height * 2;
+          const matchesCapped =
+            preCanvas.width === expectedW &&
+            Math.abs(preCanvas.height - expectedH) <= 2;
+          if (matchesFull2x || matchesCapped) {
             const meta = req.preUpscaledMeta;
             const effectiveModel =
               meta?.effectiveModel === "artcnn-c4f32" ||
@@ -477,6 +533,18 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
     }
 
     const isUpscaled = Boolean(upscaleRes?.upscaled && upscaledCanvas);
+    if (isUpscaled && upscaledCanvas && !req.includeEditableData) {
+      const converged = downsampleCanvasToMaxWidth(
+        upscaledCanvas,
+        canvas.width,
+        req.maxOutputWidth,
+      );
+      if (converged !== upscaledCanvas) {
+        upscaledCanvas.width = 0;
+        upscaledCanvas.height = 0;
+        upscaledCanvas = converged;
+      }
+    }
     const targetCanvas = isUpscaled ? upscaledCanvas! : canvas;
     const targetCtx = isUpscaled
       ? targetCanvas.getContext("2d", { willReadFrequently: true })
@@ -484,13 +552,15 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
     if (!targetCtx) {
       throw new Error("Target canvas 2D context unavailable");
     }
-    const scaleFactor = isUpscaled ? 2 : 1;
+    const boxScale = isUpscaled ? targetCanvas.width / canvas.width : 1;
 
     const workingBoxes =
-      scaleFactor === 2 ? scaleMangaBoxes(boxesWithText, 2) : boxesWithText;
+      isUpscaled && boxScale !== 1
+        ? scaleMangaBoxes(boxesWithText, boxScale)
+        : boxesWithText;
 
     let upscaledBaseDataUrl: string | undefined;
-    if (req.includeEditableData && scaleFactor === 2) {
+    if (req.includeEditableData && isUpscaled) {
       upscaledBaseDataUrl = encodeCanvasToDataUrl(targetCanvas);
     }
 
@@ -570,7 +640,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       boxCount: boxes.length,
       translatedCount: boxesToRender.length,
       elapsedMs: Math.round(performance.now() - t0),
-      upscaled: scaleFactor === 2,
+      upscaled: isUpscaled,
       ...(upscaleRes ? { upscaleModelUsed: upscaleRes.effectiveModel } : {}),
       ...(upscaleRes ? { upscaleBackend: upscaleRes.backend } : {}),
       ...(upscaleRes?.downgradedFrom
@@ -608,7 +678,20 @@ async function handleUpscaleMangaOnly(req: UpscaleMangaRequest) {
     if (res.canvas !== canvas) {
       upscaledCanvas = res.canvas;
     }
-    const dataUrl = res.upscaled ? encodeCanvasToDataUrl(res.canvas) : "";
+    if (res.upscaled && upscaledCanvas) {
+      const converged = downsampleCanvasToMaxWidth(
+        upscaledCanvas,
+        canvas.width,
+        req.maxOutputWidth,
+      );
+      if (converged !== upscaledCanvas) {
+        upscaledCanvas.width = 0;
+        upscaledCanvas.height = 0;
+        upscaledCanvas = converged;
+      }
+    }
+    const finalCanvas = upscaledCanvas ?? res.canvas;
+    const dataUrl = res.upscaled ? encodeCanvasToDataUrl(finalCanvas) : "";
     return {
       ok: true,
       dataUrl,

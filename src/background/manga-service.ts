@@ -31,11 +31,12 @@ const MANGA_FORCE_RETRANSLATE_CONTEXT_MENU_ID =
 const DYNAMIC_DNR_MIN = 9501;
 const DYNAMIC_DNR_MAX = 9530;
 const BG_MANGA_CACHE_TTL_MS = 30 * 60 * 1000;
-const BG_MANGA_CACHE_MAX_ENTRIES = 24;
-const BG_MANGA_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+const BG_MANGA_CACHE_MAX_ENTRIES = 32;
+const BG_MANGA_CACHE_MAX_CHARS = 48 * 1024 * 1024;
 const BG_UPSCALE_BASE_CACHE_TTL_MS = 30 * 60 * 1000;
-const BG_UPSCALE_BASE_CACHE_MAX_ENTRIES = 16;
-const BG_UPSCALE_BASE_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+const BG_UPSCALE_BASE_CACHE_MAX_ENTRIES = 32;
+const BG_UPSCALE_BASE_CACHE_MAX_CHARS = 48 * 1024 * 1024;
+const WEB_UPSCALE_MAX_WIDTH = 1920;
 const OFFSCREEN_IDLE_CLOSE_MS = 3 * 60 * 1000;
 const IMAGE_FETCH_TIMEOUT_MS = 25_000;
 let nextDynamicDnrId = DYNAMIC_DNR_MIN;
@@ -1102,6 +1103,9 @@ export function registerMangaBackgroundHandlers(): void {
               ...(bypassCache ? { bypassCache: true } : {}),
               ...(includeEditableData ? { includeEditableData: true } : {}),
               ...(skipSameLanguage ? { skipSameLanguage: true } : {}),
+              ...(!isExtensionPageSender()
+                ? { maxOutputWidth: WEB_UPSCALE_MAX_WIDTH }
+                : {}),
               meta: {
                 pageUrl: pageReferer,
                 pageOrder:
@@ -1281,6 +1285,9 @@ export function registerMangaBackgroundHandlers(): void {
               imageDataUrl,
               upscaleModel,
               ...(ignoreResolutionCap ? { ignoreResolutionCap: true } : {}),
+              ...(!isExtensionPageSender()
+                ? { maxOutputWidth: WEB_UPSCALE_MAX_WIDTH }
+                : {}),
             });
             const finalRes =
               res ?? { ok: false, error: "Offscreen returned empty response" };
