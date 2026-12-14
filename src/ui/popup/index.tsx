@@ -50,6 +50,7 @@ interface MenuStatus {
 interface PopupMangaState {
   isMangaPage: boolean;
   chapterActive: boolean;
+  chapterBusy?: boolean;
   chapterDone: number;
   chapterTotal: number;
   exportCount: number;
@@ -96,6 +97,7 @@ function parsePopupMangaState(raw: unknown): PopupMangaState | null {
   return {
     isMangaPage: candidate.isMangaPage,
     chapterActive: candidate.chapterActive === true,
+    chapterBusy: candidate.chapterBusy === true,
     chapterDone:
       typeof candidate.chapterDone === "number" &&
       Number.isFinite(candidate.chapterDone)
@@ -247,6 +249,7 @@ export function Popup(): preact.JSX.Element {
     activeTab.id !== undefined &&
       mangaState &&
       (mangaState.upscaleBusy ||
+        mangaState.chapterBusy ||
         (mangaState.standaloneUpscaleActive &&
           mangaState.upscaleTotal > 0 &&
           mangaState.upscaleDone < mangaState.upscaleTotal) ||

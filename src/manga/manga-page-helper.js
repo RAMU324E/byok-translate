@@ -1493,15 +1493,48 @@
   let activeMangaSlots = 0;
   let queuedMangaWaiters = [];
 
+  function _isHorizontalRtl(ele) {
+    try {
+      if (ele?.closest?.('[dir="rtl"]')) return true;
+      if (typeof global.getComputedStyle === "function") {
+        const selfStyle = global.getComputedStyle(ele);
+        if (selfStyle?.direction === "rtl") return true;
+        const parent = ele?.parentElement;
+        if (parent) {
+          const pStyle = global.getComputedStyle(parent);
+          if (pStyle?.direction === "rtl" || pStyle?.flexDirection === "row-reverse") {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function _getViewportPriorityBucket(ele) {
     if (!ele || !ele.isConnected || typeof ele.getBoundingClientRect !== "function") return 2;
     try {
       const r = ele.getBoundingClientRect();
       if (r.width < 10 && r.height < 10) return 2;
       const vh = global.innerHeight || 800;
-      // 0 = 当前视口可见；1 = 视口下方 2 屏内；2 = 其他页面按原阅读顺序排队
-      if (r.bottom > 0 && r.top < vh) return 0;
-      if (r.top >= vh && r.top < vh * 3) return 1;
+      const vw = global.innerWidth || 1280;
+      const horizVisible = r.right > 0 && r.left < vw;
+      const vertVisible = r.bottom > 0 && r.top < vh;
+      // 0 = visible in 2D viewport; 1 = within 2 screens ahead; 2 = further ahead; 3 = already scrolled past
+      if (horizVisible && vertVisible) return 0;
+      if (horizVisible) {
+        if (r.top >= vh && r.top < vh * 3) return 1;
+        if (r.bottom <= 0) return 3;
+      } else if (vertVisible) {
+        const rtl = _isHorizontalRtl(ele);
+        if (rtl) {
+          if (r.right <= 0 && r.right > -vw * 2) return 1;
+          if (r.left >= vw) return 3;
+        } else {
+          if (r.left >= vw && r.left < vw * 3) return 1;
+          if (r.right <= 0) return 3;
+        }
+      }
     } catch (_) {}
     return 2;
   }
@@ -1645,6 +1678,7 @@
     getLazyImageSrc,
     resolvePreloadRootMargin,
     resolveMangaConcurrency,
+    getViewportPriorityBucket: _getViewportPriorityBucket,
     acquireMangaSlot,
     cancelQueuedMangaSlots,
   };

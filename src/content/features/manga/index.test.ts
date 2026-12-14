@@ -4481,16 +4481,16 @@ describe("manga pipeline P0/P1 fixes", () => {
       });
 
       // Viewport-visible img2 (p2) must be dispatched FIRST with isPriority: true,
-      // followed by off-screen img1 (p1) and img3 (p3) with isPriority: false.
+      // followed by upcoming off-screen img3 (p3, below viewport) before scrolled-past img1 (p1, above viewport).
       expect(slotCalls.map((c) => ({ img: c.img, isPriority: c.isPriority }))).toEqual([
         { img: img2, isPriority: true },
-        { img: img1, isPriority: false },
         { img: img3, isPriority: false },
+        { img: img1, isPriority: false },
       ]);
       expect(translateCalls.map((c) => c.imageUrl)).toEqual([
         "https://viewport-redraw.test/p2.jpg",
-        "https://viewport-redraw.test/p1.jpg",
         "https://viewport-redraw.test/p3.jpg",
+        "https://viewport-redraw.test/p1.jpg",
       ]);
       expect(
         translateCalls.every(
@@ -5898,6 +5898,482 @@ describe("manga pipeline P0/P1 fixes", () => {
       ]);
     } finally {
       dispose2();
+    }
+  });
+
+  it("prioritizes viewport and upcoming pages over scrolled-past pages when starting from mid-chapter while preserving reading pageOrder", async () => {
+    const dispatched: Array<{ url: string; pageOrder: number }> = [];
+    const resolvers = new Map<string, () => void>();
+
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        const url = String(msg.imageUrl || "");
+        const pageOrder = Number(msg.pageOrder ?? -1);
+        dispatched.push({ url, pageOrder });
+        return new Promise((resolve) => {
+          resolvers.set(url, () =>
+            resolve({
+              ok: true,
+              dataUrl: `data:image/webp;base64,MID_${pageOrder}`,
+              translatedCount: 2,
+            }),
+          );
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const wrap = document.createElement("div");
+    const tops = [-4200, -3200, -2200, -1200, 100, 950, 3500, 4600];
+    const imgs: HTMLImageElement[] = [];
+    for (let i = 0; i < tops.length; i++) {
+      const img = document.createElement("img");
+      img.src = `https://mid-chapter.test/ch1/p${i + 1}.webp`;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 800 });
+      mockRect(img, { left: 100, top: tops[i]!, width: 800, height: 800 });
+      wrap.append(img);
+      imgs.push(img);
+    }
+    document.body.append(wrap);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.concurrency = 2;
+    const dispose = initManga(ctx);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+
+      // First 2 concurrency slots must go to p5 (in viewport) and p6 (within 2 screens below),
+      // NEVER stolen by scrolled-past p1..p4 above the viewport.
+      await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+      expect(dispatched).toEqual([
+        { url: "https://mid-chapter.test/ch1/p5.webp", pageOrder: 4 },
+        { url: "https://mid-chapter.test/ch1/p6.webp", pageOrder: 5 },
+      ]);
+
+      // Release p5 & p6 -> next 2 slots must go to upcoming p7 & p8 (further below) before scrolled-past p1..p4
+      resolvers.get("https://mid-chapter.test/ch1/p5.webp")!();
+      resolvers.get("https://mid-chapter.test/ch1/p6.webp")!();
+      await vi.waitFor(() => expect(dispatched).toHaveLength(4));
+      expect(dispatched.slice(2, 4)).toEqual([
+        { url: "https://mid-chapter.test/ch1/p7.webp", pageOrder: 6 },
+        { url: "https://mid-chapter.test/ch1/p8.webp", pageOrder: 7 },
+      ]);
+
+      // Release p7 & p8 -> scrolled-past p1..p4 run last in reading order
+      resolvers.get("https://mid-chapter.test/ch1/p7.webp")!();
+      resolvers.get("https://mid-chapter.test/ch1/p8.webp")!();
+      await vi.waitFor(() => expect(dispatched).toHaveLength(6));
+      expect(dispatched.slice(4, 6)).toEqual([
+        { url: "https://mid-chapter.test/ch1/p1.webp", pageOrder: 0 },
+        { url: "https://mid-chapter.test/ch1/p2.webp", pageOrder: 1 },
+      ]);
+
+      resolvers.get("https://mid-chapter.test/ch1/p1.webp")!();
+      resolvers.get("https://mid-chapter.test/ch1/p2.webp")!();
+      await vi.waitFor(() => expect(dispatched).toHaveLength(8));
+      resolvers.get("https://mid-chapter.test/ch1/p3.webp")!();
+      resolvers.get("https://mid-chapter.test/ch1/p4.webp")!();
+      await vi.waitFor(() =>
+        expect(imgs.every((im) => im.dataset.byokTranslated === "1")).toBe(true),
+      );
+    } finally {
+      dispose();
+    }
+  });
+
+  it("mounts spinner immediately on queued viewport-visible cross-chapter pages and when queued pages scroll into view", async () => {
+    const origHref = window.location.href;
+    const resolvers = new Map<string, () => void>();
+    const mountedSpinnerImgs: HTMLImageElement[] = [];
+
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        const url = String(msg.imageUrl || "");
+        return new Promise((resolve) => {
+          resolvers.set(url, () =>
+            resolve({
+              ok: true,
+              dataUrl: `data:image/webp;base64,CROSS_${url.slice(-6)}`,
+              translatedCount: 2,
+            }),
+          );
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const helper = (
+      window as Window & {
+        BYOKMangaPageHelper?: {
+          mountFixedImageSpinner: (img: HTMLImageElement, el: HTMLElement) => boolean;
+        };
+      }
+    ).BYOKMangaPageHelper!;
+    const origMountSpinner = helper.mountFixedImageSpinner;
+    helper.mountFixedImageSpinner = vi.fn(
+      (img: HTMLImageElement, spinnerEl: HTMLElement) => {
+        mountedSpinnerImgs.push(img);
+        return origMountSpinner(img, spinnerEl);
+      },
+    );
+
+    try {
+      window.history.replaceState({}, "", "/manga/9001/chapter/17");
+      const outer = document.createElement("div");
+      const ch17 = document.createElement("div");
+      const makePage = (src: string, top: number) => {
+        const img = document.createElement("img");
+        img.src = src;
+        Object.defineProperty(img, "complete", { value: true });
+        Object.defineProperty(img, "naturalWidth", { value: 800 });
+        Object.defineProperty(img, "naturalHeight", { value: 1000 });
+        mockRect(img, { left: 100, top, width: 800, height: 1000 });
+        return img;
+      };
+      const ch17p1 = makePage("https://suwayomi.test/api/v1/manga/9001/chapter/17/page/1", -1200);
+      const ch17p2 = makePage("https://suwayomi.test/api/v1/manga/9001/chapter/17/page/2", -100);
+      ch17.append(ch17p1, ch17p2);
+      outer.append(ch17);
+      document.body.append(outer);
+
+      const ctx = createMangaContext();
+      ctx.config.manga.concurrency = 2;
+      const dispose = initManga(ctx);
+      try {
+        // Fill both concurrency slots with ch17p1 and ch17p2
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => expect(resolvers.size).toBe(2));
+
+        // User scrolls into Chapter 18 while both slots are still occupied by Chapter 17
+        window.history.replaceState({}, "", "/manga/9001/chapter/18");
+        const ch18 = document.createElement("div");
+        const ch18p1 = makePage("https://suwayomi.test/api/v1/manga/9001/chapter/18/page/1", 100);
+        const ch18p2 = makePage("https://suwayomi.test/api/v1/manga/9001/chapter/18/page/2", 2200);
+        ch18.append(ch18p1, ch18p2);
+        outer.append(ch18);
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+
+        // Viewport-visible ch18p1 must mount spinner immediately even though both slots are still busy!
+        await vi.waitFor(
+          () => {
+            expect(mountedSpinnerImgs).toContain(ch18p1);
+          },
+          { timeout: 600 },
+        );
+        expect(resolvers.size).toBe(2);
+        expect(mountedSpinnerImgs).not.toContain(ch18p2);
+
+        // Now user scrolls ch18p2 into viewport while slots are still busy -> spinner mounts via scroll handler
+        mockRect(ch18p2, { left: 100, top: 80, width: 800, height: 1000 });
+        window.dispatchEvent(new Event("scroll"));
+        await vi.waitFor(
+          () => {
+            expect(mountedSpinnerImgs).toContain(ch18p2);
+          },
+          { timeout: 600 },
+        );
+
+        // Resolve all 4 pages -> every spinner unmounts cleanly
+        resolvers.get(ch17p1.src)!();
+        resolvers.get(ch17p2.src)!();
+        await vi.waitFor(() => expect(resolvers.size).toBe(4));
+        resolvers.get(ch18p1.src)!();
+        resolvers.get(ch18p2.src)!();
+        await vi.waitFor(() =>
+          expect(document.querySelectorAll('[data-byok-spinner="1"]')).toHaveLength(0),
+        );
+      } finally {
+        dispose();
+      }
+    } finally {
+      helper.mountFixedImageSpinner = origMountSpinner;
+      window.history.replaceState({}, "", origHref);
+    }
+  });
+
+  it("scopes float-ball progress badge and chapter state to the currently viewed chapter across multi-chapter waterfalls and SPA transitions", async () => {
+    const origHref = window.location.href;
+    const resolvers = new Map<string, () => void>();
+    let runtimeListener:
+      | ((
+          msg: unknown,
+          sender: unknown,
+          sendResponse?: (resp?: unknown) => void,
+        ) => void)
+      | undefined;
+
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        const url = String(msg.imageUrl || "");
+        return new Promise((resolve) => {
+          resolvers.set(url, () =>
+            resolve({
+              ok: true,
+              dataUrl: `data:image/webp;base64,CH_${url.slice(-8)}`,
+              translatedCount: 2,
+            }),
+          );
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: vi.fn((fn) => {
+            runtimeListener = fn;
+          }),
+          removeListener: vi.fn(),
+        },
+      },
+    };
+
+    const getState = () => {
+      let out: Record<string, unknown> = {};
+      runtimeListener?.({ type: "byok_manga_get_state" }, {}, (resp) => {
+        out = (resp as Record<string, unknown>) || {};
+      });
+      return out;
+    };
+
+    const slotStates: Array<{ badge?: string; busy?: boolean; active?: boolean }> = [];
+    const mockDock = {
+      mountMangaSlot: vi.fn(
+        (opts: { initialState: { badge?: string; busy?: boolean; active?: boolean } }) => {
+          slotStates.push(opts.initialState);
+          const button = document.createElement("button");
+          document.body.append(button);
+          return {
+            button,
+            setState: (s: { badge?: string; busy?: boolean; active?: boolean }) => {
+              slotStates.push(s);
+            },
+            unmount: () => button.remove(),
+          };
+        },
+      ),
+    };
+    const prevDock = (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock;
+    (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = mockDock;
+
+    const makePage = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 800 });
+      Object.defineProperty(img, "naturalHeight", { value: 900 });
+      mockRect(img, { left: 100, top, width: 800, height: 900 });
+      return img;
+    };
+
+    try {
+      // Part 1: Suwayomi seamless waterfall with ch17 (5 pages above viewport) + ch18 (3 pages in viewport)
+      window.history.replaceState({}, "", "/manga/2008/chapter/18");
+      const outer = document.createElement("div");
+      const ch17Box = document.createElement("div");
+      const ch17Imgs: HTMLImageElement[] = [];
+      for (let i = 1; i <= 5; i++) {
+        const img = makePage(
+          `https://suwayomi.test/api/v1/manga/2008/chapter/17/page/${i}`,
+          -5000 + (i - 1) * 920,
+        );
+        ch17Box.append(img);
+        ch17Imgs.push(img);
+      }
+      const ch18Box = document.createElement("div");
+      const ch18Imgs: HTMLImageElement[] = [];
+      for (let i = 1; i <= 3; i++) {
+        const img = makePage(
+          `https://suwayomi.test/api/v1/manga/2008/chapter/18/page/${i}`,
+          50 + (i - 1) * 920,
+        );
+        ch18Box.append(img);
+        ch18Imgs.push(img);
+      }
+      outer.append(ch17Box, ch18Box);
+      document.body.append(outer);
+
+      const ctx = createMangaContext();
+      ctx.config.manga.concurrency = 10;
+      const dispose1 = initManga(ctx);
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => expect(resolvers.size).toBe(8));
+
+        // Currently viewing ch18 (3 pages) -> badge & state must report 0/3, NOT 0/8!
+        expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 3 });
+        expect(slotStates[slotStates.length - 1]?.badge).toBe("0/3");
+
+        // Resolve 2 pages of ch18 -> badge reports 2/3
+        resolvers.get("https://suwayomi.test/api/v1/manga/2008/chapter/18/page/1")!();
+        resolvers.get("https://suwayomi.test/api/v1/manga/2008/chapter/18/page/2")!();
+        await vi.waitFor(() => {
+          expect(getState()).toMatchObject({ chapterDone: 2, chapterTotal: 3 });
+          expect(slotStates[slotStates.length - 1]?.badge).toBe("2/3");
+        });
+
+        // Scroll viewport back up onto ch17 (5 pages) -> badge switches to 0/5 on scroll
+        ch17Imgs.forEach((im, idx) =>
+          mockRect(im, { left: 100, top: 50 + idx * 920, width: 800, height: 900 }),
+        );
+        ch18Imgs.forEach((im, idx) =>
+          mockRect(im, { left: 100, top: 5200 + idx * 920, width: 800, height: 900 }),
+        );
+        window.dispatchEvent(new Event("scroll"));
+        await vi.waitFor(() => {
+          expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 5 });
+          expect(slotStates[slotStates.length - 1]?.badge).toBe("0/5");
+        });
+
+        // Resolve remaining pages
+        for (const r of resolvers.values()) r();
+        await vi.waitFor(() =>
+          expect(getState()).toMatchObject({ chapterDone: 5, chapterTotal: 5 }),
+        );
+
+        // Part 2: SPA full unmount transition to ch19 (2 pages) -> resets stale count to 0/2
+        // Keep a reference to ch18Imgs (simulating SPA cached detached DOM) to verify stopChapterTranslation restores them.
+        resolvers.clear();
+        outer.replaceChildren();
+        window.history.replaceState({}, "", "/manga/2008/chapter/19");
+        const ch19Box = document.createElement("div");
+        ch19Box.append(
+          makePage("https://suwayomi.test/api/v1/manga/2008/chapter/19/page/1", 40),
+          makePage("https://suwayomi.test/api/v1/manga/2008/chapter/19/page/2", 960),
+        );
+        outer.append(ch19Box);
+        window.dispatchEvent(new CustomEvent("imt:spa-url-changed"));
+
+        await vi.waitFor(() => expect(resolvers.size).toBe(2));
+        expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 2, chapterBusy: true });
+        expect(slotStates[slotStates.length - 1]?.badge).toBe("0/2");
+        for (const r of resolvers.values()) r();
+        await vi.waitFor(() =>
+          expect(getState()).toMatchObject({ chapterDone: 2, chapterTotal: 2, chapterBusy: false }),
+        );
+
+        // Toggle M off -> cached detached ch18 images must ALSO be restored back to original URLs
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        expect(ch18Imgs[0]!.src).toBe(
+          "https://suwayomi.test/api/v1/manga/2008/chapter/18/page/1",
+        );
+      } finally {
+        dispose1();
+      }
+
+      // Part 3: Opaque CDN URLs (no chapter token in URL) across 2 disjoint DOM containers
+      // + horizontally offscreen slides in groupA must not outweigh visible groupB
+      document.body.replaceChildren();
+      window.sessionStorage.clear();
+      resolvers.clear();
+      slotStates.length = 0;
+      const opaqueOuter = document.createElement("div");
+      const groupA = document.createElement("div");
+      const groupAImgs: HTMLImageElement[] = [];
+      for (let i = 1; i <= 4; i++) {
+        const img = makePage(`https://cdn-opaque.test/hash_a_${i}.webp`, -4000 + i * 900);
+        groupA.append(img);
+        groupAImgs.push(img);
+      }
+      const groupB = document.createElement("div");
+      for (let i = 1; i <= 3; i++) {
+        groupB.append(makePage(`https://cdn-opaque.test/hash_b_${i}.webp`, 40 + (i - 1) * 900));
+      }
+      opaqueOuter.append(groupA, groupB);
+      document.body.append(opaqueOuter);
+
+      const ctx2 = createMangaContext();
+      ctx2.config.manga.concurrency = 10;
+      const dispose2 = initManga(ctx2);
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => expect(resolvers.size).toBe(7));
+        expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 3, chapterBusy: true });
+        expect(slotStates[slotStates.length - 1]?.badge).toBe("0/3");
+        // Move groupA (4 imgs) horizontally offscreen at the same vertical top as groupB -> must still pick visible groupB (3), not groupA (4)!
+        groupAImgs.forEach((im, idx) =>
+          mockRect(im, { left: -3000 - idx * 900, top: 40, width: 800, height: 900 }),
+        );
+        window.dispatchEvent(new Event("scroll"));
+        await vi.waitFor(() => {
+          expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 3, chapterBusy: true });
+          expect(slotStates[slotStates.length - 1]?.badge).toBe("0/3");
+        });
+        // Resolve only groupB (active chapter) while groupA stays in-flight -> chapterBusy stays true for popup polling!
+        resolvers.get("https://cdn-opaque.test/hash_b_1.webp")!();
+        resolvers.get("https://cdn-opaque.test/hash_b_2.webp")!();
+        resolvers.get("https://cdn-opaque.test/hash_b_3.webp")!();
+        await vi.waitFor(() => {
+          expect(getState()).toMatchObject({
+            chapterDone: 3,
+            chapterTotal: 3,
+            chapterBusy: true,
+          });
+          expect(slotStates[slotStates.length - 1]?.badge).toBe("3/3");
+        });
+        for (const [u, r] of resolvers.entries()) {
+          if (u.includes("hash_a_")) r();
+        }
+        await vi.waitFor(() => {
+          expect(slotStates[slotStates.length - 1]?.busy).toBe(false);
+          expect(getState()).toMatchObject({ chapterBusy: false });
+        });
+      } finally {
+        dispose2();
+      }
+
+      // Part 4: /books/<bookId>/chapter/<chId>/page/<n> must group by chapterId, not bookId
+      document.body.replaceChildren();
+      window.sessionStorage.clear();
+      resolvers.clear();
+      slotStates.length = 0;
+      const bookOuter = document.createElement("div");
+      const bookCh17 = document.createElement("div");
+      for (let i = 1; i <= 5; i++) {
+        bookCh17.append(
+          makePage(`https://reader.test/books/2008/chapter/17/page/${i}`, -5000 + i * 900),
+        );
+      }
+      const bookCh18 = document.createElement("div");
+      for (let i = 1; i <= 3; i++) {
+        bookCh18.append(
+          makePage(`https://reader.test/books/2008/chapter/18/page/${i}`, 40 + (i - 1) * 900),
+        );
+      }
+      bookOuter.append(bookCh17, bookCh18);
+      document.body.append(bookOuter);
+      const ctx3 = createMangaContext();
+      ctx3.config.manga.concurrency = 10;
+      const dispose3 = initManga(ctx3);
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => expect(resolvers.size).toBe(8));
+        expect(getState()).toMatchObject({ chapterDone: 0, chapterTotal: 3, chapterBusy: true });
+        for (const r of resolvers.values()) r();
+        await vi.waitFor(() =>
+          expect(getState()).toMatchObject({ chapterDone: 3, chapterTotal: 3, chapterBusy: false }),
+        );
+      } finally {
+        dispose3();
+      }
+    } finally {
+      (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = prevDock;
+      window.history.replaceState({}, "", origHref);
     }
   });
 });

@@ -81,6 +81,7 @@ interface MangaPageHelperApi {
   ): boolean;
   resolvePreloadRootMargin(scope?: string): string;
   resolveMangaConcurrency(val?: number): number;
+  getViewportPriorityBucket?(ele?: Element | null): number;
   acquireMangaSlot(
     order?: number,
     maxConcurrency?: number,
@@ -1062,6 +1063,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   const inFlightImgs = new WeakSet<HTMLImageElement>();
   const pendingChapterSources = new Map<string, HTMLImageElement>();
   const activeChapterSpinners = new Set<() => void>();
+  const pendingSlotSpinnerMounts = new Map<HTMLImageElement, () => void>();
   let chapterObserver: IntersectionObserver | null = null;
   let chapterDomObserver: MutationObserver | null = null;
   let comicLoomsObserver: MutationObserver | null = null;
@@ -1069,8 +1071,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   let observedComicLoomsTarget: Node | null = null;
   let observedComicLoomsRoot: Element | null = null;
   let chapterRescanTimer: number | null = null;
+  let chapterRescanDelayMs: number | null = null;
+  let lastRescannedHref = window.location.href;
   let chapterLoadListener: ((event: Event) => void) | null = null;
   let chapterRouteListener: (() => void) | null = null;
+  let chapterScrollListener: (() => void) | null = null;
+  let chapterScrollTimer: number | null = null;
+  let uiUpdateBatchDepth = 0;
+  let uiUpdateDirty = false;
   let domObserver: MutationObserver | null = null;
   let lookaheadAbort: AbortController | null = null;
   let lookaheadTimer: number | null = null;
@@ -1080,7 +1088,22 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   >();
   const prefetchedImageUrls = new Set<string>();
   let trackedImages: HTMLImageElement[] = [];
+  const detachedRestorableImgRefs = new Set<WeakRef<HTMLImageElement>>();
+  const rememberDetachedRestorableImg = (img: HTMLImageElement): void => {
+    if (!imageRecords.get(img)?.active) return;
+    if (typeof WeakRef !== "function") return;
+    detachedRestorableImgRefs.add(new WeakRef(img));
+    if (detachedRestorableImgRefs.size > 64) {
+      for (const ref of detachedRestorableImgRefs) {
+        const derefImg = ref.deref();
+        if (!derefImg || derefImg.isConnected || !imageRecords.get(derefImg)?.active) {
+          detachedRestorableImgRefs.delete(ref);
+        }
+      }
+    }
+  };
   let trackedSet = new WeakSet<HTMLImageElement>();
+  let settledChapterImgs = new WeakSet<HTMLImageElement>();
   let pendingObservedSet = new WeakSet<HTMLImageElement>();
   let trackedOrigUrlMap = new WeakMap<HTMLImageElement, string>();
   let chapterOrderMap = new WeakMap<HTMLImageElement, number>();
@@ -1133,15 +1156,216 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     return hasAnyTranslatedText ? sessionTranslatedExports.size : 0;
   };
 
-  const getSlotState = (): EdgeDockMangaSlotState => ({
-    active: chapterActive,
-    busy: activeCount > 0,
-    badge:
-      activeCount > 0 && totalCount > 0
-        ? `${doneCount}/${totalCount}`
-        : undefined,
-    translatedCount: getExportablePageCount(),
-  });
+  const extractUrlChapterKey = (rawUrl: string): string | null => {
+    if (!rawUrl || rawUrl.startsWith("data:") || rawUrl.startsWith("blob:")) {
+      return null;
+    }
+    try {
+      const parsed = new URL(rawUrl, window.location.href);
+      const queryKey =
+        parsed.searchParams.get("chapterId") ||
+        parsed.searchParams.get("chapter_id") ||
+        parsed.searchParams.get("chapter");
+      if (queryKey && /^\d+(?:\.\d+)?$/.test(queryKey.trim())) {
+        return `q:${queryKey.trim()}`;
+      }
+      const chapterMatch = parsed.pathname.match(
+        /(?:^|\/)(chapters?|ch|episodes?|ep)(?:\/|[-_])?(\d+(?:\.\d+)?)(?=\/|$)/i,
+      );
+      if (chapterMatch) {
+        return `${chapterMatch[1]!.toLowerCase()}:${chapterMatch[2]}`;
+      }
+      const bookMatch = parsed.pathname.match(
+        /(?:^|\/)(books?)(?:\/|[-_])?(\d+(?:\.\d+)?)(?=\/|$)/i,
+      );
+      if (bookMatch) {
+        return `${bookMatch[1]!.toLowerCase()}:${bookMatch[2]}`;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return null;
+  };
+
+  const pickViewportActiveGroup = (
+    groups: HTMLImageElement[][],
+  ): HTMLImageElement[] => {
+    const vh = window.innerHeight || 800;
+    const vw = window.innerWidth || 1280;
+    const vCenterY = vh / 2;
+    const vCenterX = vw / 2;
+    let bestVisibleGroup: HTMLImageElement[] | null = null;
+    let bestVisibleOverlap = 0;
+    let bestNearestGroup: HTMLImageElement[] | null = null;
+    let bestNearestDist = Infinity;
+
+    for (const group of groups) {
+      let overlap = 0;
+      let groupDist = Infinity;
+      for (const img of group) {
+        try {
+          const r = img.getBoundingClientRect();
+          if (r.width <= 0 && r.height <= 0) continue;
+          const overlapH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+          const overlapW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+          if (overlapH > 0 && overlapW > 0) {
+            overlap += overlapH * overlapW;
+          }
+          const dy =
+            r.bottom <= 0
+              ? vCenterY - r.bottom
+              : r.top >= vh
+                ? r.top - vCenterY
+                : Math.abs((r.top + r.bottom) / 2 - vCenterY);
+          const dx =
+            r.right <= 0
+              ? vCenterX - r.right
+              : r.left >= vw
+                ? r.left - vCenterX
+                : 0;
+          const dist = dx + dy;
+          if (dist < groupDist) {
+            groupDist = dist;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (overlap > bestVisibleOverlap) {
+        bestVisibleOverlap = overlap;
+        bestVisibleGroup = group;
+      }
+      if (groupDist < bestNearestDist) {
+        bestNearestDist = groupDist;
+        bestNearestGroup = group;
+      }
+    }
+    return bestVisibleGroup ?? bestNearestGroup ?? groups[groups.length - 1]!;
+  };
+
+  const resolveActiveChapterImages = (
+    connected: HTMLImageElement[],
+  ): HTMLImageElement[] => {
+    if (connected.length <= 1) return connected;
+
+    // 1. Prefer explicit chapter identifiers in original image URLs (e.g. Suwayomi /chapter/17/page/1 vs /chapter/18/page/1)
+    const urlGroups = new Map<string, HTMLImageElement[]>();
+    let allHaveUrlKey = true;
+    for (const img of connected) {
+      const rec = imageRecords.get(img);
+      const origUrl =
+        rec?.realOrigSrc ||
+        rec?.origSrc ||
+        trackedOrigUrlMap.get(img) ||
+        getRealImageUrl(img);
+      const key = extractUrlChapterKey(origUrl);
+      if (!key) {
+        allHaveUrlKey = false;
+        break;
+      }
+      let arr = urlGroups.get(key);
+      if (!arr) {
+        arr = [];
+        urlGroups.set(key, arr);
+      }
+      arr.push(img);
+    }
+    if (allHaveUrlKey) {
+      if (urlGroups.size <= 1) return connected;
+      return pickViewportActiveGroup(Array.from(urlGroups.values()));
+    }
+
+    // 2. Fallback to disjoint multi-image DOM chapter containers (e.g. seamless infinite-scroll waterfalls with opaque CDN URLs)
+    const ancestorCounts = new Map<Element, number>();
+    for (const img of connected) {
+      let cur = img.parentElement;
+      for (
+        let depth = 0;
+        depth < 8 && cur && cur !== document.body && cur !== document.documentElement;
+        depth++
+      ) {
+        ancestorCounts.set(cur, (ancestorCounts.get(cur) ?? 0) + 1);
+        cur = cur.parentElement;
+      }
+    }
+    const domGroups = new Map<Element, HTMLImageElement[]>();
+    for (const img of connected) {
+      let cur = img.parentElement;
+      let groupRoot: Element | null = null;
+      for (
+        let depth = 0;
+        depth < 8 && cur && cur !== document.body && cur !== document.documentElement;
+        depth++
+      ) {
+        if ((ancestorCounts.get(cur) ?? 0) > 1) {
+          groupRoot = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      const rootKey = groupRoot ?? document.body ?? document.documentElement;
+      if (!rootKey) continue;
+      let arr = domGroups.get(rootKey);
+      if (!arr) {
+        arr = [];
+        domGroups.set(rootKey, arr);
+      }
+      arr.push(img);
+    }
+    const multiImgContainers = Array.from(domGroups.entries()).filter(
+      ([el, imgs]) =>
+        el !== document.body && el !== document.documentElement && imgs.length >= 3,
+    );
+    if (multiImgContainers.length >= 2) {
+      const hasNesting = multiImgContainers.some(([a], i) =>
+        multiImgContainers.some(
+          ([b], j) => i !== j && (a.contains(b) || b.contains(a)),
+        ),
+      );
+      if (!hasNesting) {
+        return pickViewportActiveGroup(
+          multiImgContainers.map(([, imgs]) => imgs),
+        );
+      }
+    }
+
+    return connected;
+  };
+
+  const getChapterProgress = (): { done: number; total: number } => {
+    if (!chapterActive) return { done: 0, total: 0 };
+    if (getHelper()?.isComicLoomsOpen?.()) {
+      return { done: Math.min(doneCount, totalCount), total: totalCount };
+    }
+    const connected = trackedImages.filter((im) => im.isConnected);
+    if (connected.length === 0) {
+      return { done: 0, total: 0 };
+    }
+    const activeImages = resolveActiveChapterImages(connected);
+    let settled = 0;
+    for (const img of activeImages) {
+      if (settledChapterImgs.has(img)) settled++;
+    }
+    return { done: settled, total: activeImages.length };
+  };
+
+  const getSlotState = (): EdgeDockMangaSlotState => {
+    const badge =
+      activeCount > 0
+        ? (() => {
+            const progress = getChapterProgress();
+            return progress.total > 0
+              ? `${progress.done}/${progress.total}`
+              : undefined;
+          })()
+        : undefined;
+    return {
+      active: chapterActive,
+      busy: activeCount > 0,
+      badge,
+      translatedCount: getExportablePageCount(),
+    };
+  };
 
   const syncExportState = (): void => {
     const count = getExportablePageCount();
@@ -1486,6 +1710,10 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   };
 
   const updateButtonUi = (): void => {
+    if (uiUpdateBatchDepth > 0) {
+      uiUpdateDirty = true;
+      return;
+    }
     const state = getSlotState();
     if (dockedSlot) {
       dockedSlot.setState(state);
@@ -1560,14 +1788,87 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   };
   syncRenderConfigChange();
 
+  const runBatchedUiUpdates = (fn: () => void): void => {
+    uiUpdateBatchDepth++;
+    try {
+      fn();
+    } finally {
+      uiUpdateBatchDepth = Math.max(0, uiUpdateBatchDepth - 1);
+      if (uiUpdateBatchDepth === 0 && uiUpdateDirty) {
+        uiUpdateDirty = false;
+        updateButtonUi();
+      }
+    }
+  };
+
   const isImageInViewport = (img: HTMLImageElement): boolean => {
     const rect = img.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    const vw = window.innerWidth || 1280;
     return (
       rect.width > 0 &&
       rect.height > 0 &&
       rect.bottom > 0 &&
-      rect.top < window.innerHeight
+      rect.top < vh &&
+      rect.right > 0 &&
+      rect.left < vw
     );
+  };
+
+  const getImageViewportBucket = (img: HTMLImageElement): number => {
+    const helperBucket = getHelper()?.getViewportPriorityBucket?.(img);
+    if (typeof helperBucket === "number") return helperBucket;
+    if (!img.isConnected || typeof img.getBoundingClientRect !== "function") {
+      return 2;
+    }
+    try {
+      const r = img.getBoundingClientRect();
+      if (r.width < 10 && r.height < 10) return 2;
+      const vh = window.innerHeight || 800;
+      const vw = window.innerWidth || 1280;
+      const horizVisible = r.right > 0 && r.left < vw;
+      const vertVisible = r.bottom > 0 && r.top < vh;
+      if (horizVisible && vertVisible) return 0;
+      if (horizVisible) {
+        if (r.top >= vh && r.top < vh * 3) return 1;
+        if (r.bottom <= 0) return 3;
+      } else if (vertVisible) {
+        let rtl = Boolean(img.closest?.('[dir="rtl"]'));
+        if (!rtl && typeof window.getComputedStyle === "function") {
+          const selfStyle = window.getComputedStyle(img);
+          const pStyle = img.parentElement
+            ? window.getComputedStyle(img.parentElement)
+            : null;
+          rtl =
+            selfStyle?.direction === "rtl" ||
+            pStyle?.direction === "rtl" ||
+            pStyle?.flexDirection === "row-reverse";
+        }
+        if (rtl) {
+          if (r.right <= 0 && r.right > -vw * 2) return 1;
+          if (r.left >= vw) return 3;
+        } else {
+          if (r.left >= vw && r.left < vw * 3) return 1;
+          if (r.right <= 0) return 3;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 2;
+  };
+
+  const sortDispatchByViewport = <T extends { img: HTMLImageElement; idx: number }>(
+    items: T[],
+  ): T[] => {
+    if (items.length <= 1) return items;
+    return items
+      .map((item) => ({ item, bucket: getImageViewportBucket(item.img) }))
+      .sort((a, b) => {
+        if (a.bucket !== b.bucket) return a.bucket - b.bucket;
+        return a.item.idx - b.item.idx;
+      })
+      .map((entry) => entry.item);
   };
 
   const translateSingleImage = async (
@@ -1586,6 +1887,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const bypassCache = Boolean(options.bypassCache);
     const forceRedraw = Boolean(options.forceRedraw);
     const isChapterTask = !options.isPriority || forceRedraw;
+    const runId = chapterRunId;
+    const reqGen = cacheGeneration;
     const currentUrl = getRealImageUrl(img);
     const existing = clearStaleImageRecordIfSwapped(img, currentUrl);
     const wasUpscaledOnly = Boolean(existing?.active && existing.upscaledOnly);
@@ -1609,6 +1912,10 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           existing!.realOrigSrc || realUrl,
           existing!.wordless ? { wordless: true } : undefined,
         );
+        if (!options.isPriority && chapterActive && runId === chapterRunId) {
+          settledChapterImgs.add(img);
+          doneCount = Math.min(totalCount, doneCount + 1);
+        }
         updateButtonUi();
       }
       return true;
@@ -1627,8 +1934,6 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       return false;
     }
 
-    const runId = chapterRunId;
-    const reqGen = cacheGeneration;
     let target = img;
 
     const handleSameLanguagePage = (
@@ -1654,6 +1959,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           stopChapterTranslation(true, true);
           showToast(t("mangaPage.sameLanguageStopped"));
         } else if (fromCache) {
+          settledChapterImgs.add(target);
           doneCount = Math.min(totalCount, doneCount + 1);
           updateButtonUi();
         }
@@ -1700,6 +2006,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             foreignCountedImgs.add(img);
             foreignTranslatedCount++;
           }
+          settledChapterImgs.add(img);
           doneCount = Math.min(totalCount, doneCount + 1);
         }
         updateButtonUi();
@@ -1766,9 +2073,17 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         return rawUnmount;
       };
 
-      // Mount spinner immediately for user-initiated right-click / priority redraw, or once slot acquired
-      if (options.isPriority) {
+      // Mount spinner immediately for priority tasks or viewport-visible chapter pages;
+      // offscreen queued pages stay listener-free until they enter the viewport or acquire a slot.
+      if (options.isPriority || isImageInViewport(img)) {
         unmountSpinner = mountSpinner();
+      } else if (isChapterTask) {
+        pendingSlotSpinnerMounts.set(img, () => {
+          if (disposed || !chapterActive || runId !== chapterRunId || !img.isConnected) {
+            return;
+          }
+          unmountSpinner = mountSpinner();
+        });
       }
 
       if (helper?.acquireMangaSlot) {
@@ -1778,10 +2093,13 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           options.isPriority,
           img,
         );
+        pendingSlotSpinnerMounts.delete(img);
         if (!releaseSlot || disposed) return false;
         if (isChapterTask && (!chapterActive || runId !== chapterRunId)) {
           return false;
         }
+      } else {
+        pendingSlotSpinnerMounts.delete(img);
       }
 
       if (!isTargetStillValid()) {
@@ -1952,6 +2270,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       }
       return false;
     } finally {
+      pendingSlotSpinnerMounts.delete(img);
       if (unmountSpinner) {
         try {
           unmountSpinner();
@@ -1990,12 +2309,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         !shouldRequeueForNewGen
       ) {
         if (completed || handledSameLanguage) {
+          settledChapterImgs.add(target);
           doneCount = Math.min(totalCount, doneCount + 1);
         } else if (!isTargetStillValid()) {
           totalCount = Math.max(doneCount, totalCount - 1);
         }
         if (!img.isConnected) {
           trackedSet.delete(img);
+          settledChapterImgs.delete(img);
           trackedImages = trackedImages.filter((item) => item !== img);
         }
       }
@@ -2004,6 +2325,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         enqueueSwappedImages([img], chapterScope);
       }
       if (shouldRequeueForNewGen) {
+        settledChapterImgs.delete(target);
         void translateSingleImage(target, {
           pageOrder: options.pageOrder,
           isPriority: isImageInViewport(target),
@@ -2086,10 +2408,20 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       window.removeEventListener("popstate", chapterRouteListener);
       chapterRouteListener = null;
     }
+    if (chapterScrollListener) {
+      window.removeEventListener("scroll", chapterScrollListener, true);
+      chapterScrollListener = null;
+    }
+    if (chapterScrollTimer !== null) {
+      window.clearTimeout(chapterScrollTimer);
+      chapterScrollTimer = null;
+    }
     if (chapterRescanTimer !== null) {
       window.clearTimeout(chapterRescanTimer);
       chapterRescanTimer = null;
+      chapterRescanDelayMs = null;
     }
+    pendingSlotSpinnerMounts.clear();
     getHelper()?.cancelQueuedMangaSlots?.();
     for (const unmount of Array.from(activeChapterSpinners)) {
       try {
@@ -2104,10 +2436,18 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       for (const img of trackedImages) {
         if (clearStaleImageRecordIfSwapped(img)?.active) restoreOriginalImage(img);
       }
+      for (const ref of detachedRestorableImgRefs) {
+        const img = ref.deref();
+        if (img && clearStaleImageRecordIfSwapped(img)?.active) {
+          restoreOriginalImage(img);
+        }
+      }
       clearAllExportableTranslations();
     }
     trackedImages = [];
+    detachedRestorableImgRefs.clear();
     trackedSet = new WeakSet<HTMLImageElement>();
+    settledChapterImgs = new WeakSet<HTMLImageElement>();
     pendingObservedSet = new WeakSet<HTMLImageElement>();
     trackedOrigUrlMap = new WeakMap<HTMLImageElement, string>();
     chapterOrderMap = new WeakMap<HTMLImageElement, number>();
@@ -2290,7 +2630,17 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     chapterOrderMap.set(img, order);
     trackedImages.push(img);
     if (trackedImages.length > 64) {
-      trackedImages = trackedImages.filter((item) => item.isConnected);
+      const kept: HTMLImageElement[] = [];
+      for (const item of trackedImages) {
+        if (item.isConnected) {
+          kept.push(item);
+        } else {
+          rememberDetachedRestorableImg(item);
+          trackedSet.delete(item);
+          settledChapterImgs.delete(item);
+        }
+      }
+      trackedImages = kept;
     }
   };
 
@@ -2298,24 +2648,39 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     newImages: HTMLImageElement[],
     scope: string,
   ): void => {
+    const toDispatch: Array<{ img: HTMLImageElement; idx: number }> = [];
     for (const img of newImages) {
       if (trackedSet.has(img)) continue;
-      const url = getRealImageUrl(img);
+      const existingRec = imageRecords.get(img);
+      const url =
+        (existingRec?.active && (existingRec.realOrigSrc || existingRec.origSrc)) ||
+        getRealImageUrl(img);
       const pending = pendingChapterSources.get(url);
       if (pending && (!pending.isConnected || getRealImageUrl(pending) !== url)) continue;
       const idx = nextPageOrder++;
       trackChapterImage(img, url, idx);
       totalCount += 1;
       if (scope === "all") {
-        void translateSingleImage(img, { pageOrder: idx, isPriority: false });
-        if (!chapterActive) break;
+        toDispatch.push({ img, idx });
       } else {
         pendingObservedSet.add(img);
         chapterObserver?.observe(img);
       }
     }
+    if (scope === "all" && toDispatch.length > 0) {
+      runBatchedUiUpdates(() => {
+        for (const item of sortDispatchByViewport(toDispatch)) {
+          void translateSingleImage(item.img, {
+            pageOrder: item.idx,
+            isPriority: false,
+          });
+          if (!chapterActive) break;
+        }
+      });
+    }
     if (newImages.length > 0 && chapterActive) {
       chapterStartHref = window.location.href;
+      lastRescannedHref = window.location.href;
     }
     if (chapterActive) {
       writeAutoFollowSession(true, nextPageOrder, chapterStartSeriesKey);
@@ -2332,6 +2697,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   ): void => {
     const helper = getHelper();
     let enqueuedAny = false;
+    const toDispatch: Array<{ img: HTMLImageElement; idx: number }> = [];
     for (const img of swappedImages) {
       const nextUrl = getRealImageUrl(img);
       if (!nextUrl || nextUrl.startsWith("data:image/")) continue;
@@ -2352,6 +2718,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       imageRecords.delete(img);
       sameLangCountedImgs.delete(img);
       foreignCountedImgs.delete(img);
+      settledChapterImgs.delete(img);
       delete img.dataset.byokTranslated;
       trackedOrigUrlMap.set(img, nextUrl);
       const idx = nextPageOrder++;
@@ -2362,8 +2729,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           totalCount += 1;
         }
         pendingObservedSet.delete(img);
-        void translateSingleImage(img, { pageOrder: idx, isPriority: false });
-        if (!chapterActive) break;
+        toDispatch.push({ img, idx });
       } else {
         if (!pendingObservedSet.has(img)) {
           totalCount += 1;
@@ -2373,9 +2739,21 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         chapterObserver?.observe(img);
       }
     }
+    if (scope === "all" && toDispatch.length > 0) {
+      runBatchedUiUpdates(() => {
+        for (const item of sortDispatchByViewport(toDispatch)) {
+          void translateSingleImage(item.img, {
+            pageOrder: item.idx,
+            isPriority: false,
+          });
+          if (!chapterActive) break;
+        }
+      });
+    }
     if (enqueuedAny) {
       if (chapterActive) {
         chapterStartHref = window.location.href;
+        lastRescannedHref = window.location.href;
         writeAutoFollowSession(true, nextPageOrder, chapterStartSeriesKey);
       }
       updateButtonUi();
@@ -3422,26 +3800,36 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         offscreenToRedraw.push(img);
       }
     }
+    for (const img of toRedraw) {
+      settledChapterImgs.delete(img);
+    }
     doneCount = Math.max(0, doneCount - toRedraw.length);
-    updateButtonUi();
-    for (const img of visibleToRedraw) {
-      const idx = chapterOrderMap.get(img) ?? 0;
-      void translateSingleImage(img, {
-        pageOrder: idx,
-        isPriority: true,
-        forceRedraw: true,
-      });
-      if (!chapterActive) break;
-    }
-    for (const img of offscreenToRedraw) {
-      if (!chapterActive) break;
-      const idx = chapterOrderMap.get(img) ?? 0;
-      void translateSingleImage(img, {
-        pageOrder: idx,
-        isPriority: false,
-        forceRedraw: true,
-      });
-    }
+    runBatchedUiUpdates(() => {
+      updateButtonUi();
+      for (const img of visibleToRedraw) {
+        const idx = chapterOrderMap.get(img) ?? 0;
+        void translateSingleImage(img, {
+          pageOrder: idx,
+          isPriority: true,
+          forceRedraw: true,
+        });
+        if (!chapterActive) break;
+      }
+      const sortedOffscreen = sortDispatchByViewport(
+        offscreenToRedraw.map((img) => ({
+          img,
+          idx: chapterOrderMap.get(img) ?? 0,
+        })),
+      );
+      for (const item of sortedOffscreen) {
+        if (!chapterActive) break;
+        void translateSingleImage(item.img, {
+          pageOrder: item.idx,
+          isPriority: false,
+          forceRedraw: true,
+        });
+      }
+    });
   };
 
   const stopIfCrossSeries = (): boolean => {
@@ -3527,12 +3915,16 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     chapterRunId++;
     chapterActive = true;
     chapterStartHref = window.location.href;
+    lastRescannedHref = window.location.href;
     chapterStartSeriesKey = extractMangaSeriesKey(window.location.pathname);
     trackedImages = [];
+    detachedRestorableImgRefs.clear();
     trackedSet = new WeakSet<HTMLImageElement>();
+    settledChapterImgs = new WeakSet<HTMLImageElement>();
     pendingObservedSet = new WeakSet<HTMLImageElement>();
     trackedOrigUrlMap = new WeakMap<HTMLImageElement, string>();
     chapterOrderMap = new WeakMap<HTMLImageElement, number>();
+    pendingSlotSpinnerMounts.clear();
     nextPageOrder = opts?.initialSeq ?? 0;
     totalCount = 0;
     doneCount = 0;
@@ -3552,14 +3944,23 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       chapterObserver = new IntersectionObserver(
         (entries) => {
           if (!chapterActive) return;
+          const intersecting: Array<{ img: HTMLImageElement; idx: number }> = [];
           for (const entry of entries) {
             if (!entry.isIntersecting) continue;
             const img = entry.target as HTMLImageElement;
             chapterObserver?.unobserve(img);
             pendingObservedSet.delete(img);
-            const idx = chapterOrderMap.get(img) ?? 0;
-            void translateSingleImage(img, { pageOrder: idx, isPriority: false });
+            intersecting.push({ img, idx: chapterOrderMap.get(img) ?? 0 });
           }
+          runBatchedUiUpdates(() => {
+            for (const item of sortDispatchByViewport(intersecting)) {
+              void translateSingleImage(item.img, {
+                pageOrder: item.idx,
+                isPriority: false,
+              });
+              if (!chapterActive) break;
+            }
+          });
         },
         { rootMargin },
       );
@@ -3571,18 +3972,31 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     // Watch for dynamically mounted / lazy-populated / in-place src-swapped / route-switched chapter pages
     // (e.g. React/Next.js virtualized readers, E-Hentai AJAX page swaps, Comic Looms Shadow DOM, MangaDex single-page mode)
     const activeRunId = chapterRunId;
-    const scheduleChapterRescan = (): void => {
+    const scheduleChapterRescan = (urgent = false): void => {
       if (disposed || !chapterActive || activeRunId !== chapterRunId) return;
       if (stopIfCrossSeries()) return;
       attachComicLoomsObserver(scheduleChapterRescan);
       if (getHelper()?.isComicLoomsOpen?.()) {
         cancelSinglePageLookahead();
       }
-      if (chapterRescanTimer !== null) return;
+      const targetDelay = urgent ? 40 : 100;
+      if (chapterRescanTimer !== null) {
+        if (
+          chapterRescanDelayMs === null ||
+          targetDelay >= chapterRescanDelayMs
+        ) {
+          return;
+        }
+        window.clearTimeout(chapterRescanTimer);
+        chapterRescanTimer = null;
+      }
+      chapterRescanDelayMs = targetDelay;
       chapterRescanTimer = window.setTimeout(() => {
         chapterRescanTimer = null;
+        chapterRescanDelayMs = null;
         if (disposed || !chapterActive || activeRunId !== chapterRunId) return;
         if (stopIfCrossSeries()) return;
+        lastRescannedHref = window.location.href;
         attachComicLoomsObserver(scheduleChapterRescan);
         if (getHelper()?.isComicLoomsOpen?.()) {
           cancelSinglePageLookahead();
@@ -3616,6 +4030,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             latest.length > 1 ||
             foreignTranslatedCount > 0)
         ) {
+          for (const prevImg of trackedImages) {
+            rememberDetachedRestorableImg(prevImg);
+          }
+          trackedImages = [];
+          trackedSet = new WeakSet<HTMLImageElement>();
+          settledChapterImgs = new WeakSet<HTMLImageElement>();
+          doneCount = 0;
+          totalCount = 0;
           sameLangCount = 0;
           foreignTranslatedCount = 0;
           sameLangCountedImgs = new WeakSet<HTMLImageElement>();
@@ -3629,14 +4051,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         if (fresh.length > 0) {
           enqueueChapterImages(fresh, scope);
         }
-      }, 350);
+      }, targetDelay);
     };
 
     chapterDomObserver?.disconnect();
     if (document.documentElement) {
       chapterDomObserver = new MutationObserver((records) => {
         if (hasRelevantMangaMutation(records)) {
-          scheduleChapterRescan();
+          scheduleChapterRescan(false);
         }
       });
       chapterDomObserver.observe(document.documentElement, {
@@ -3663,7 +4085,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       ) {
         return;
       }
-      scheduleChapterRescan();
+      scheduleChapterRescan(false);
     };
     document.addEventListener("load", chapterLoadListener, true);
 
@@ -3672,10 +4094,50 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       window.removeEventListener("popstate", chapterRouteListener);
     }
     chapterRouteListener = () => {
-      scheduleChapterRescan();
+      scheduleChapterRescan(true);
     };
     window.addEventListener("hashchange", chapterRouteListener);
     window.addEventListener("popstate", chapterRouteListener);
+
+    if (chapterScrollListener) {
+      window.removeEventListener("scroll", chapterScrollListener, true);
+    }
+    if (chapterScrollTimer !== null) {
+      window.clearTimeout(chapterScrollTimer);
+      chapterScrollTimer = null;
+    }
+    chapterScrollListener = () => {
+      if (disposed || !chapterActive || activeRunId !== chapterRunId) return;
+      if (chapterScrollTimer !== null) return;
+      chapterScrollTimer = window.setTimeout(() => {
+        chapterScrollTimer = null;
+        if (disposed || !chapterActive || activeRunId !== chapterRunId) return;
+        if (pendingSlotSpinnerMounts.size > 0) {
+          for (const [pendingImg, mountPendingSpinner] of Array.from(
+            pendingSlotSpinnerMounts.entries(),
+          )) {
+            if (!pendingImg.isConnected) {
+              pendingSlotSpinnerMounts.delete(pendingImg);
+              continue;
+            }
+            if (isImageInViewport(pendingImg)) {
+              pendingSlotSpinnerMounts.delete(pendingImg);
+              mountPendingSpinner();
+            }
+          }
+        }
+        if (activeCount > 0) {
+          updateButtonUi();
+        }
+        if (window.location.href !== lastRescannedHref) {
+          scheduleChapterRescan(true);
+        }
+      }, 100);
+    };
+    window.addEventListener("scroll", chapterScrollListener, {
+      capture: true,
+      passive: true,
+    });
     return true;
   };
 
@@ -4538,11 +5000,13 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           helper?.isAutoDetectedMangaPage?.() ||
           helper?.isComicLoomsBigViewerOpen?.()),
     );
+    const progress = getChapterProgress();
     return {
       isMangaPage,
       chapterActive,
-      chapterDone: doneCount,
-      chapterTotal: totalCount,
+      chapterBusy: chapterActive && activeCount > 0,
+      chapterDone: progress.done,
+      chapterTotal: progress.total,
       exportCount,
       activeUpscaleModel: uiState.activeModel,
       standaloneUpscaleActive: uiState.standaloneActive,
