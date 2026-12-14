@@ -30,6 +30,7 @@ import {
   runBatchPageUpscale,
   updateBubbleInList,
   type BubbleDirection,
+  type LocalRenderOptions,
   type StudioExportFormat,
   type StudioPageState,
 } from "./renderer-bridge";
@@ -37,6 +38,16 @@ import "./studio.css";
 
 type SidebarFilter = "all" | "translated" | "failed";
 type ViewMode = "translated" | "original";
+
+// A failed force-translation can leave the previous translation and edits intact.
+function hasTranslation(state?: StudioPageState): boolean {
+  return Boolean(
+    state &&
+      (state.status === "translated" ||
+        state.translatedCount > 0 ||
+        state.editableBoxes.length > 0),
+  );
+}
 
 interface BannerNotice {
   kind: "info" | "success" | "error";
@@ -636,19 +647,22 @@ export function MangaStudioApp(): preact.JSX.Element {
     let translated = 0;
     let wordless = 0;
     let upscaled = 0;
-    let failed = 0;
+    const failed = { translate: 0, upscale: 0 };
     for (const st of pageStates.values()) {
       if (st.status === "translated") translated += 1;
       else if (st.status === "wordless") wordless += 1;
       else if (st.status === "upscaled") upscaled += 1;
-      else if (st.status === "error") failed += 1;
+      else if (st.status === "error" && st.failedOperation) {
+        failed[st.failedOperation] += 1;
+      }
     }
     return {
       total,
       translated,
       wordless,
       upscaled,
-      failed,
+      failed: failed.translate + failed.upscale,
+      failedByOperation: failed,
       done: translated + wordless,
       processed: translated + wordless + upscaled,
     };
@@ -733,6 +747,7 @@ export function MangaStudioApp(): preact.JSX.Element {
               ...prev,
               status: "translating",
               error: undefined,
+              failedOperation: undefined,
             }));
           },
           onPageDone: (idx, outcome) => {
@@ -780,6 +795,7 @@ export function MangaStudioApp(): preact.JSX.Element {
             updatePageState(idx, (prev) => ({
               ...prev,
               status: "error",
+              failedOperation: "translate",
               error,
             }));
           },
@@ -867,7 +883,9 @@ export function MangaStudioApp(): preact.JSX.Element {
   const runUpscaleIndices = useCallback(
     async (indices: number[], options: { singlePage?: boolean } = {}) => {
       const currentBook = bookRef.current;
-      const uniqueIndices = Array.from(new Set(indices));
+      const uniqueIndices = Array.from(new Set(indices)).filter(
+        (idx) => !hasTranslation(pageStatesRef.current.get(idx)),
+      );
       if (!currentBook || !uniqueIndices.length) return;
       if (options.singlePage) {
         if (
@@ -922,6 +940,7 @@ export function MangaStudioApp(): preact.JSX.Element {
               ...prev,
               status: "upscaling",
               error: undefined,
+              failedOperation: undefined,
             }));
           },
           onPageDone: (idx, outcome) => {
@@ -982,6 +1001,7 @@ export function MangaStudioApp(): preact.JSX.Element {
             updatePageState(idx, (prev) => ({
               ...prev,
               status: "error",
+              failedOperation: "upscale",
               error,
             }));
           },
@@ -1108,7 +1128,7 @@ export function MangaStudioApp(): preact.JSX.Element {
       .map((p) => p.index)
       .filter((idx) => {
         const st = pageStatesRef.current.get(idx);
-        return !st || (st.status !== "translated" && st.status !== "upscaled");
+        return !hasTranslation(st) && st?.status !== "upscaled";
       });
     if (!pendingIndices.length) {
       setNotice({
@@ -1121,7 +1141,7 @@ export function MangaStudioApp(): preact.JSX.Element {
     void runUpscaleIndices(pendingIndices, { singlePage: false });
   }, [book, locale, runUpscaleIndices]);
 
-  const handleRetryFailed = useCallback(() => {
+  const handleRetryFailed = useCallback((operation: "translate" | "upscale") => {
     if (
       !book ||
       batchAbortRef.current !== null ||
@@ -1131,11 +1151,15 @@ export function MangaStudioApp(): preact.JSX.Element {
     }
     const failedIndices = book.pages
       .map((p) => p.index)
-      .filter((idx) => pageStatesRef.current.get(idx)?.status === "error");
+      .filter((idx) => {
+        const state = pageStatesRef.current.get(idx);
+        return state?.status === "error" && state.failedOperation === operation;
+      });
     if (!failedIndices.length) return;
     setNotice(null);
-    void runTranslationIndices(failedIndices, { bypassCache: true });
-  }, [book, runTranslationIndices]);
+    if (operation === "upscale") void runUpscaleIndices(failedIndices);
+    else void runTranslationIndices(failedIndices, { bypassCache: true });
+  }, [book, runTranslationIndices, runUpscaleIndices]);
 
   const handleCancelBatch = useCallback(() => {
     const activeBatch = batchAbortRef.current;
@@ -1226,6 +1250,13 @@ export function MangaStudioApp(): preact.JSX.Element {
     }));
   }, [activeIndex, updatePageState]);
 
+  const renderOptions = useMemo<LocalRenderOptions>(() => ({
+    dir: config?.manga?.direction ?? "vertical",
+    fontFamily: config?.manga?.fontFamily ?? "default",
+    customFont: config?.manga?.customFont ?? "",
+    fontScale: config?.manga?.fontScale ?? 1.0,
+  }), [config?.manga]);
+
   const handleLocalRerender = useCallback(async () => {
     const targetBook = bookRef.current;
     const targetIndex = activeIndex;
@@ -1254,23 +1285,24 @@ export function MangaStudioApp(): preact.JSX.Element {
       const result = await rerenderPageWithBubbles(
         baseDataUrl,
         boxesSnapshot,
-        {
-          dir: config?.manga?.direction ?? "vertical",
-          fontFamily: config?.manga?.fontFamily ?? "default",
-          customFont: config?.manga?.customFont ?? "",
-          fontScale: config?.manga?.fontScale ?? 1.0,
-          upscaledBaseDataUrl: state.upscaledBaseDataUrl,
-        },
+        renderOptions,
       );
       if (bookRef.current?.bookId !== targetBookId) return;
 
-      updatePageState(targetIndex, (prev) => ({
-        ...prev,
-        status: "translated",
-        translatedDataUrl: result.dataUrl,
-        translatedCount: result.renderedCount,
-        dirty: false,
-      }));
+      updatePageState(targetIndex, (prev) => {
+        // A new translation replaces the original boxes. Edits made during
+        // image decoding replace only editableBoxes and still need rendering.
+        if (prev.initialEditableBoxes !== state.initialEditableBoxes || prev.status !== state.status) {
+          return prev;
+        }
+        return {
+          ...prev,
+          status: "translated",
+          translatedDataUrl: result.dataUrl,
+          translatedCount: result.renderedCount,
+          dirty: prev.editableBoxes !== state.editableBoxes,
+        };
+      });
       if (activeIndexRef.current === targetIndex) {
         setViewMode("translated");
       }
@@ -1290,10 +1322,7 @@ export function MangaStudioApp(): preact.JSX.Element {
     }
   }, [
     activeIndex,
-    config?.manga?.customFont,
-    config?.manga?.direction,
-    config?.manga?.fontFamily,
-    config?.manga?.fontScale,
+    renderOptions,
     locale,
     rerendering,
     updatePageState,
@@ -1319,6 +1348,7 @@ export function MangaStudioApp(): preact.JSX.Element {
           pageStatesRef.current,
           format,
           {
+            renderOptions,
             onProgress: (done, total) => {
               if (bookRef.current?.bookId !== targetBookId) return;
               setNotice({
@@ -1352,7 +1382,7 @@ export function MangaStudioApp(): preact.JSX.Element {
         setExporting(false);
       }
     },
-    [exporting, locale],
+    [exporting, locale, renderOptions],
   );
 
   // Keyboard navigation & Alt-key original peek
@@ -1491,6 +1521,8 @@ export function MangaStudioApp(): preact.JSX.Element {
     batchRunning ||
     activeState.status === "translating" ||
     activeState.status === "upscaling";
+  const protectTranslation = hasTranslation(activeState);
+  const retryUpscale = activeState.failedOperation === "upscale";
 
   const highlightedBubble = useMemo(
     () =>
@@ -1723,15 +1755,25 @@ export function MangaStudioApp(): preact.JSX.Element {
             </>
           )}
 
-          {!batchRunning && summaryStats.failed > 0 && (
-            <button
-              type="button"
-              class="ui-button ui-button-secondary"
-              onClick={handleRetryFailed}
-            >
-              {studioT("retryFailed", { count: summaryStats.failed }, locale)}
-            </button>
-          )}
+          {!batchRunning && (["translate", "upscale"] as const).map((operation) => {
+            const count = summaryStats.failedByOperation[operation];
+            if (!count) return null;
+            return (
+              <button
+                key={operation}
+                id={`studio-retry-${operation}`}
+                type="button"
+                class="ui-button ui-button-secondary"
+                onClick={() => handleRetryFailed(operation)}
+              >
+                {studioT(
+                  operation === "upscale" ? "retryUpscale" : "retryTranslation",
+                  { count },
+                  locale,
+                )}
+              </button>
+            );
+          })}
 
           <div class="studio-export-group" role="group">
             <button
@@ -2075,7 +2117,8 @@ export function MangaStudioApp(): preact.JSX.Element {
                   id="studio-upscale-page"
                   type="button"
                   class="ui-button ui-button-secondary studio-upscale-page-btn"
-                  disabled={activePageBusy}
+                  disabled={activePageBusy || protectTranslation}
+                  title={protectTranslation ? studioT("upscaleProtected", {}, locale) : undefined}
                   onClick={handleSinglePageUpscale}
                 >
                   {activeState.status === "upscaling"
@@ -2096,9 +2139,9 @@ export function MangaStudioApp(): preact.JSX.Element {
                     type="button"
                     class="ui-button ui-button-danger"
                     disabled={activePageBusy}
-                    onClick={() => handleSinglePageTranslate(true)}
+                    onClick={retryUpscale ? handleSinglePageUpscale : () => handleSinglePageTranslate(true)}
                   >
-                    {studioT("forceRetranslate", {}, locale)}
+                    {studioT(retryUpscale ? "upscalePage" : "forceRetranslate", {}, locale)}
                   </button>
                 </div>
               )}
@@ -2109,60 +2152,56 @@ export function MangaStudioApp(): preact.JSX.Element {
                 </div>
               ) : displaySrc ? (
                 <>
-                  <div class="studio-page-frame">
-                    <img
-                      src={displaySrc}
-                      alt={book.pages[activeIndex]?.name ?? ""}
-                      class={`studio-page-img${
-                        zoom === "fit"
-                          ? inspectorOpen
-                            ? " studio-page-img-fit"
-                            : " studio-page-img-fit-wide"
-                          : ""
-                      }`}
-                      style={
-                        zoom === "fit" || !naturalSize?.w
-                          ? undefined
-                          : {
-                              width: `${Math.round(naturalSize.w * zoom)}px`,
-                              height: "auto",
-                            }
-                      }
-                      onLoad={(e) => {
-                        const img = e.currentTarget;
-                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                          setNaturalSize({
-                            w: img.naturalWidth,
-                            h: img.naturalHeight,
-                          });
+                  <div class={zoom === "fit" ? "studio-page-slot-fit" : "studio-page-slot"}>
+                    <div class="studio-page-frame">
+                      <img
+                        src={displaySrc}
+                        alt={book.pages[activeIndex]?.name ?? ""}
+                        class="studio-page-img"
+                        style={
+                          zoom === "fit" || !naturalSize?.w
+                            ? undefined
+                            : {
+                                width: `${Math.round(naturalSize.w * zoom)}px`,
+                                height: "auto",
+                              }
                         }
-                      }}
-                    />
+                        onLoad={(e) => {
+                          const img = e.currentTarget;
+                          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            setNaturalSize({
+                              w: img.naturalWidth,
+                              h: img.naturalHeight,
+                            });
+                          }
+                        }}
+                      />
 
-                    {highlightedBubble &&
-                      naturalSize &&
-                      naturalSize.w > 0 &&
-                      naturalSize.h > 0 && (
-                        <div class="studio-bubble-overlay-layer">
-                          <div
-                            class="studio-bubble-highlight"
-                            style={computeBubbleHighlightStyle(
-                              highlightedBubble,
-                              naturalSize,
-                              Boolean(
-                                activeState.upscaled && effectiveShowOriginal,
-                              ),
-                            )}
-                          >
-                            <span class="studio-bubble-highlight-tag">
-                              #
-                              {activeState.editableBoxes.findIndex(
-                                (b) => b.id === highlightedBubble.id,
-                              ) + 1}
-                            </span>
+                      {highlightedBubble &&
+                        naturalSize &&
+                        naturalSize.w > 0 &&
+                        naturalSize.h > 0 && (
+                          <div class="studio-bubble-overlay-layer">
+                            <div
+                              class="studio-bubble-highlight"
+                              style={computeBubbleHighlightStyle(
+                                highlightedBubble,
+                                naturalSize,
+                                Boolean(
+                                  activeState.upscaled && effectiveShowOriginal,
+                                ),
+                              )}
+                            >
+                              <span class="studio-bubble-highlight-tag">
+                                #
+                                {activeState.editableBoxes.findIndex(
+                                  (b) => b.id === highlightedBubble.id,
+                                ) + 1}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
+                    </div>
                   </div>
 
                   {activeState.translatedDataUrl && (

@@ -72,7 +72,8 @@
   - 完整接入 Chrome 原生 `_locales`（默认简体中文，英文浏览器自动切英文），并在设置页顶部提供 **一键 `中 / EN` 切换**（覆盖 Popup、设置全 9 页、侧边栏、本地漫画工作台、EPUB 翻译器、PDF 阅读器、本地字幕工具页与页面浮层）。
 - **原生底栏视频双语字幕、实时会议字幕 + 按需 Whisper ASR**：
   - **原生底部控制栏集成（零遮挡画面）**：直接嵌入 YouTube、Vimeo、B 站、Video.js（Udemy / Coursera）、Twitch、Plyr 与 JW Player 底部控制栏；通用 HTML5 `<video>` 使用仅在鼠标移动时浮现的右下边缘自动隐藏药丸；内置 **200 个视频站字幕适配器**（YouTube / Netflix / Disney+ / Twitch / Crunchyroll / Coursera / Udemy / 巴哈姆特动画疯等）及实时会议双语字幕（Google Meet / Zoom / Teams 等），完整兼容 WebVTT / SRT / ASS / TTML / JSON3 / XML；
-  - **底栏快捷悬浮菜单**：悬停、右键或长按底栏字幕图标，即可实时切换 `双语` / `仅译文` / `仅原文`、调节字号（`12–48px`）、开关字幕、导出双语 `.srt` 或强制启动 Whisper ASR；
+  - **字幕字号自适应**：原文和译文默认随播放器大小同步缩放。以 1280 × 720 播放器为基准，可在「设置 → 视频字幕 → 字幕外观细节」关闭自适应，恢复固定字号。
+  - **底栏快捷悬浮菜单**：悬停、右键或长按底栏字幕图标，即可实时切换 `双语` / `仅译文` / `仅原文`、调节基础字号（`10–72px`）、开关字幕、导出双语 `.srt` 或强制启动 Whisper ASR；
   - **原生 CC 优先、Whisper ASR 兜底**：单击开关当前字幕；关闭状态下优先探测并开启原生 CC，无原生字幕时自动回退至本地 `yt-dlp` + Whisper ASR（按住 `Shift` 单击或在快捷菜单中可强制启用 ASR；本地 `native-asr` 仅按需拉起，0 常驻后台进程）；
   - **可逆隐藏原生字幕与播放期保护**：双语/译文字幕激活时自动隐藏播放器原生字幕避免双层重影（关闭后恢复），自动跳过同语种音轨（含繁体中文 → 简体中文），保护 YouTube 插播广告期间的字幕会话，支持 HLS 增量直播流并实现首句译文即时渲染；
   - **快捷键**：`Alt+Shift+S`（字幕显隐切换）、`Alt+[` / `Alt+]` / `Alt+\`（无损实时调轴，不重调 LLM）、`Alt+Shift+D`（导出 UTF-8 BOM 双语 `.srt`）。
@@ -111,13 +112,13 @@
 ### 1. 安装扩展（桌面 Chrome / Edge & 安卓手机 / 平板）
 
 **桌面端（Chrome / Edge）**：
-1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.1.zip` 并解压到本地固定目录（之后不要删除该目录）。
+1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.2.zip` 并解压到本地固定目录（之后不要删除该目录）。
 2. 打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择解压后的目录即可。
 
 **安卓手机 / 平板（通用触屏适配）**：
-- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.1.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
-- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.1.zip` 或 `.crx` 离线加载。
+- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.2.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
+- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.2.zip` 或 `.crx` 离线加载。
 - 触屏操作：单击悬浮球翻译、**长按悬浮球**展开快捷菜单（也可在 `设置 → 基本` 开启悬浮条底部 **`···` 菜单按钮** 与 **`2×` 超分快捷按钮**）、已翻漫画图**双击**切换原图对比、弹窗点 **文本** 自动在新标签页打开文本快译；手机/平板运行时会自动收敛漫画并发（手机上限 3、平板上限 5）防爆内存，且可从电脑端导出配置 JSON 一键导入。
 
 如需从源码构建（Node.js 20+ / pnpm）：
@@ -126,7 +127,7 @@
 git clone https://github.com/RAMU324E/byok-translate.git
 cd byok-translate
 corepack pnpm install
-corepack pnpm pack:release   # 构建 dist/ 并生成 .zip 与签名 .crx
+corepack pnpm pack:release   # 独立构建到 dist-release/ 并生成 .zip 与签名 .crx
 ```
 
 构建产物输出至 `dist/`，在浏览器加载该目录即可。
@@ -135,8 +136,8 @@ corepack pnpm pack:release   # 构建 dist/ 并生成 .zip 与签名 .crx
 
 > **请勿卸载旧版本**——直接覆盖更新即可保留全部 API Key、术语表、站点规则与本地缓存。
 
-- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.1.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
-- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.1.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
+- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.2.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
+- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.2.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ### 2. 配置自己的 API Key
 
@@ -150,7 +151,7 @@ corepack pnpm pack:release   # 构建 dist/ 并生成 .zip 与签名 .crx
 - **网页双语**：点右侧悬浮球或按 `Alt+A`（主内容）/ `Alt+W`（整页），按 `Alt+T` 切换双语 / 仅译文；选中文字可流式查词翻译，普通输入框及 `contenteditable` 区域连按三空格或 `//zh 文本` 回车可自动中↔英互译；可在 `设置 → 术语表` 导入沉浸式翻译 JSON / CSV 术语表。
 - **漫画 / 图片与 2× 超分**：打开漫画章节页点右侧 **`M`** 按钮或按 `Alt+M` 整章并发翻译，**离线 3 档 2× 超分**（`轻量` / `去噪` / `彩漫`）与翻译完全解耦，可单独为中文漫画开启或在悬浮球菜单 / `2×` 快捷按钮 / Popup 随手切换；支持导出整话译图 PDF / ZIP；任意网页图片 **右键 → 翻译图片 / 还原图片** 或 **强制重翻此图（跳过缓存）**（或在点选翻译条开启 **跳过缓存**）；悬停按住 `Alt` 瞬切原图；翻错了可在 Popup 底部点 **清30分缓存** 重翻；自建或小众漫画站可在 **设置 → 漫画 / 图片 → 站点白名单** 每行填域名（支持 `*.example.com`、`:port`、`/path/*` 与 `-排除规则`）。
 - **本地漫画 / 扫描 PDF / EPUB**：点击 Popup 左下角 **更多**，即可打开 **本地漫画 / 扫描 PDF 工作台**（支持仅 2× 超分、本地 0 API 气泡精修与导出 `.pdf`/`.cbz`）、**翻译本地 EPUB**、**翻译本地 PDF** 与 **翻译字幕文件**。
-- **视频字幕**：在 YouTube / Vimeo / B 站 / Video.js（Udemy / Coursera）/ Twitch / Plyr / JW Player 底部控制栏（通用 HTML5 `<video>` 为右下边缘自动隐藏药丸）直接单击字幕图标开关双语字幕（原生 CC 优先，无原生字幕时回退本地 `yt-dlp` + Whisper ASR；`Shift+单击` 强制 ASR）；悬停、右键或长按底栏图标展开快捷菜单，实时切换 `双语` / `仅译文` / `仅原文`、调节字号（`12–48px`）、导出双语 `.srt` 或强制 Whisper ASR。无字幕外语视频可选从 GitHub 源码仓库的 `native-asr/` 目录运行 `native-asr/install-native-host.bat` 并在 **设置 → 视频字幕** 填入 Groq / OpenAI Whisper Key。
+- **视频字幕**：在 YouTube / Vimeo / B 站 / Video.js（Udemy / Coursera）/ Twitch / Plyr / JW Player 底部控制栏（通用 HTML5 `<video>` 为右下边缘自动隐藏药丸）直接单击字幕图标开关双语字幕（原生 CC 优先，无原生字幕时回退本地 `yt-dlp` + Whisper ASR；`Shift+单击` 强制 ASR）；悬停、右键或长按底栏图标展开快捷菜单，实时切换 `双语` / `仅译文` / `仅原文`、调节基础字号（`10–72px`）、导出双语 `.srt` 或强制 Whisper ASR。无字幕外语视频可选从 GitHub 源码仓库的 `native-asr/` 目录运行 `native-asr/install-native-host.bat` 并在 **设置 → 视频字幕** 填入 Groq / OpenAI Whisper Key。
 
 ---
 

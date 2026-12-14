@@ -40,6 +40,7 @@
   const MEMORY_TTL_MS = 10 * 60 * 1000;
   let fallbackAutoSeq = 1;
   let visionDbPromise = null;
+  let visionCacheGeneration = 0;
 
   /**
    * 归一化单页翻页站点的章节记忆分桶键（仅用于跨页角色记忆，不影响任何图像指纹缓存）：
@@ -83,8 +84,8 @@
     }
   }
 
-  function _getChapterBucket(pageUrl, createIfMissing = false) {
-    const key = normalizeChapterBucketKey(pageUrl);
+  function _getChapterBucket(meta, createIfMissing = false) {
+    const key = normalizeChapterBucketKey(meta?.pageUrl) + "\n" + (meta?.memoryScope || "");
     let bucket = chapterMemories.get(key);
     if (!bucket && createIfMissing) {
       bucket = { map: new Map(), ts: Date.now() };
@@ -121,7 +122,7 @@
     }
     if (!entries.length) return;
     const summary = entries.map((e) => `${e.orig} => ${e.zh}`).join(" ; ");
-    const bucket = _getChapterBucket(meta?.pageUrl, true);
+    const bucket = _getChapterBucket(meta, true);
     const hasOrder = typeof meta?.pageOrder === "number" && meta.pageOrder >= 0;
     const ord = hasOrder ? meta.pageOrder : 1000000 + fallbackAutoSeq++;
     bucket.map.set(ord, { order: ord, ts: now, summary, entries });
@@ -135,7 +136,7 @@
 
   function getRecentMemoryPages(meta = null) {
     const now = Date.now();
-    const bucket = _getChapterBucket(meta?.pageUrl, false);
+    const bucket = _getChapterBucket(meta, false);
     if (!bucket || !bucket.map.size) return [];
     const hasOrder = typeof meta?.pageOrder === "number" && meta.pageOrder >= 0;
     const eligible = [];
@@ -215,7 +216,7 @@
     return `\n【用户指定术语表与角色译名（必须严格优先采用，不可自行改译或加括号注释）】：\n${body}\n`;
   }
 
-  function hashGlossaryText(raw) {
+  function hashText(raw) {
     const s = String(raw || "").trim();
     if (!s) return "0";
     let h = 0x811c9dc5;
@@ -228,7 +229,7 @@
   /**
    * 计算画布的轻量级图像指纹（64x64 6-bit 灰度 + 宽高 + 候选框几何签名 + 模型 + 目标语言 + 推理强度 + 术语表哈希）
    */
-  function computeCanvasCacheKey(ctx, boxListOrCount, visionModel, targetLang, reasoningEffort, glossaryRaw) {
+  function computeCanvasCacheKey(ctx, boxListOrCount, visionModel, targetLang, reasoningEffort, glossaryRaw, serviceScope = "") {
     let thumb = null;
     try {
       const cw = ctx.canvas.width || 0;
@@ -262,8 +263,8 @@
         boxCount = Number(boxListOrCount) || 0;
       }
       const eff = String(reasoningEffort || "medium");
-      const gHash = hashGlossaryText(glossaryRaw);
-      return `v8:${cw}x${ch}:${boxCount}:${boxHash.toString(36)}:${visionModel}:${targetLang}:${eff}:${gHash}:${h1.toString(36)}_${h2.toString(36)}`;
+      const gHash = hashText(glossaryRaw);
+      return `v9:${serviceScope}:${cw}x${ch}:${boxCount}:${boxHash.toString(36)}:${visionModel}:${targetLang}:${eff}:${gHash}:${h1.toString(36)}_${h2.toString(36)}`;
     } catch (_) {
       return "";
     } finally {
@@ -359,14 +360,14 @@
     });
   }
 
-  async function setCachedVisionResult(key, items, extras) {
+  async function setCachedVisionResult(key, items, extras, generation) {
     if (!key) return;
     const hasUseful =
       (Array.isArray(items) && items.some(Boolean)) ||
       (Array.isArray(extras) && extras.length > 0);
     if (!hasUseful) return;
     const db = await openVisionCacheDb();
-    if (!db) return;
+    if (!db || generation !== visionCacheGeneration) return;
     return new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -409,6 +410,7 @@
    * and clear in-memory `chapterMemories`.
    */
   async function purgeVisionCache(maxAgeMs = 0) {
+    visionCacheGeneration++;
     chapterMemories.clear();
     const db = await openVisionCacheDb();
     if (!db) return { ok: true, removed: 0 };
@@ -1605,6 +1607,7 @@
   }
 
   async function recognizeWithVisionLLM(ctx, boxes, iouFn, meta = null) {
+    const generation = visionCacheGeneration;
     try {
       const boxList = Array.isArray(boxes) ? boxes : [];
       const cfg = meta?.visionCfg || (await getByokVisionConfig());
@@ -1618,12 +1621,16 @@
       const glossaryHint = formatGlossaryHint(parseMangaGlossary(glossaryRaw));
 
       const visionModel = model;
+      // 同名模型可由不同服务提供。只记录端点指纹，按语言和术语表隔离跨页记忆。
+      const serviceScope = hashText(JSON.stringify([cfg.serviceId, providerKind, apiUrl]));
+      const memoryScope = JSON.stringify([serviceScope, visionModel, targetLang, effort, hashText(glossaryRaw)]);
+      meta = { ...meta, memoryScope };
 
       // 优先查持久化缓存，命中直接返回零消耗（强制重翻 bypassCache 时跳过读取，成功后覆写）
       const bypassCache = Boolean(meta?.bypassCache);
-      const cacheKey = computeCanvasCacheKey(ctx, boxList, visionModel, targetLang, effort, glossaryRaw);
+      const cacheKey = computeCanvasCacheKey(ctx, boxList, visionModel, targetLang, effort, glossaryRaw, serviceScope);
       const cached = bypassCache ? null : await getCachedVisionResult(cacheKey, boxList);
-      if (cached) {
+      if (cached && generation === visionCacheGeneration) {
         pushPageMemory((cached.items || []).filter(Boolean), meta);
         return { ...cached, fromCache: true };
       }
@@ -1792,7 +1799,7 @@
               });
             }
           }
-          pushPageMemory(res.out.filter(Boolean), task.sliceMeta);
+          if (generation === visionCacheGeneration) pushPageMemory(res.out.filter(Boolean), task.sliceMeta);
         }
         allBatchesFailed = sliceTasks.length > 0 && failedSliceCount === sliceTasks.length;
       } else {
@@ -1819,6 +1826,7 @@
           : null
       );
       const shouldCache =
+        generation === visionCacheGeneration &&
         !hadFailedBatch &&
         (boxList.length > 0
           ? validTranslatedCount >= Math.max(1, Math.ceil(boxList.length * 0.4))
@@ -1826,7 +1834,7 @@
 
       if (shouldCache) {
         pushPageMemory(cacheItems.filter(Boolean), meta);
-        await setCachedVisionResult(cacheKey, cacheItems, extras).catch(() => {});
+        await setCachedVisionResult(cacheKey, cacheItems, extras, generation).catch(() => {});
       }
       const pTag = meta && typeof meta.pageOrder === "number" && meta.pageOrder >= 0 ? `p${Math.floor(meta.pageOrder) + 1}` : "single";
       emitByokLog(

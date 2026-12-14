@@ -15,12 +15,16 @@ export interface BilingualSubtitleCue extends SubtitleCue {
 export type SubtitleDisplayMode = "dual" | "translation-only" | "source-only";
 export type SubtitlePosition = "top" | "center" | "bottom";
 
+export const SUBTITLE_FONT_SIZE_MIN = 10;
+export const SUBTITLE_FONT_SIZE_MAX = 72;
+
 /** Persisted subtitle settings requested by workstream H. */
 export interface SubtitleConfig {
   enabled: boolean;
   youtube: boolean;
   preTranslation: boolean;
   fontSize: number;
+  autoScaleFont: boolean;
   sourceColor: string;
   translationColor: string;
   backgroundColor: string;
@@ -43,6 +47,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   youtube: true,
   preTranslation: true,
   fontSize: 24,
+  autoScaleFont: true,
   sourceColor: "#ffffff",
   translationColor: "#ffffff",
   backgroundColor: "#080808",

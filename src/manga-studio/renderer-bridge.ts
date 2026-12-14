@@ -51,6 +51,7 @@ export interface StudioPageState {
   initialEditableBoxes: EditableBubbleBox[];
   dirty: boolean;
   error?: string;
+  failedOperation?: "translate" | "upscale";
 }
 
 export interface BackgroundMangaTranslateResponse {
@@ -1034,6 +1035,7 @@ function mimeToExtension(mime: string): string {
 export interface StudioExportOptions {
   onProgress?: (done: number, total: number) => void;
   convertPage?: (dataUrl: string) => Promise<JpegPageData>;
+  renderOptions?: Omit<LocalRenderOptions, "upscaledBaseDataUrl">;
   now?: Date;
 }
 
@@ -1062,19 +1064,29 @@ export async function exportStudioBook(
 
   let translatedPageCount = 0;
 
+  // Include pending edits even after switching pages. Render only the current
+  // export page, without changing the preview or retaining more data URLs.
+  const getPageImage = async (index: number): Promise<string> => {
+    const state = pageStates.get(index);
+    if (state?.dirty && state.editableBoxes.length) {
+      const base = state.upscaledBaseDataUrl || (await book.loadPageDataUrl(index));
+      const result = await rerenderPageWithBubbles(base, state.editableBoxes, options.renderOptions);
+      translatedPageCount++;
+      return result.dataUrl;
+    }
+    if (state?.translatedDataUrl) {
+      translatedPageCount++;
+      return state.translatedDataUrl;
+    }
+    return book.loadPageDataUrl(index);
+  };
+
   if (format === "pdf") {
     const totalSteps = total * 2;
     const exportPages: Array<{ dataUrl: string }> = [];
     try {
       for (let i = 0; i < total; i++) {
-        const state = pageStates.get(i);
-        if (state?.translatedDataUrl) {
-          exportPages.push({ dataUrl: state.translatedDataUrl });
-          translatedPageCount += 1;
-        } else {
-          const origDataUrl = await book.loadPageDataUrl(i);
-          exportPages.push({ dataUrl: origDataUrl });
-        }
+        exportPages.push({ dataUrl: await getPageImage(i) });
         options.onProgress?.(i + 1, totalSteps);
       }
 
@@ -1100,14 +1112,7 @@ export async function exportStudioBook(
   const padWidth = Math.max(3, String(total).length);
   const zipEntries: ZipEntryInput[] = [];
   for (let i = 0; i < total; i++) {
-    const state = pageStates.get(i);
-    let dataUrl: string;
-    if (state?.translatedDataUrl) {
-      dataUrl = state.translatedDataUrl;
-      translatedPageCount += 1;
-    } else {
-      dataUrl = await book.loadPageDataUrl(i);
-    }
+    const dataUrl = await getPageImage(i);
     const { mime, bytes } = decodeDataUrlBytes(dataUrl);
     const ext = mimeToExtension(mime);
     zipEntries.push({

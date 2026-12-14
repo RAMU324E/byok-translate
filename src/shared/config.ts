@@ -6,7 +6,12 @@ import {
   DEFAULT_INPUT_LANGUAGE_ALIASES,
 } from "./k-types";
 import { LANGUAGE_CODES } from "./lang";
-import { DEFAULT_SUBTITLE_CONFIG, type SubtitleConfig } from "./subtitle-types";
+import {
+  DEFAULT_SUBTITLE_CONFIG,
+  SUBTITLE_FONT_SIZE_MAX,
+  SUBTITLE_FONT_SIZE_MIN,
+  type SubtitleConfig,
+} from "./subtitle-types";
 import type { Config, ConfigPatch, Rule, ServiceConfig } from "./types";
 
 /** Current persisted configuration format. */
@@ -296,7 +301,8 @@ const subtitleObjectSchema = z.object({
   enabled: z.boolean().default(true),
   youtube: z.boolean().default(true),
   preTranslation: z.boolean().default(true),
-  fontSize: z.number().min(10).max(72).default(24),
+  fontSize: z.number().min(SUBTITLE_FONT_SIZE_MIN).max(SUBTITLE_FONT_SIZE_MAX).default(24),
+  autoScaleFont: z.boolean().default(true),
   sourceColor: z
     .string()
     .regex(/^#[0-9a-f]{6}$/i)

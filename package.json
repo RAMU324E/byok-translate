@@ -1,13 +1,13 @@
 {
   "name": "byok-translate",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "pack:release": "vite build && node scripts/pack-crx.mjs",
+    "pack:release": "vite build --outDir dist-release && node scripts/pack-crx.mjs --release",
     "e2e": "pnpm build && playwright test",
     "test": "vitest run",
     "lint": "eslint .",

@@ -72,7 +72,8 @@
   - Native Chrome `_locales` support plus a **one-click `中 / EN` toggle** in the Options header that switches Popup, all 9 Options tabs, Side Panel, Local Manga Studio, EPUB Translator, PDF reader, Subtitle File translator, and page overlays cleanly.
 - **Native Bottom-Bar Video Subtitles, Live Meeting Captions & On-Demand Whisper ASR**:
   - **Native Bottom Control Bar Integration (Zero Video Obstruction)**: Embedded directly into YouTube, Vimeo, Bilibili, Video.js (Udemy / Coursera), Twitch, Plyr, and JW Player bottom control bars; generic HTML5 `<video>` uses an auto-hiding bottom-right edge pill that only appears on pointer movement. Built-in adapters cover **200 video subtitle sites** (YouTube, Netflix, Disney+, Twitch, Crunchyroll, Coursera, Udemy, etc.) plus **live meeting bilingual captions** (Google Meet, Zoom, Microsoft Teams, etc.), supporting WebVTT / SRT / ASS / TTML / JSON3 / XML.
-  - **Quick Popover Menu**: Hover, right-click, or long-press the bottom-bar subtitle icon to switch **Bilingual** / **Translation** / **Original** live, adjust font size (`12–48px`), toggle subtitles, export bilingual `.srt`, or force Whisper ASR.
+  - **Adaptive subtitle size**: Both lines scale with the player by default, using 1280 × 720 as the reference size. Turn this off under **Options → Video subtitles → Subtitle appearance** to keep a fixed font size.
+  - **Quick Popover Menu**: Hover, right-click, or long-press the bottom-bar subtitle icon to switch **Bilingual** / **Translation** / **Original** live, adjust the base font size (`10–72px`), toggle subtitles, export bilingual `.srt`, or force Whisper ASR.
   - **Native CC First, Whisper ASR Fallback**: Single click toggles active subtitles; when off, probes and enables existing native CC first before falling back to local `yt-dlp` + Whisper ASR (`Shift+Click` or the popover menu forces ASR; the local `native-asr` helper launches strictly on demand with zero background daemon).
   - **Reversible Native Caption Hiding & Playback Guards**: Automatically suppresses native player captions while active to prevent double subtitles (restored on disable), skips same-language tracks (including Traditional → Simplified Chinese), protects active sessions across YouTube mid-roll ads, supports HLS incremental live streams, and renders the first translated cue immediately.
   - **Shortcuts**: `Alt+Shift+S` (toggle visibility), `Alt+[` / `Alt+]` / `Alt+\` (lossless real-time offset without re-calling the LLM), `Alt+Shift+D` (export UTF-8 BOM bilingual `.srt`).
@@ -111,13 +112,13 @@
 ### 1. Install the Extension (Desktop Chrome / Edge & Android Phone / Tablet)
 
 **Desktop (Chrome / Edge)**:
-1. Download `byok-translate-v0.4.1.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
+1. Download `byok-translate-v0.4.2.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
-- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.1.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
-- **Mises / Lemur Browser**: Load `byok-translate-v0.4.1.zip` or `.crx` directly from the browser's extensions page.
+- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.2.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
+- **Mises / Lemur Browser**: Load `byok-translate-v0.4.2.zip` or `.crx` directly from the browser's extensions page.
 - Touch tips: Tap the edge dock to translate, **long-press the edge dock** for the quick menu (or enable the tap-to-open **`···` menu button** and **`2×` upscale quick button** under `Options → General`), **double-tap** any translated manga image to toggle the original, and tap **Text** in the popup to open quick translation in a mobile tab. Mobile manga concurrency is automatically capped (3 on phones, 5 on tablets) to prevent OOM kills.
 
 Or build from source (requires Node.js 20+ and pnpm via `corepack`):
@@ -126,7 +127,7 @@ Or build from source (requires Node.js 20+ and pnpm via `corepack`):
 git clone https://github.com/RAMU324E/byok-translate.git
 cd byok-translate
 corepack pnpm install
-corepack pnpm pack:release   # builds dist/ plus POSIX .zip and signed .crx
+corepack pnpm pack:release   # builds in dist-release/ and creates a POSIX .zip and signed .crx
 ```
 
 Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
@@ -135,8 +136,8 @@ Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
 
 > **Do NOT uninstall the old version** — overwriting preserves all API keys, glossaries, site rules, and local caches.
 
-- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.1.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
-- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.1.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
+- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.2.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
+- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.2.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
 
 ### 2. Configure Your API Key
 
@@ -150,7 +151,7 @@ Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
 - **Web**: Click the floating dock button or press `Alt+A` (main content) / `Alt+W` (full page), `Alt+T` for bilingual / translation-only; select text for streaming dictionary lookup, or triple-space / `//zh <text>` + Enter inside standard inputs and `contenteditable` editors; import Immersive Translate JSON / CSV glossaries under `Options → Glossary`.
 - **Manga, Images & 2× Upscale**: Open a manga chapter and click **`M`** (or press `Alt+M`) for concurrent chapter translation; **3-tier offline 2× super-resolution** (`Fast` / `Clean` / `Color`) is fully decoupled from translation so you can upscale Chinese manga standalone or toggle independently via the dock menu, `2×` quick button, or Popup. Export translated chapters to PDF / ZIP from the dock menu; right-click any web image for **Translate / Restore image** or **Force re-translate image (bypass cache)** (or enable **Bypass cache** in the picker); hold `Alt` while hovering to peek at the original; use **Clear 30m cache** in Popup to retry; add custom manga domains under **Options → Manga / Image**.
 - **Local Manga / Scanned PDF / EPUB**: Open **More** at the bottom-left of Popup to launch **Local Manga / Scanned PDF Studio** (with Upscale 2× Only, zero-API bubble editing & `.pdf`/`.cbz` export), **Translate Local EPUB**, **Translate Local PDF**, or **Translate subtitle file**.
-- **Video Subtitles**: Click the subtitle icon embedded in the bottom control bar of YouTube, Vimeo, Bilibili, Video.js (Udemy / Coursera), Twitch, Plyr, or JW Player (or the auto-hiding bottom-right pill on generic HTML5 `<video>`) to toggle subtitles — probes native CC first and falls back to local `yt-dlp` + Whisper ASR (`Shift+Click` forces ASR). Hover, right-click, or long-press the icon to switch **Bilingual** / **Translation** / **Original**, adjust font size (`12–48px`), export bilingual `.srt`, or force ASR. For captionless foreign videos on Windows, run `native-asr/install-native-host.bat` from the GitHub source repository (`native-asr/` folder) once and enter a Groq / OpenAI Whisper key under **Options → Video subtitles**.
+- **Video Subtitles**: Click the subtitle icon embedded in the bottom control bar of YouTube, Vimeo, Bilibili, Video.js (Udemy / Coursera), Twitch, Plyr, or JW Player (or the auto-hiding bottom-right pill on generic HTML5 `<video>`) to toggle subtitles — probes native CC first and falls back to local `yt-dlp` + Whisper ASR (`Shift+Click` forces ASR). Hover, right-click, or long-press the icon to switch **Bilingual** / **Translation** / **Original**, adjust the base font size (`10–72px`), export bilingual `.srt`, or force ASR. For captionless foreign videos on Windows, run `native-asr/install-native-host.bat` from the GitHub source repository (`native-asr/` folder) once and enter a Groq / OpenAI Whisper key under **Options → Video subtitles**.
 
 ---
 

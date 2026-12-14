@@ -191,6 +191,7 @@ function resolveConfig(ctx: FeatureContext): SubtitleConfig {
 }
 
 function isAsrConfigured(config: SubtitleConfig): boolean {
+  if (!config.asrEnabled) return false;
   return Boolean(
     config.asrConfigured ??
       (config.asrApiUrl?.trim() && config.asrApiKey?.trim()),
@@ -257,7 +258,8 @@ function exportSessionSrt(session: SubtitleSession | undefined): boolean {
 }
 
 function persistConfig(config: SubtitleConfig): void {
-  const { asrConfigured: _omittedAsrConfigured, ...persisted } = config;
+  const persisted = { ...config };
+  delete persisted.asrConfigured;
   try {
     void browser.runtime
       .sendMessage({ type: "setConfig", patch: { subtitle: persisted } })
@@ -513,13 +515,19 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
     if (ccBtn && ccBtn !== observedCcButton) {
       ccButtonObserver?.disconnect();
       observedCcButton = ccBtn;
-      ccButtonObserver = new MutationObserver(() => {
-        if (!disposed) handleYouTubeCcStateChange(ccBtn);
+      ccButtonObserver = new MutationObserver((records) => {
+        if (disposed) return;
+        if (records.some((record) => record.attributeName === "aria-pressed")) {
+          handleYouTubeCcStateChange(ccBtn);
+        }
+        // YouTube may enable CC only after the player has received track metadata.
+        syncAsrForMedia();
       });
       ccButtonObserver.observe(ccBtn, {
         attributes: true,
-        attributeFilter: ["aria-pressed"],
+        attributeFilter: ["aria-pressed", "disabled", "aria-disabled", "style", "hidden"],
       });
+      syncAsrForMedia();
     }
 
     if (observedPlayerEl && !observedPlayerEl.isConnected) {
@@ -1106,7 +1114,8 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
   };
 
   const disposeAsr = initVideoAsrOverlay({
-    enabled: config.asrEnabled !== false && !suppressDomesticAsr,
+    // This button also controls native captions when speech recognition is off.
+    enabled: !suppressDomesticAsr,
     hasAsrConfigured: isAsrConfigured(config),
     onTrackReady: (media, cues) =>
       acceptTrack({
@@ -1131,13 +1140,10 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
     getSubtitleStyle: () => ({
       mode: config.mode,
       fontSize: config.fontSize,
+      autoScaleFont: config.autoScaleFont,
     }),
     onStylePatch: (patch) => {
-      const nextFontSize =
-        patch.fontSize !== undefined
-          ? Math.min(48, Math.max(12, Math.round(patch.fontSize)))
-          : config.fontSize;
-      config = { ...config, ...patch, fontSize: nextFontSize };
+      config = { ...config, ...patch };
       for (const session of sessions.values()) {
         session.renderer.updateStyle(config);
       }

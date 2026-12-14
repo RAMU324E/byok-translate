@@ -845,6 +845,7 @@ describe("subtitle feature initialization", () => {
     ctx.config.subtitle = {
       ...ctx.config.subtitle,
       fontSize: 30,
+      autoScaleFont: false,
       mode: "translation-only",
     };
     dispose.refresh?.();
@@ -1787,6 +1788,49 @@ describe("subtitle feature initialization", () => {
     }
   });
 
+  it("keeps the YouTube translation button for native CC while Whisper is disabled, including delayed CC availability", async () => {
+    const restore = setTestUrl("https://www.youtube.com/watch?v=ccnoasr");
+    const player = createPlayableVideo().parentElement!;
+    player.id = "movie_player";
+    const bar = document.createElement("div");
+    bar.className = "ytp-right-controls-left";
+    const cc = document.createElement("button");
+    cc.className = "ytp-subtitles-button";
+    cc.disabled = true;
+    cc.setAttribute("aria-pressed", "false");
+    bar.append(cc);
+    player.append(bar);
+    const connect = vi.fn();
+    vi.stubGlobal("chrome", { runtime: { connect } });
+    const ctx = {
+      config: {
+        subtitle: { enabled: true, youtube: true, asrEnabled: false, asrConfigured: true },
+        sourceLanguage: "en", targetLanguage: "zh-CN",
+      },
+      translateText: vi.fn(),
+    } as unknown as FeatureContext;
+    const dispose = initSubtitles(ctx);
+    try {
+      const host = bar.querySelector<HTMLElement>('[data-byok="video-asr-btn"]');
+      expect(host?.style.display).toBe("none");
+      cc.disabled = false;
+      await vi.waitFor(() => expect(host?.style.display).toBe("inline-flex"));
+      const pill = host!.shadowRoot!.querySelector<HTMLButtonElement>(".asr-pill")!;
+      pill.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      const menu = document.querySelector('[data-byok="video-asr-menu-portal"]')!.shadowRoot!;
+      expect(menu.querySelector<HTMLButtonElement>('[data-action="force-asr"]')!.hidden).toBe(true);
+      dispose.refresh?.();
+      pill.dispatchEvent(new MouseEvent("click", { shiftKey: true }));
+      expect(connect).not.toHaveBeenCalled();
+      cc.disabled = true;
+      await vi.waitFor(() => expect(host?.style.display).toBe("none"));
+    } finally {
+      dispose();
+      vi.unstubAllGlobals();
+      restore();
+    }
+  });
+
   it("activates existing YouTube native CC when off instead of jumping straight into Whisper ASR, and falls back to ASR only when no CC exists", async () => {
     const restoreYt = setTestUrl("https://www.youtube.com/watch?v=ccfirst1");
     const mockPort = {
@@ -2495,7 +2539,7 @@ describe("subtitle feature initialization", () => {
     }
   });
 
-  it("live-updates subtitle mode & font size from quick popover, clamps 12-48px, persists without asrConfigured, exports SRT, handles Force ASR, and syncs on .refresh()", async () => {
+  it("syncs subtitle mode and 10–72px base size with options, exports SRT and handles Force ASR", async () => {
     const restoreYt = setTestUrl("https://www.youtube.com/watch?v=quickact1");
     const mockPort = {
       postMessage: vi.fn(),
@@ -2651,30 +2695,34 @@ describe("subtitle feature initialization", () => {
         expect(modePatchMsg.patch.subtitle.mode).toBe("translation-only");
         expect("asrConfigured" in modePatchMsg.patch.subtitle).toBe(false);
 
-        // Adjust font size via + / - and verify live .caption fontSize + clamping (12..48)
+        // The menu adjusts the base size. This 640×360 player uses 75% of it.
         fontIncBtn.click();
         expect(fontValueEl.textContent).toBe("26px");
-        expect(captionEl.style.fontSize).toBe("26px");
-        for (let i = 0; i < 15; i += 1) fontIncBtn.click();
-        expect(fontValueEl.textContent).toBe("48px");
-        expect(captionEl.style.fontSize).toBe("48px");
+        expect(captionEl.style.fontSize).toBe("20px");
+        for (let i = 0; i < 24; i += 1) fontIncBtn.click();
+        expect(fontValueEl.textContent).toBe("72px");
+        expect(captionEl.style.fontSize).toBe("54px");
         expect(fontIncBtn.disabled).toBe(true);
-        for (let i = 0; i < 25; i += 1) fontDecBtn.click();
-        expect(fontValueEl.textContent).toBe("12px");
-        expect(captionEl.style.fontSize).toBe("12px");
+        for (let i = 0; i < 32; i += 1) fontDecBtn.click();
+        expect(fontValueEl.textContent).toBe("10px");
+        expect(captionEl.style.fontSize).toBe("10px");
         expect(fontDecBtn.disabled).toBe(true);
 
         // .refresh() syncs updated mode & fontSize from Options into popover UI
         ctx.config.subtitle = {
           ...ctx.config.subtitle,
           mode: "source-only",
-          fontSize: 32,
+          fontSize: 60,
+          autoScaleFont: false,
           asrConfigured: false,
         };
         dispose.refresh?.();
         expect(sourceOnlyBtn.dataset.active).toBe("1");
-        expect(fontValueEl.textContent).toBe("32px");
-        expect(captionEl.style.fontSize).toBe("32px");
+        expect(fontValueEl.textContent).toBe("60px");
+        expect(captionEl.style.fontSize).toBe("60px");
+        fontDecBtn.click();
+        expect(fontValueEl.textContent).toBe("58px");
+        expect(captionEl.style.fontSize).toBe("58px");
         expect(sourceEl.hidden).toBe(false);
         expect(translationEl.hidden).toBe(true);
         // When asrConfigured becomes false, Force Whisper ASR button is hidden

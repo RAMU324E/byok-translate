@@ -14,6 +14,7 @@ import type {
   TranslationThemePatterns,
 } from "../../shared/k-types";
 import { LANGUAGE_CODES } from "../../shared/lang";
+import { SUBTITLE_FONT_SIZE_MAX, SUBTITLE_FONT_SIZE_MIN } from "../../shared/subtitle-types";
 import type { LangCode } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { languageName, serviceName, t } from "../shared/i18n";
@@ -39,7 +40,7 @@ export function VideoSubtitlePanel({
 
   const fontSizeField = useDebouncedField(String(sub.fontSize), (raw) => {
     const fontSize = Number(raw);
-    if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 72) {
+    if (fontSize >= SUBTITLE_FONT_SIZE_MIN && fontSize <= SUBTITLE_FONT_SIZE_MAX) {
       patchSubtitle(onPatch, { fontSize: Math.round(fontSize) });
     }
   });
@@ -275,13 +276,30 @@ export function VideoSubtitlePanel({
         <details class="ui-disclosure">
           <summary>{t("video.appearanceDisclosure")}</summary>
           <div class="ui-disclosure-body">
+            <div class="setting-row">
+              <div class="setting-row-label">
+                <span>{t("video.autoScaleFont")}</span>
+                <small>{t("video.autoScaleFontDesc")}</small>
+              </div>
+              <div class="setting-row-control-compact">
+                <Toggle
+                  checked={sub.autoScaleFont}
+                  label={t("video.autoScaleFont")}
+                  hideLabel
+                  onChange={(autoScaleFont) => patchSubtitle(onPatch, { autoScaleFont })}
+                />
+              </div>
+            </div>
             <div class="form-grid three-columns">
-              <Field label={t("features.subtitleFontSize")} htmlFor="subtitle-font-size">
+              <Field
+                label={t(sub.autoScaleFont ? "features.subtitleBaseFontSize" : "features.subtitleFontSize")}
+                htmlFor="subtitle-font-size"
+              >
                 <input
                   id="subtitle-font-size"
                   type="number"
-                  min="10"
-                  max="72"
+                  min={SUBTITLE_FONT_SIZE_MIN}
+                  max={SUBTITLE_FONT_SIZE_MAX}
                   value={fontSizeField.value}
                   onFocus={fontSizeField.onFocus}
                   onInput={(event) =>

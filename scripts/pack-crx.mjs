@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build POSIX-path .zip and signed CRX3 (.crx) packages from dist/.
+ * Build POSIX-path .zip and signed CRX3 (.crx) packages from a Vite build.
  *
  * Uses strictly forward-slash ("/") ZIP entry names so both desktop and
  * Android Chromium browsers (Edge Canary, Mises, Lemur) unpack cleanly.
@@ -8,13 +8,15 @@
  * (gitignored) so future upgrades keep a stable Chrome Extension ID.
  */
 
+import { Buffer } from "node:buffer";
+import console from "node:console";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import zlib from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const DIST_DIR = path.join(ROOT, "dist");
 const KEY_DIR = path.join(ROOT, ".keys");
 const KEY_PATH = path.join(KEY_DIR, "byok-translate.pem");
 
@@ -218,21 +220,25 @@ export function createCrx3Buffer(zipBuffer, privateKey) {
 }
 
 function main() {
-  if (!fs.existsSync(path.join(DIST_DIR, "manifest.json"))) {
-    console.error("dist/manifest.json not found. Run `vite build` first.");
+  // Keep release builds separate from dist/ loaded by a running browser.
+  const release = process.argv[2] === "--release";
+  const distDir = path.join(ROOT, release ? "dist-release" : "dist");
+  const output = process.argv[release ? 3 : 2];
+  if (!fs.existsSync(path.join(distDir, "manifest.json"))) {
+    console.error(`Missing manifest.json in ${distDir}. Build the extension first.`);
     process.exit(1);
   }
   const manifest = JSON.parse(
-    fs.readFileSync(path.join(DIST_DIR, "manifest.json"), "utf8"),
+    fs.readFileSync(path.join(distDir, "manifest.json"), "utf8"),
   );
   const version = manifest.version || "0.1.0";
-  const outDir = process.argv[2] ? path.resolve(process.argv[2]) : ROOT;
+  const outDir = output ? path.resolve(output) : ROOT;
   fs.mkdirSync(outDir, { recursive: true });
 
   const zipPath = path.join(outDir, `byok-translate-v${version}.zip`);
   const crxPath = path.join(outDir, `byok-translate-v${version}.crx`);
 
-  const zipBuffer = createPosixZipBuffer(DIST_DIR);
+  const zipBuffer = createPosixZipBuffer(distDir);
   fs.writeFileSync(zipPath, zipBuffer);
 
   const privateKey = loadOrCreatePrivateKey();

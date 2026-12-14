@@ -80,6 +80,7 @@ body,
 .studio-toolbar {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -104,6 +105,11 @@ body,
   flex: 1;
   justify-content: center;
   max-width: 420px;
+}
+
+/* Keep the progress label clear of the action buttons when retries appear. */
+.studio-toolbar-center:not(:empty) {
+  min-width: min(220px, 100%);
 }
 
 .studio-brand {
@@ -682,6 +688,7 @@ body,
 .studio-stage {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--studio-stage-bg);
@@ -759,6 +766,19 @@ body,
   padding: 20px;
 }
 
+.studio-page-slot {
+  display: contents;
+}
+
+/* Size against the space left by wrapped controls, alerts and the Alt hint. */
+.studio-page-slot-fit {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-height: 48px;
+  container-type: size;
+}
+
 .studio-page-frame {
   position: relative;
   display: inline-block;
@@ -775,18 +795,9 @@ body,
   user-select: none;
 }
 
-.studio-page-img-fit {
-  max-width: min(100%, calc(100vw - 580px));
-  max-height: calc(100vh - 150px);
-  width: auto;
-  height: auto;
-}
-
-.studio-page-img-fit-wide {
-  max-width: min(100%, calc(100vw - 270px));
-  max-height: calc(100vh - 150px);
-  width: auto;
-  height: auto;
+.studio-page-slot-fit .studio-page-img {
+  max-width: 100cqw;
+  max-height: 100cqh;
 }
 
 .studio-bubble-overlay-layer {
@@ -1053,7 +1064,6 @@ body,
 /* Responsive Breakpoints */
 @media (max-width: 1240px) {
   .studio-toolbar {
-    flex-wrap: wrap;
     gap: 8px;
     padding: 8px 14px;
   }
@@ -1101,9 +1111,6 @@ body,
     width: min(330px, 88vw);
     box-shadow: var(--ui-shadow);
   }
-  .studio-page-img-fit {
-    max-width: min(100%, calc(100vw - 230px));
-  }
 }
 
 @media (max-width: 680px) {
@@ -1147,10 +1154,5 @@ body,
   .studio-thumb-card {
     width: 148px;
     flex-shrink: 0;
-  }
-  .studio-page-img-fit,
-  .studio-page-img-fit-wide {
-    max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 280px);
   }
 }

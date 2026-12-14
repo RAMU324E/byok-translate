@@ -24,6 +24,61 @@ function pointer(type: string, x: number, y: number): Event {
 }
 
 describe("SubtitleRenderer", () => {
+  it("resizes paused captions with the player and preserves the configured size on drag and exit", () => {
+    let resize!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const video = document.createElement("video");
+    let rect = new DOMRect(0, 0, 640, 360);
+    video.getBoundingClientRect = () => rect;
+    const onStyleChange = vi.fn();
+    const renderer = new SubtitleRenderer(video, DEFAULT_SUBTITLE_CONFIG, { onStyleChange });
+    try {
+      renderer.setCues([{ start: 0, end: 5, text: "Hi", translation: "你好" }]);
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      expect(caption.style.fontSize).toBe("18px");
+      for (const [width, height, size] of [
+        [1280, 720, 24], [1440, 810, 26], [1920, 1080, 32],
+        [3840, 2160, 40], [1920, 540, 20], [360, 800, 18],
+      ]) {
+        rect = new DOMRect(0, 0, width, height);
+        resize();
+        expect(caption.style.fontSize).toBe(`${size}px`);
+      }
+      expect(onStyleChange).not.toHaveBeenCalled();
+      caption.dispatchEvent(pointer("pointerdown", 10, 20));
+      window.dispatchEvent(pointer("pointermove", 13, 22));
+      window.dispatchEvent(pointer("pointerup", 13, 22));
+      expect(onStyleChange).toHaveBeenCalledWith(expect.objectContaining({ fontSize: 24 }));
+      renderer.updateStyle({ autoScaleFont: false, fontSize: 30 });
+      expect(caption.style.fontSize).toBe("30px");
+      rect = new DOMRect(0, 0, 1920, 1080);
+      resize();
+      expect(caption.style.fontSize).toBe("30px");
+      renderer.updateStyle({ autoScaleFont: true });
+      expect(caption.style.fontSize).toBe("40px");
+      rect = new DOMRect(0, 0, 1280, 720);
+      resize();
+      expect(caption.style.fontSize).toBe("30px");
+    } finally {
+      renderer.dispose();
+      vi.unstubAllGlobals();
+    }
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the base font size for audio and unmeasured video", () => {
+    for (const media of [document.createElement("audio"), document.createElement("video")]) {
+      const renderer = new SubtitleRenderer(media, DEFAULT_SUBTITLE_CONFIG);
+      expect(renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!.style.fontSize).toBe("24px");
+      renderer.dispose();
+    }
+  });
+
   it("renders display modes inside a shadow root and hides native tracks", () => {
     const video = document.createElement("video");
     document.body.append(video);

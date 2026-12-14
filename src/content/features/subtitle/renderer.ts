@@ -135,6 +135,7 @@ export class SubtitleRenderer {
   private readonly resizeObserver?: ResizeObserver;
   private cues: readonly BilingualSubtitleCue[] = [];
   private style: SubtitleConfig;
+  private playerFontScale = 1;
   private validFrom = Number.NaN;
   private validUntil = Number.NaN;
   private lastRenderKey = "";
@@ -514,8 +515,14 @@ export class SubtitleRenderer {
     this.nativeTrackModes.clear();
   }
 
+  private applyFontSize(): void {
+    const base = this.style.fontSize;
+    const size = this.style.autoScaleFont ? Math.round(base * this.playerFontScale) : base;
+    this.box.style.fontSize = `${Math.max(10, size)}px`;
+  }
+
   private applyStyle(): void {
-    this.box.style.fontSize = `${Math.max(10, this.style.fontSize)}px`;
+    this.applyFontSize();
     this.box.style.backgroundColor = hexToRgba(
       this.style.backgroundColor,
       this.style.backgroundOpacity,
@@ -543,6 +550,16 @@ export class SubtitleRenderer {
     if (this.host.parentElement !== container) container.append(this.host);
     const rect = this.media.getBoundingClientRect();
     const audioOnly = this.media instanceof HTMLAudioElement;
+    // Use the displayed player size, independent of stream resolution. Scale
+    // two thirds of the way from the 1280×720 baseline, bounded for mini/4K players.
+    const ratio = !audioOnly && rect.width > 0 && rect.height > 0
+      ? Math.min(rect.width / 1280, rect.height / 720)
+      : 1;
+    const scale = Math.max(0.75, Math.min(5 / 3, 1 + (ratio - 1) * 2 / 3));
+    if (scale !== this.playerFontScale) {
+      this.playerFontScale = scale;
+      if (this.style.autoScaleFont) this.applyFontSize();
+    }
     this.host.style.left = `${audioOnly ? 0 : rect.left}px`;
     this.host.style.top = `${audioOnly ? 0 : rect.top}px`;
     this.host.style.width = `${audioOnly ? window.innerWidth : rect.width}px`;

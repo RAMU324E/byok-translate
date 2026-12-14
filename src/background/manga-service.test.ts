@@ -71,6 +71,27 @@ describe("manga-service background cache & in-flight deduplication", () => {
       listener(msg, sender, (res) => resolve(res as Record<string, unknown>));
     });
 
+  it("keeps same-model service profiles separate in the rendered image cache", async () => {
+    const msg = {
+      type: "byok_translate_manga_image", imageUrl: "https://cdn.test/profiles.jpg",
+      imageDataUrl: "data:image/png;base64,AAA", pageUrl: "https://cdn.test/1",
+    };
+    const previous = mockConfig.manga.visionService;
+    mockConfig.services["second-profile"] = { ...mockConfig.services["openai-compatible"] };
+    try {
+      offscreenSendMock
+        .mockResolvedValueOnce({ ok: true, dataUrl: "first", translatedCount: 1 })
+        .mockResolvedValueOnce({ ok: true, dataUrl: "second", translatedCount: 1 });
+      mockConfig.manga.visionService = "openai-compatible";
+      expect((await dispatch(msg)).dataUrl).toBe("first");
+      mockConfig.manga.visionService = "second-profile";
+      expect((await dispatch(msg)).dataUrl).toBe("second");
+    } finally {
+      mockConfig.manga.visionService = previous;
+      delete mockConfig.services["second-profile"];
+    }
+  });
+
   it("returns partially translated pages without reusing them for later requests", async () => {
     const msg = {
       type: "byok_translate_manga_image", imageUrl: "https://cdn.test/partial.jpg",

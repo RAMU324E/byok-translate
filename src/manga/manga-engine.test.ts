@@ -638,7 +638,7 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     return idbRecords;
   }
 
-  function mockBubblePage(count: number, replies: (string | number)[]) {
+  function mockBubblePage(count: number, replies: (string | number | Promise<string>)[]) {
     const records = mockVisionCache();
     const { ctx } = createMemoryCanvasCtx(800, 1000);
     const boxes = Array.from({ length: count }, (_, i) => ({
@@ -649,20 +649,46 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     const tokenLimits: (number | undefined)[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
       const body = JSON.parse(String(init?.body));
-      const content = replies[prompts.length] ?? "unparseable";
+      const reply = replies[prompts.length] ?? "unparseable";
       prompts.push(body.messages.at(-1).content[0].text);
       tokenLimits.push(body.max_tokens);
+      const content = await reply;
       if (typeof content === "number") return Response.json({ error: "unsupported" }, { status: content });
       return Response.json({
         choices: [{ message: { content } }],
         usage: { prompt_tokens: 10, completion_tokens: 3 },
       });
     });
-    const run = () => vision.recognizeWithVisionLLM(ctx, boxes, null, {
-      visionCfg: { model: "gpt-4o-mini", apiUrl: "https://vision.test/chat/completions" },
+    const run = (apiUrl = "https://vision.test/chat/completions", pageOrder = 0) => vision.recognizeWithVisionLLM(ctx, boxes, null, {
+      pageUrl: "https://reader.test/chapter/1", pageOrder,
+      visionCfg: { model: "gpt-4o-mini", apiUrl },
     });
     return { records, boxes, prompts, tokenLimits, run };
   }
+
+  it("separates same-model endpoints in persistent results and chapter context", async () => {
+    const { run, prompts } = mockBubblePage(1, ["#1: 花子さん ||| 第一服务", "#1: 花子さん ||| 第二服务"]);
+    const other = "https://second.test/chat/completions";
+    expect((await run())?.items[0]?.zh).toBe("第一服务");
+    expect((await run(other, 1))?.items[0]?.zh).toBe("第二服务");
+    expect(prompts[1]).not.toContain("第一服务");
+    expect((await run())?.fromCache).toBe(true);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("keeps pre-purge in-flight results out of IndexedDB and later page context", async () => {
+    let finish!: (text: string) => void;
+    const pending = new Promise<string>((resolve) => { finish = resolve; });
+    const { run, prompts, records } = mockBubblePage(1, [pending, "#1: 花子さん ||| 新译名"]);
+    const first = run();
+    await vi.waitFor(() => expect(prompts).toHaveLength(1));
+    await vision.purgeVisionCache(0);
+    finish("#1: 花子さん ||| 旧译名");
+    expect((await first)?.items[0]?.zh).toBe("旧译名");
+    expect(records.size).toBe(0);
+    expect((await run(undefined, 1))?.items[0]?.zh).toBe("新译名");
+    expect(prompts[1]).not.toContain("旧译名");
+  });
 
   it("recovers only missing #1 of the second six-box batch, preserving original indices and usage", async () => {
     const lines = Array.from({ length: 6 }, (_, i) => `#${i + 1} [V]: 原${i} ||| 译${i}`);

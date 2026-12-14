@@ -369,6 +369,21 @@ describe("upscaler pure helpers", () => {
     expect(isNearlyGrayscaleImageData(spot, w, h)).toBe(false);
   });
 
+  it("retains thin color accents between sampling grid lines in both orientations", () => {
+    const w = 768;
+    const h = 384;
+    for (const vertical of [true, false]) {
+      const page = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = vertical ? 10 : 121; y < (vertical ? 374 : 124); y++) {
+        for (let x = vertical ? 244 : 10; x < (vertical ? 249 : 758); x++) {
+          const off = (y * w + x) * 4;
+          page[off + 1] = page[off + 2] = 0;
+        }
+      }
+      expect(isNearlyGrayscaleImageData(page, w, h)).toBe(false);
+    }
+  });
+
   it("runOrtSerialized enforces strict mutual exclusion without interleaving", async () => {
     const events: string[] = [];
     let inFlight = 0;
@@ -581,6 +596,32 @@ describe("upscaler runtime, session lifecycle & downgrade", () => {
     expect(Math.abs(outData[1]! - 90)).toBeLessThanOrEqual(2);
     expect(Math.abs(outData[2]! - 40)).toBeLessThanOrEqual(2);
   });
+
+  it.each(["artcnn-c4f32", "span-ludvae", "waifu2x-upconv7"] as const)(
+    "preserves transparent paper, opaque ink and partial opacity with %s",
+    async (model) => {
+      Object.defineProperty(navigator, "gpu", {
+        value: { requestAdapter: async () => ({}) },
+        configurable: true,
+      });
+      const mock = makeNearest2xSession(UPSCALE_MODEL_SPECS[model].channels);
+      ortState.createMock.mockResolvedValueOnce(mock.session);
+      const canvas = createSolidCanvas(160, 200, [0, 0, 0, 0]);
+      const ctx = canvas.getContext("2d")!;
+      const ink = ctx.createImageData(40, 80);
+      for (let i = 0; i < 40 * 80; i++) {
+        ink.data[i * 4 + 3] = i % 40 < 20 ? 255 : 128;
+        if (model === "waifu2x-upconv7") ink.data[i * 4] = 255;
+      }
+      ctx.putImageData(ink, 30, 20);
+      const result = await upscaleCanvas2x(canvas, model);
+      expect(result.effectiveModel).toBe(model);
+      const output = result.canvas.getContext("2d")!;
+      expect(output.getImageData(0, 0, 1, 1).data[3]).toBe(0);
+      expect(output.getImageData(80, 80, 1, 1).data[3]).toBe(255);
+      expect(output.getImageData(120, 80, 1, 1).data[3]).toBe(128);
+    },
+  );
 
   it("runs 3-channel RGB on WebGPU when available and locks grayscale output to prevent color fringe", async () => {
     const destroy = vi.fn();

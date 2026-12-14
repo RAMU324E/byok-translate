@@ -237,6 +237,10 @@ describe("Options", () => {
     await screen.findByRole("heading", { name: "基本", level: 2 });
 
     fireEvent.click(screen.getByRole("tab", { name: "视频字幕" }));
+    const autoScale = screen.getByLabelText("字号随播放器大小调整") as HTMLInputElement;
+    expect(autoScale.checked).toBe(true);
+    fireEvent.click(autoScale);
+    await waitFor(() => expect(stored.subtitle.autoScaleFont).toBe(false));
     fireEvent.input(screen.getByLabelText("字号"), {
       target: { value: "30" },
     });
@@ -262,6 +266,7 @@ describe("Options", () => {
     await waitFor(() => {
       expect(stored.input.targetLanguage).toBe("ja");
       expect(stored.subtitle.fontSize).toBe(30);
+      expect(stored.subtitle.autoScaleFont).toBe(false);
       expect(stored.pdf.mode).toBe("translation");
       expect(stored.sidePanel.targetLanguage).toBe("fr");
       expect(stored.aiWriting.targetLanguage).toBe("de");

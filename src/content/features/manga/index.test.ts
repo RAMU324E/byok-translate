@@ -380,6 +380,52 @@ describe("manga pipeline P0/P1 fixes", () => {
     });
   });
 
+  it.each(["M", "2x"])("preserves page turns during Alt peek and on immediate %s stop", async (mode) => {
+    const sendMessage = vi.fn(async ({ imageUrl }: { imageUrl: string }) => ({
+      ok: true,
+      upscaled: true,
+      translatedCount: 1,
+      dataUrl: `data:image/webp;base64,PAGE_${imageUrl.includes("p2") ? 2 : 1}`,
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    };
+    const img = document.createElement("img");
+    const base = `https://peek.test/${mode}/`;
+    img.src = base + "p1.jpg";
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 900 },
+      naturalHeight: { value: 1300 },
+    });
+    mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+    document.body.append(img);
+    const setActive = (active: boolean) => window.dispatchEvent(
+      mode === "M"
+        ? new CustomEvent("byok:translate-manga")
+        : new CustomEvent("byok:manga-upscale-select", {
+            detail: { model: active ? "artcnn-c4f32" : "off" }, cancelable: true,
+          }),
+    );
+    onTestFinished(initManga(createMangaContext()));
+    setActive(true);
+    await vi.waitFor(() => expect(img.src).toContain("PAGE_1"));
+    document.dispatchEvent(new PointerEvent("pointermove", { clientX: 250, clientY: 250 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt" }));
+    expect(img.src).toBe(base + "p1.jpg");
+    img.src = base + "p2.jpg";
+    // Let the reader's mutation observer run while the original is still visible.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+    expect(img.src).toBe(base + "p2.jpg");
+    await vi.waitFor(() => expect(img.src).toContain("PAGE_2"));
+    expect(sendMessage.mock.calls.map(([msg]) => msg.imageUrl)).toEqual([base + "p1.jpg", base + "p2.jpg"]);
+    img.src = base + "p3.jpg";
+    setActive(false);
+    expect(img.src).toBe(base + "p3.jpg");
+    expect(img.dataset.byokTranslated).toBeUndefined();
+  });
+
   it("auto-follows across full-page reloads via per-tab sessionStorage until user turns M off", async () => {
     const calls: Array<{ url: string; order: number }> = [];
     const sendMessage = vi.fn(
@@ -465,13 +511,14 @@ describe("manga pipeline P0/P1 fixes", () => {
       img.dataset.src = url;
     }
     document.body.append(img);
-    const replies: Array<(incomplete?: boolean) => void> = [];
+    const replies: Array<(incomplete?: boolean, sameLanguage?: boolean) => void> = [];
     const sendMessage = vi.fn((msg: { imageUrl: string }) =>
       new Promise((resolve) => {
         const n = replies.length;
-        replies.push((incomplete = false) => resolve({
-          ok: true, dataUrl: `data:image/webp;base64,RESULT_${n}`, translatedCount: 1, incomplete,
-        }));
+        replies.push((incomplete = false, sameLanguage = false) => resolve(sameLanguage
+          ? { ok: true, sameLanguage, translatedCount: 0 }
+          : { ok: true, dataUrl: `data:image/webp;base64,RESULT_${n}`, translatedCount: 1, incomplete },
+        ));
       }),
     );
     const addListener = vi.fn();
@@ -484,10 +531,43 @@ describe("manga pipeline P0/P1 fixes", () => {
       return receive.mock.calls[0]![0];
     };
     const toggle = () => window.dispatchEvent(new CustomEvent("byok:translate-manga"));
-    const dispose = initManga(createMangaContext());
+    const ctx = createMangaContext();
+    const dispose = initManga(ctx);
     toggle();
-    return { img, url, makeImage, replies, sendMessage, state, toggle, dispose };
+    return { ctx, img, url, makeImage, replies, sendMessage, state, toggle, dispose };
   }
+
+  it.each(["same page", "next page", "off"])(
+    "settles a pending M request after toggling the chapter to %s",
+    async (mode) => {
+      const { img, url, replies, sendMessage, state, toggle, dispose } =
+        startPendingPage(`toggle-${mode.replace(" ", "-")}`);
+      try {
+        await vi.waitFor(() => expect(replies).toHaveLength(1));
+        toggle();
+        if (mode === "next page") img.src = "https://race.test/next-after-toggle.jpg";
+        if (mode !== "off") toggle();
+        replies[0]!();
+        await Promise.resolve();
+        if (mode === "off") {
+          expect(img.src).toBe(url);
+          expect(state()).toMatchObject({ chapterActive: false, chapterDone: 0, chapterTotal: 0 });
+          return;
+        }
+        if (mode === "next page") {
+          await vi.waitFor(() => expect(replies).toHaveLength(2));
+          expect(img.src).toBe("https://race.test/next-after-toggle.jpg");
+          expect(sendMessage.mock.calls[1]![0].imageUrl).toBe(img.src);
+          replies[1]!();
+        }
+        await vi.waitFor(() => expect(img.src).toContain(mode === "next page" ? "RESULT_1" : "RESULT_0"));
+        expect(sendMessage).toHaveBeenCalledTimes(mode === "next page" ? 2 : 1);
+        expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1, exportCount: 1 });
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   it.each([0, 450])("hands off to a remounted page after %i ms without another request or progress slot", async (delay) => {
     const { img, url, makeImage, replies, sendMessage, state, toggle, dispose } = startPendingPage(`remount-${delay}`);
@@ -519,6 +599,53 @@ describe("manga pipeline P0/P1 fixes", () => {
       await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
       expect(sendMessage).toHaveBeenCalledTimes(1);
       expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(["M", "2x"])("follows a delayed lazy page change after reapplying the %s result", async (mode) => {
+    const first = `https://race.test/delayed-${mode}-1.jpg`;
+    const next = `https://race.test/delayed-${mode}-2.jpg`;
+    const placeholder = "https://race.test/loading.gif";
+    const img = document.createElement("img");
+    img.src = placeholder;
+    img.dataset.src = first;
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 800 },
+      naturalHeight: { value: 1200 },
+    });
+    mockRect(img, { left: 100, top: 20, width: 800, height: 1200 });
+    document.body.append(img);
+    // Real rendered pages exceed the helper's tiny data URL placeholder threshold.
+    const result = (url: string) => `data:image/webp;base64,${"a".repeat(600)}${url === first ? "P1" : "P2"}`;
+    const sendMessage = vi.fn(async ({ imageUrl }: { imageUrl: string }) => ({
+      ok: true, translatedCount: 1, upscaled: true, dataUrl: result(imageUrl),
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    };
+    const toggle = (enabled: boolean) => window.dispatchEvent(mode === "M"
+      ? new CustomEvent("byok:translate-manga")
+      : new CustomEvent("byok:manga-upscale-select", {
+          detail: { model: enabled ? "artcnn-c4f32" : "off" }, cancelable: true,
+        }));
+    const dispose = initManga(createMangaContext());
+    try {
+      toggle(true);
+      await vi.waitFor(() => expect(img.src).toBe(result(first)));
+      img.src = placeholder;
+      await vi.waitFor(() => expect(img.src).toBe(result(first)));
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      img.dataset.src = next;
+      await vi.waitFor(() => expect(img.src).toBe(result(next)));
+      img.src = placeholder;
+      await vi.waitFor(() => expect(img.src).toBe(result(next)));
+      expect(sendMessage.mock.calls.map(([msg]) => msg.imageUrl)).toEqual([first, next]);
+      toggle(false);
+      expect(img.src).toBe(next);
+      expect(img.dataset.src).toBe(next);
     } finally {
       dispose();
     }
@@ -3848,6 +3975,57 @@ describe("manga pipeline P0/P1 fixes", () => {
     }
   });
 
+  it("rechecks a stale same-language response after changing the target language", async () => {
+    const { ctx, img, replies, state, dispose } = startPendingPage("same-language-change");
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      ctx.config = { ...ctx.config, targetLanguage: "en" };
+      dispose.refresh?.();
+      replies[0]!(false, true);
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      expect(state().chapterDone).toBe(0);
+      replies[1]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_1"));
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps rendered pages across scheduling changes but respects new languages, fonts and vision services", async () => {
+    const { ctx, img, toggle, replies, dispose } = startPendingPage("config-change");
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      replies[0]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
+      toggle();
+      ctx.config = { ...ctx.config, manga: { ...ctx.config.manga, concurrency: 2 } };
+      dispose.refresh?.();
+      toggle();
+      expect(img.src).toContain("RESULT_0");
+      const changes: Partial<typeof ctx.config>[] = [
+        { targetLanguage: "en" },
+        { manga: { ...ctx.config.manga, fontScale: 1.2 } },
+        { services: { "openai-compatible": { kind: "openai-compatible", model: "new-model" } } },
+        { services: {
+          "openai-compatible": { kind: "openai-compatible", model: "new-model" },
+          gemini: { kind: "gemini", model: "fallback-model" },
+        } },
+      ];
+      for (const [index, patch] of changes.entries()) {
+        toggle();
+        ctx.config = { ...ctx.config, ...patch };
+        dispose.refresh?.();
+        toggle();
+        await vi.waitFor(() => expect(replies).toHaveLength(index + 2));
+        replies[index + 1]!();
+        await vi.waitFor(() => expect(img.src).toContain(`RESULT_${index + 1}`));
+      }
+    } finally {
+      dispose();
+    }
+  });
+
   it("invalidates in-page pageUrlCache and cacheGeneration when upscaleModel changes via refresh", async () => {
     let callCount = 0;
     const sendMessage = vi.fn(async () => {
@@ -3992,6 +4170,11 @@ describe("manga pipeline P0/P1 fixes", () => {
       );
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt" }));
       expect(img1.src).toBe("https://standalone-up.test/p1.jpg");
+      // A rescan must repair a framework reset on page 2 without ending the peek on page 1.
+      img2.src = "https://standalone-up.test/p2.jpg";
+      await vi.waitFor(() => expect(img2.src).toBe("data:image/webp;base64,STANDALONE_2X_2"));
+      expect(img1.src).toBe("https://standalone-up.test/p1.jpg");
+      expect(sentMessages).toHaveLength(2);
       document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
       expect(img1.src).toBe("data:image/webp;base64,STANDALONE_2X_1");
 

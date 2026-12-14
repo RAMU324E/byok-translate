@@ -1,5 +1,11 @@
 import { render } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import browser from "webextension-polyfill";
 
 import {
@@ -68,7 +74,24 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
   const selfTabIdRef = useRef<number>();
   const pushedSelectionRef = useRef("");
   const copyTimerRef = useRef<number>();
+  const outputRevision = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // An in-flight translation may still finish and enter history after an edit.
+  const replaceOutput = (text = ""): void => {
+    outputRevision.current++;
+    setOutput(text);
+    setCopied(false);
+    setStatus(undefined);
+  };
+
+  useLayoutEffect(() => {
+    replaceOutput();
+  }, [
+    config?.sourceLanguage,
+    config?.sidePanel.targetLanguage ?? config?.targetLanguage,
+    config?.sidePanel.service ?? config?.service,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -222,9 +245,11 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
     const trimmed = source.trim();
     if (!trimmed || working) return;
     setWorking(true);
-    setStatus(undefined);
-    setCopied(false);
-    setOutput("");
+    replaceOutput();
+    const revision = outputRevision.current;
+    const showTranslation = (text: string): void => {
+      if (revision === outputRevision.current) setOutput(text);
+    };
     try {
       const translation = await runAssistant(
         client,
@@ -235,9 +260,9 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
           from: config.sourceLanguage,
           to: targetLanguage,
         },
-        setOutput,
+        showTranslation,
       );
-      setOutput(translation);
+      showTranslation(translation);
       setHistory((items) => {
         const next = [
           {
@@ -254,7 +279,9 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
         return next;
       });
     } catch (cause) {
-      setStatus(formatErrorMessage(cause));
+      if (revision === outputRevision.current) {
+        setStatus(formatErrorMessage(cause));
+      }
     } finally {
       setWorking(false);
     }
@@ -491,7 +518,10 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
               aria-label={t("side.sourceText")}
               placeholder={t("side.sourceText")}
               value={source}
-              onInput={(event) => setSource(event.currentTarget.value)}
+              onInput={(event) => {
+                setSource(event.currentTarget.value);
+                replaceOutput();
+              }}
               onKeyDown={(event) => {
                 if (
                   !event.isComposing &&
@@ -513,9 +543,7 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
                     disabled={working}
                     onClick={() => {
                       setSource("");
-                      setOutput("");
-                      setCopied(false);
-                      setStatus(undefined);
+                      replaceOutput();
                     }}
                   >
                     {t("side.clearSource")}
@@ -575,8 +603,7 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
                       type="button"
                       onClick={() => {
                         setSource(item.source);
-                        setOutput(item.translation);
-                        setCopied(false);
+                        replaceOutput(item.translation);
                       }}
                     >
                       <strong>{item.source}</strong>

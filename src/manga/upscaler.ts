@@ -191,44 +191,46 @@ export function computeUpscaleTiles(
   return tiles;
 }
 
+function inspectSourcePixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { isGray: boolean; hasAlpha: boolean } {
+  const safeW = Math.max(0, Math.floor(width));
+  const maxRows = safeW > 0 ? Math.floor(data.length / (4 * safeW)) : 0;
+  const safeH = Math.min(Math.max(0, Math.floor(height)), maxRows);
+  const pixels = safeW * safeH;
+  let hasAlpha = false;
+  let isGray = true;
+  let colorCount = 0;
+  let vividCount = 0;
+
+  // Check alpha and color together. A fixed sampling grid can miss an entire
+  // colored stroke. Once color is confirmed, only alpha still needs checking.
+  for (let off = 0; off < pixels * 4; off += 4) {
+    if (data[off + 3] !== 255) hasAlpha = true;
+    if (!isGray) {
+      if (hasAlpha) break;
+      continue;
+    }
+    const r = data[off]!;
+    const g = data[off + 1]!;
+    const b = data[off + 2]!;
+    if (r === g && g === b) continue;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    if (chroma > 10) colorCount++;
+    if (chroma >= 40) vividCount++;
+    isGray = vividCount < pixels * 0.002 && colorCount <= pixels * 0.02;
+  }
+  return { isGray, hasAlpha };
+}
+
 export function isNearlyGrayscaleImageData(
   data: Uint8ClampedArray,
   width: number,
   height: number,
 ): boolean {
-  const safeW = Math.max(0, Math.floor(width));
-  const maxRows = safeW > 0 ? Math.floor(data.length / (4 * safeW)) : 0;
-  const safeH = Math.min(Math.max(0, Math.floor(height)), maxRows);
-  if (safeW <= 0 || safeH <= 0) return true;
-
-  const stepX = Math.max(1, Math.floor(safeW / 64));
-  const stepY = Math.max(1, Math.floor(safeH / 64));
-  let sampled = 0;
-  let grayCount = 0;
-  let vividCount = 0;
-
-  for (let y = 0; y < safeH; y += stepY) {
-    const rowOff = y * safeW;
-    for (let x = 0; x < safeW; x += stepX) {
-      const off = (rowOff + x) * 4;
-      const r = data[off]!;
-      const g = data[off + 1]!;
-      const b = data[off + 2]!;
-      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
-      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-      const chroma = maxC - minC;
-      if (chroma <= 10) {
-        grayCount++;
-      } else if (chroma >= 40) {
-        vividCount++;
-      }
-      sampled++;
-    }
-  }
-
-  if (sampled <= 0) return true;
-  if (vividCount / sampled >= 0.002) return false;
-  return grayCount / sampled >= 0.98;
+  return inspectSourcePixels(data, width, height).isGray;
 }
 
 export function rgbToYcbcrBt709(
@@ -435,7 +437,7 @@ function disposeTensorSafe(tensor: unknown): void {
 async function runTiledInference(
   srcCanvas: HTMLCanvasElement,
   srcData: Uint8ClampedArray,
-  isGray: boolean,
+  { isGray, hasAlpha }: { isGray: boolean; hasAlpha: boolean },
   spec: UpscaleModelSpec,
   session: ort.InferenceSession,
 ): Promise<HTMLCanvasElement> {
@@ -459,9 +461,20 @@ async function runTiledInference(
   const tiles = computeUpscaleTiles(w, h, spec.tileSize, spec.overlap);
 
   try {
-    if (spec.channels === 1) {
-      const outLuma = new Float32Array(outW * outH);
+    // The models output no alpha. Reuse the scaled source as the output buffer
+    // when we need its alpha or ArtCNN chroma, without a second 2x canvas.
+    const needsSource = hasAlpha || (spec.channels === 1 && !isGray);
+    if (needsSource) {
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = "high";
+      outCtx.drawImage(srcCanvas, 0, 0, w, h, 0, 0, outW, outH);
+    }
+    const outImgData = needsSource
+      ? outCtx.getImageData(0, 0, outW, outH)
+      : outCtx.createImageData(outW, outH);
+    const dst = outImgData.data;
 
+    if (spec.channels === 1) {
       for (let ti = 0; ti < tiles.length; ti++) {
         const tile = tiles[ti]!;
         const plane = tile.inW * tile.inH;
@@ -500,7 +513,19 @@ async function runTiledInference(
             const srcRowOff = (tile.cropY + ry) * tileOutW + tile.cropX;
             const dstRowOff = (tile.outY + ry) * outW + tile.outX;
             for (let rx = 0; rx < tile.cropW; rx++) {
-              outLuma[dstRowOff + rx] = outData[srcRowOff + rx]!;
+              const o = (dstRowOff + rx) * 4;
+              const luma = outData[srcRowOff + rx]!;
+              if (isGray) {
+                const yByte = clampByte(luma * 255);
+                dst[o] = dst[o + 1] = dst[o + 2] = yByte;
+                if (!hasAlpha) dst[o + 3] = 255;
+              } else {
+                const [, cb, cr] = rgbToYcbcrBt709(dst[o]!, dst[o + 1]!, dst[o + 2]!);
+                const [r, g, b] = ycbcrBt709ToRgb(clampUnit(luma), cb, cr);
+                dst[o] = r;
+                dst[o + 1] = g;
+                dst[o + 2] = b;
+              }
             }
           }
         } finally {
@@ -517,62 +542,11 @@ async function runTiledInference(
         }
       }
 
-      const outImgData = outCtx.createImageData(outW, outH);
-      const dst = outImgData.data;
-
-      if (isGray) {
-        const total = outW * outH;
-        for (let p = 0; p < total; p++) {
-          const yByte = clampByte(outLuma[p]! * 255);
-          const o = p * 4;
-          dst[o] = yByte;
-          dst[o + 1] = yByte;
-          dst[o + 2] = yByte;
-          dst[o + 3] = 255;
-        }
-      } else {
-        const chromaCanvas = document.createElement("canvas");
-        chromaCanvas.width = outW;
-        chromaCanvas.height = outH;
-        try {
-          const chromaCtx = chromaCanvas.getContext("2d", {
-            willReadFrequently: true,
-          });
-          if (!chromaCtx) {
-            throw new Error("Chroma upscale Canvas 2D context unavailable");
-          }
-          chromaCtx.imageSmoothingEnabled = true;
-          chromaCtx.imageSmoothingQuality = "high";
-          chromaCtx.drawImage(srcCanvas, 0, 0, w, h, 0, 0, outW, outH);
-          const chromaData = chromaCtx.getImageData(0, 0, outW, outH).data;
-          const total = outW * outH;
-          for (let p = 0; p < total; p++) {
-            const o = p * 4;
-            const [, cb, cr] = rgbToYcbcrBt709(
-              chromaData[o]!,
-              chromaData[o + 1]!,
-              chromaData[o + 2]!,
-            );
-            const [r, g, b] = ycbcrBt709ToRgb(clampUnit(outLuma[p]!), cb, cr);
-            dst[o] = r;
-            dst[o + 1] = g;
-            dst[o + 2] = b;
-            dst[o + 3] = chromaData[o + 3]!;
-          }
-        } finally {
-          chromaCanvas.width = 0;
-          chromaCanvas.height = 0;
-        }
-      }
-
       outCtx.putImageData(outImgData, 0, 0);
       return outCanvas;
     }
 
     // 3-channel RGB models (waifu2x-upconv7 / span-ludvae)
-    const outImgData = outCtx.createImageData(outW, outH);
-    const dst = outImgData.data;
-
     for (let ti = 0; ti < tiles.length; ti++) {
       const tile = tiles[ti]!;
       const plane = tile.inW * tile.inH;
@@ -626,13 +600,12 @@ async function runTiledInference(
               dst[dOff] = lum;
               dst[dOff + 1] = lum;
               dst[dOff + 2] = lum;
-              dst[dOff + 3] = 255;
             } else {
               dst[dOff] = clampByte(rF * 255);
               dst[dOff + 1] = clampByte(gF * 255);
               dst[dOff + 2] = clampByte(bF * 255);
-              dst[dOff + 3] = 255;
             }
+            if (!hasAlpha) dst[dOff + 3] = 255;
           }
         }
       } finally {
@@ -695,7 +668,7 @@ export async function upscaleCanvas2x(
     throw new Error("Source Canvas 2D context unavailable");
   }
   const srcData = srcCtx.getImageData(0, 0, w, h).data;
-  const isGray = isNearlyGrayscaleImageData(srcData, w, h);
+  const source = inspectSourcePixels(srcData, w, h);
 
   return runUpscaleSerialized(async (): Promise<UpscaleResult> => {
     const { webgpuAvailable } = await probeUpscaleRuntime();
@@ -723,7 +696,7 @@ export async function upscaleCanvas2x(
       return runTiledInference(
         srcCanvas,
         srcData,
-        isGray,
+        source,
         UPSCALE_MODEL_SPECS[attemptModel],
         session,
       );

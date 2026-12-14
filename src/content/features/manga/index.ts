@@ -69,7 +69,8 @@ interface MangaPageHelperApi {
   ): boolean;
   getLazyImageSrc(
     img: HTMLImageElement,
-  ): string | { src?: string; fromLazyAttr?: boolean };
+    invalidRegexFn?: (url: string) => boolean,
+  ): string | { src?: string; fromLazyAttr?: boolean; attrName?: string | null };
   resolveContextImageTarget(srcUrl?: string): HTMLImageElement | null;
   mountFixedImageSpinner(
     img: HTMLImageElement,
@@ -97,6 +98,7 @@ interface ImageRecord {
   origDecodingAttr: string | null;
   pictureSources: Array<{ el: HTMLSourceElement; srcset: string }>;
   lazyAttrs: Array<[string, string]>;
+  lazySourceAttr?: string;
   pairedBgEl: HTMLElement | null;
   origBgImage: string;
   translatedUrl: string;
@@ -132,6 +134,20 @@ const PAGE_URL_CACHE_MAX_CHARS = 48 * 1024 * 1024;
 const pageUrlCache = new Map<string, string>();
 let pageUrlCacheChars = 0;
 let cacheGeneration = 0;
+let pageRenderKey: string | undefined;
+
+function mangaRenderKey({ manga, services, service, targetLanguage }: FeatureContext["config"]): string {
+  // Background may fall back to another configured vision service. Never include credentials.
+  return JSON.stringify([
+    targetLanguage, manga.glossary, manga.direction, manga.fontFamily,
+    manga.customFont, manga.fontScale, manga.visionService, service,
+    Object.entries(services ?? {}).map(([id, svc]) => [
+      id, svc.kind, svc.enabled, svc.baseUrl, svc.apiPath, svc.model, svc.reasoningEffort,
+      Boolean(svc.apiKey?.trim()),
+    ]),
+  ]);
+}
+
 const SAME_LANGUAGE_URL_CACHE_MAX = 200;
 const sameLanguageUrls = new Set<string>();
 
@@ -832,9 +848,16 @@ function applyTranslatedImage(
   const lazyAttrs: Array<[string, string]> = existing?.lazyAttrs
     ? [...existing.lazyAttrs]
     : [];
+  let lazySourceAttr = existing?.lazySourceAttr;
   for (const attr of lazyAttrNames) {
     const val = img.getAttribute(attr);
     if (val !== null) {
+      if (!existing && !lazyAttrs.length) {
+        const source = getHelper()?.getLazyImageSrc?.(img);
+        if (typeof source === "object" && source?.src === realOrigSrc && source.attrName) {
+          lazySourceAttr = source.attrName;
+        }
+      }
       if (!lazyAttrs.some(([k]) => k === attr)) {
         lazyAttrs.push([attr, val]);
       }
@@ -860,6 +883,7 @@ function applyTranslatedImage(
     origDecodingAttr,
     pictureSources,
     lazyAttrs,
+    lazySourceAttr,
     pairedBgEl,
     origBgImage,
     translatedUrl,
@@ -955,7 +979,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   let chapterStartSeriesKey = "";
   let chapterErrorShownForRun = -1;
   let upscaleDowngradeNotified = false;
-  let lastSyncedConfig = ctx.config;
+  let lastSyncedConfig: FeatureContext["config"] | undefined;
   let lastSyncedConfigUpscale: MangaUpscaleModel = normalizeMangaUpscaleModel(
     ctx.config.manga?.upscaleModel,
   );
@@ -1454,10 +1478,11 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
 
   const clearStaleImageRecordIfSwapped = (
     img: HTMLImageElement,
-    realUrl: string,
+    currentUrl?: string,
   ): ImageRecord | undefined => {
     const existing = imageRecords.get(img);
     if (!existing) return undefined;
+    const realUrl = currentUrl ?? getRealImageUrl(img);
     if (
       realUrl &&
       !realUrl.startsWith("data:image/") &&
@@ -1474,7 +1499,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     return existing;
   };
 
-  const syncUpscaleConfigChange = (): void => {
+  const syncRenderConfigChange = (): void => {
     if (disposed) return;
     const configUpscale = normalizeMangaUpscaleModel(
       ctx.config.manga?.upscaleModel,
@@ -1485,10 +1510,15 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     lastSyncedConfig = ctx.config;
     lastSyncedConfigUpscale = configUpscale;
     pendingUpscaleModelOverride = null;
-    if (configUpscale === lastUpscaleModel) return;
+    // The module-level URL and WeakMap caches outlive a feature remount.
+    const key = mangaRenderKey(ctx.config);
+    const renderChanged = pageRenderKey !== undefined && key !== pageRenderKey;
+    pageRenderKey = key;
+    if (!renderChanged && configUpscale === lastUpscaleModel) return;
     lastUpscaleModel = configUpscale;
     cacheGeneration += 1;
     clearPageUrlCache();
+    if (renderChanged) clearSameLanguageUrls();
     persistedComicLoomsExports.delete(pageExportKey);
     prefetchedImageUrls.clear();
     upscaleDowngradeNotified = false;
@@ -1515,7 +1545,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   ): Promise<boolean> => {
     if (disposed || !img.isConnected) return false;
     if (inFlightImgs.has(img)) return false;
-    syncUpscaleConfigChange();
+    syncRenderConfigChange();
 
     const bypassCache = Boolean(options.bypassCache);
     const forceRedraw = Boolean(options.forceRedraw);
@@ -1526,11 +1556,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const wasActiveTranslated = Boolean(
       existing?.active && !existing.upscaledOnly,
     );
-    const realUrl =
-      wasUpscaledOnly ||
-      ((bypassCache || forceRedraw) && wasActiveTranslated)
-        ? existing!.realOrigSrc || existing!.origSrc || currentUrl
-        : currentUrl;
+    const realUrl = wasUpscaledOnly || wasActiveTranslated
+      ? existing!.realOrigSrc || existing!.origSrc || currentUrl
+      : currentUrl;
 
     if (
       !bypassCache &&
@@ -1808,21 +1836,16 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         trackChapterImage(target, realUrl, options.pageOrder);
       }
 
+      if (isChapterTask && reqGen !== cacheGeneration) {
+        // An old same-language decision also becomes invalid when the target changes.
+        // The finally block will requeue the current page with the new configuration.
+        return false;
+      }
+
       if (res?.ok && res.sameLanguage) {
         handledSameLanguage = true;
         handleSameLanguagePage(realUrl, runId, !isChapterTask, reqGen, false);
         return true;
-      }
-
-      if (
-        isChapterTask &&
-        chapterActive &&
-        runId === chapterRunId &&
-        reqGen !== cacheGeneration
-      ) {
-        // Upscale tier changed while this request was in flight; skip applying stale tier
-        // and let finally re-queue on the latest cacheGeneration.
-        return false;
       }
 
       if (!res?.ok || !res.dataUrl) {
@@ -1949,6 +1972,17 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           isPriority: isImageInViewport(target),
           forceRedraw: true,
         });
+      } else if (
+        isChapterTask && !disposed && chapterActive && runId !== chapterRunId &&
+        img.isConnected && trackedSet.has(img) && !pendingObservedSet.has(img) &&
+        peekingImg !== img
+      ) {
+        // M was restarted while this node was busy. Recheck its current URL and reuse
+        // the just-finished result only if the new run still wants the same page.
+        void translateSingleImage(img, {
+          pageOrder: chapterOrderMap.get(img) ?? 0,
+          isPriority: false,
+        });
       }
     }
   };
@@ -2010,7 +2044,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     pendingChapterSources.clear();
     if (restoreImages) {
       for (const img of trackedImages) {
-        restoreOriginalImage(img);
+        if (clearStaleImageRecordIfSwapped(img)?.active) restoreOriginalImage(img);
       }
       clearAllExportableTranslations();
     }
@@ -2320,12 +2354,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         const target = rec.target;
         if (isOwnMutationNode(target)) continue;
         if (target instanceof HTMLImageElement) {
+          const record = imageRecords.get(target);
           if (
             inFlightImgs.has(target) ||
             upscaleInFlightImgs.has(target) ||
             peekingImg === target ||
             (target.dataset.byokTranslated === "1" &&
-              target.getAttribute("src") === imageRecords.get(target)?.translatedUrl)
+              target.getAttribute("src") === record?.translatedUrl &&
+              !(record.lazySourceAttr === rec.attributeName && target.hasAttribute(rec.attributeName)))
           ) {
             continue;
           }
@@ -2423,7 +2459,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             upscaleDowngradedFrom?: string;
           }
         | undefined;
-      if (!res?.ok || res.incomplete) {
+      if (!res?.ok || res.incomplete || reqGen !== cacheGeneration) {
         prefetchedImageUrls.delete(imageUrl);
         return "skip";
       }
@@ -2773,7 +2809,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         candidates.add(img);
       }
       for (const img of candidates) {
-        const rec = imageRecords.get(img);
+        const rec = clearStaleImageRecordIfSwapped(img);
         if (rec?.active && rec.upscaledOnly) {
           restoreOriginalImage(img);
         }
@@ -2789,6 +2825,45 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     upscaleSucceededSet = new WeakSet<HTMLImageElement>();
     upscaleStartSeriesKey = "";
     emitUpscaleUiState();
+  };
+
+  // Readers may restore a lazy placeholder that discovery skips. Repair the visible
+  // pixels before each debounced scan, without scheduling a job or counting it again.
+  const reapplyRestoredImages = (
+    images: HTMLImageElement[],
+    standaloneOnly = false,
+  ): void => {
+    for (const img of images) {
+      if (
+        !img.isConnected || img === peekingImg ||
+        inFlightImgs.has(img) || upscaleInFlightImgs.has(img)
+      ) continue;
+      const rec = imageRecords.get(img);
+      if (!rec?.active || !rec.translatedUrl || (standaloneOnly && !rec.upscaledOnly)) continue;
+      const src = img.getAttribute("src");
+      if (src === rec.translatedUrl) {
+        // A recycled page may supply its next lazy URL after we repaired the placeholder.
+        if (rec.lazySourceAttr && img.hasAttribute(rec.lazySourceAttr)) {
+          const helper = getHelper();
+          const next = helper?.getLazyImageSrc?.(img, (url) => url === rec.translatedUrl);
+          if (
+            typeof next === "object" && next?.attrName === rec.lazySourceAttr &&
+            next.src && next.src !== rec.realOrigSrc && next.src !== rec.origSrc
+          ) {
+            // Keep the placeholder + lazy attribute layout for subsequent page turns.
+            img.setAttribute("src", helper?.isPlaceholderImageSrc?.(rec.origSrc) ? rec.origSrc : next.src);
+          }
+        }
+        continue;
+      }
+      const url = getRealImageUrl(img);
+      if (
+        url === rec.realOrigSrc || url === rec.origSrc ||
+        (src === rec.origSrc && img.src === url)
+      ) {
+        applyTranslatedImage(img, rec.translatedUrl, rec.realOrigSrc, rec.cacheGen, rec.wordless, rec);
+      }
+    }
   };
 
   const hasUpscaleImageSwapped = (img: HTMLImageElement): boolean => {
@@ -3166,6 +3241,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         }
         if (stopUpscaleIfCrossSeries()) return;
         attachUpscaleComicLoomsObserver(scheduleUpscaleRescan);
+        reapplyRestoredImages(upscaleTrackedImages, true);
         const { images: latest, skippedCoverGrid: latestSkipped } =
           discoverChapterImages();
         const clOpen = Boolean(getHelper()?.isComicLoomsOpen?.());
@@ -3328,7 +3404,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     silent?: boolean;
     initialSeq?: number;
   }): boolean => {
-    syncUpscaleConfigChange();
+    syncRenderConfigChange();
     const helper = getHelper();
     const clBigOpen = Boolean(helper?.isComicLoomsBigViewerOpen?.());
     const previouslyUpscaledImgs = upscaleTrackedImages.filter(
@@ -3453,22 +3529,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         if (getHelper()?.isComicLoomsOpen?.()) {
           cancelSinglePageLookahead();
         }
-        // A reader can restore the original placeholder, which discovery intentionally skips.
-        // Reapply once per debounced scan, before filtering unloaded images.
-        for (const img of trackedImages) {
-          if (!img.isConnected || img === peekingImg || inFlightImgs.has(img)) continue;
-          const rec = imageRecords.get(img);
-          if (!rec?.active || !rec.translatedUrl) continue;
-          const src = img.getAttribute("src");
-          if (src === rec.translatedUrl) continue;
-          const url = getRealImageUrl(img);
-          if (
-            url === rec.realOrigSrc || url === rec.origSrc ||
-            (src === rec.origSrc && img.src === url)
-          ) {
-            applyTranslatedImage(img, rec.translatedUrl, rec.realOrigSrc, rec.cacheGen, rec.wordless, rec);
-          }
-        }
+        reapplyRestoredImages(trackedImages);
         const { images: latest, skippedCoverGrid } = discoverChapterImages();
         const clOpen = Boolean(getHelper()?.isComicLoomsOpen?.());
         const hasAnyConnectedTrackedImg = trackedImages.some(
@@ -4467,7 +4528,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         ),
       ]);
       for (const img of candidates) {
-        if (imageRecords.get(img)?.upscaledOnly && restoreOriginalImage(img)) {
+        if (clearStaleImageRecordIfSwapped(img)?.upscaledOnly && restoreOriginalImage(img)) {
           restoredAnyUpscaled = true;
         }
       }
@@ -4743,8 +4804,15 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   const restorePeek = (): void => {
     hidePeekBadge();
     if (!peekingImg) return;
-    const rec = imageRecords.get(peekingImg);
-    if (rec && rec.active && rec.translatedUrl) {
+    const rec = clearStaleImageRecordIfSwapped(peekingImg);
+    if (!rec) {
+      // A reader reused the node while its src mutations were ignored during Alt peek.
+      peekingImg = null;
+      chapterRouteListener?.();
+      upscaleRouteListener?.();
+      return;
+    }
+    if (rec.active && rec.translatedUrl) {
       for (const { el } of rec.pictureSources) {
         if (el.isConnected) {
           el.removeAttribute("srcset");
@@ -4843,7 +4911,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     if (peekingImg && peekingImg !== targetImg) {
       restorePeek();
     }
-    const rec = imageRecords.get(targetImg);
+    const rec = clearStaleImageRecordIfSwapped(targetImg);
     const peekSrc = rec?.realOrigSrc || rec?.origSrc;
     if (rec?.active && peekSrc) {
       e.preventDefault();
@@ -4928,7 +4996,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       Math.hypot(e.clientX - lastTouchTap.x, e.clientY - lastTouchTap.y) <= 28
     ) {
       lastTouchTap = null;
-      const rec = imageRecords.get(img);
+      const rec = clearStaleImageRecordIfSwapped(img);
       if (!rec) return;
       if (rec.active) {
         restoreOriginalImage(img);
@@ -5098,7 +5166,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   };
   dispose.refresh = () => {
     pruneDisconnectedDockSlot();
-    syncUpscaleConfigChange();
+    syncRenderConfigChange();
     if (ctx.config.floatBall?.enabled === false) {
       dockedSlot?.unmount();
       dockedSlot = null;

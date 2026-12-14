@@ -7,7 +7,7 @@
 ## 一、安装扩展（电脑 & 安卓手机 / 平板）
 
 ### 电脑端（Chrome / Edge）
-1. 前往 Releases 下载并解压 `byok-translate-v0.4.1.zip` 到固定文件夹（例如 `D:\Tools\byok-translate\`，之后不要删除该目录）：
+1. 前往 Releases 下载并解压 `byok-translate-v0.4.2.zip` 到固定文件夹（例如 `D:\Tools\byok-translate\`，之后不要删除该目录）：
    https://github.com/RAMU324E/byok-translate/releases
 2. 浏览器地址栏打开 `chrome://extensions`（Edge 打开 `edge://extensions`）。
 3. 打开右上角 **开发者模式** → 点击 **加载已解压的扩展程序** → 选择解压后的文件夹（含 `manifest.json` 的目录）即可。
@@ -15,10 +15,10 @@
 
 ### 安卓手机 / 平板
 - **Edge Canary（推荐，实机已测通）**：
-  1. 下载 Releases 里的 **`byok-translate-v0.4.1.crx`** 到手机。
+  1. 下载 Releases 里的 **`byok-translate-v0.4.2.crx`** 到手机。
   2. 打开 Edge Canary → 右下角菜单 → **设置 → 关于 Microsoft Edge** → 连续点击版本号解锁 **开发人员选项**。
   3. 返回设置底部进入 **开发人员选项 → Extension install by crx** → 选择刚下载的 `.crx` 点确认添加即可。
-- **Mises / Lemur 等扩展浏览器**：直接在扩展页加载 **`byok-translate-v0.4.1.zip`** 或 `.crx`。
+- **Mises / Lemur 等扩展浏览器**：直接在扩展页加载 **`byok-translate-v0.4.2.zip`** 或 `.crx`。
 - **手机/平板触屏用法**：
   - 单击右侧悬浮球直接双语翻译，**长按悬浮球**弹出快捷菜单；也可在 **设置 → 基本** 中开启底部 **`···` 菜单按钮**（单击直开菜单，免长按）和 **`2×` 超分快捷按钮**，或关闭全局悬浮球；
   - 漫画页点 **`M`** 按钮整章翻译，已翻图片上**双击**可随时切换原图对比（手机端自动限流至最多 3 并发、平板 5 并发防杀后台）；
@@ -32,8 +32,8 @@
 
 > **请勿卸载旧版本**——直接覆盖更新即可完整保留所有 API Key、术语表、站点规则与本地缓存。
 
-- **电脑端 Chrome / Edge（已解压 `.zip`）**：下载新版 `byok-translate-v0.4.1.zip`，直接解压覆盖到**之前加载的同一个文件夹**，然后打开 `chrome://extensions`（Edge 打开 `edge://extensions`），点击扩展卡片上的 **重新加载（`↻`）** 按钮即可生效。如需迁移到新目录，请先在 **设置 → 缓存 / 导入导出** 导出配置 JSON 备份。
-- **安卓 Edge Canary（`.crx`）**：各版本 Release 共用同一把固定签名私钥，无需卸载旧版，下载新版 `byok-translate-v0.4.1.crx` 后直接进入 `开发人员选项 → Extension install by crx` 覆盖安装即可。
+- **电脑端 Chrome / Edge（已解压 `.zip`）**：下载新版 `byok-translate-v0.4.2.zip`，直接解压覆盖到**之前加载的同一个文件夹**，然后打开 `chrome://extensions`（Edge 打开 `edge://extensions`），点击扩展卡片上的 **重新加载（`↻`）** 按钮即可生效。如需迁移到新目录，请先在 **设置 → 缓存 / 导入导出** 导出配置 JSON 备份。
+- **安卓 Edge Canary（`.crx`）**：各版本 Release 共用同一把固定签名私钥，无需卸载旧版，下载新版 `byok-translate-v0.4.2.crx` 后直接进入 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ---
 
@@ -96,7 +96,8 @@
 - **原生底部控制栏集成（零遮挡视频画面）**：字幕控制图标直接嵌入 **YouTube、Vimeo、B 站、Video.js（Udemy / Coursera）、Twitch、Plyr 与 JW Player** 底部控制栏；其他通用 HTML5 `<video>` 播放器则在画面右下边缘显示仅在鼠标移动时出现的自动隐藏药丸。内置 200 个视频站字幕适配器及 Google Meet / Zoom / Teams 实时会议双语字幕。
 - **底栏图标快捷操作**：
   - **单击底栏字幕图标**：开关双语字幕。关闭状态下会**优先探测并开启视频自带原生 CC 字幕**；仅当没有可用原生 CC 时，才自动回退至本地 `yt-dlp` + Whisper ASR（按住 **`Shift` + 单击** 可跳过原生 CC 强制使用 ASR）。
-  - **悬停 / 右键 / 长按底栏字幕图标**：弹出快捷菜单，可实时切换 **`双语` / `仅译文` / `仅原文`**、点击 `−` / `+` 调节字号（`12–48px`）、开关字幕、一键导出双语 `.srt` 或强制启动 Whisper ASR。
+  - **字号随播放器大小调整**默认开启。基础字号设为 24px 时，640 × 360、1280 × 720 和 1920 × 1080 的播放器分别显示 18px、24px 和 32px。可在「设置 → 视频字幕 → 字幕外观细节」关闭此功能。
+  - **悬停 / 右键 / 长按底栏字幕图标**：弹出快捷菜单，可实时切换 **`双语` / `仅译文` / `仅原文`**、点击 `−` / `+` 调节基础字号（`10–72px`）、开关字幕、一键导出双语 `.srt` 或强制启动 Whisper ASR。
   - 译文字幕生效期间会自动可逆隐藏播放器原生字幕（防止双层重叠，关闭后自动恢复），自动跳过同语种音轨（含繁体中文 → 简体中文），保护 YouTube 插播广告期间的字幕会话，支持 HLS 增量直播流并实现首句译文即时渲染。
 - **无字幕外语视频按需生成 Whisper ASR 字幕（Windows，可选）**：
   1. 本机安装 [Node.js](https://nodejs.org/)、[ffmpeg](https://ffmpeg.org/) 和 [yt-dlp](https://github.com/yt-dlp/yt-dlp)（均加入 `PATH`），从 GitHub 源码仓库获取 **`native-asr/`** 目录（不在免构建 Release `.zip` 包内），双击运行其中的 **`native-asr\install-native-host.bat`** 完成本地注册（0 常驻后台进程）；

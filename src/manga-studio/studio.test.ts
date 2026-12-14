@@ -229,6 +229,40 @@ describe("Local Manga Studio — Loader", () => {
 });
 
 describe("Local Manga Studio — Export (ZIP / CBZ / PDF)", () => {
+  it.each(["zip", "cbz", "pdf"] as const)("embeds pending bubble edits from the clean 2× base in %s", async (format) => {
+    const old = makeMinimalBaselineJpeg(400, 640, 0x11);
+    const edited = makeMinimalBaselineJpeg(800, 1280, 0x55);
+    const book = loadImageFilesBook([makeFileWithBytes(old, "p1.jpg", "image/jpeg")]);
+    const state: StudioPageState = {
+      ...createInitialPageState(),
+      status: "translated",
+      translatedDataUrl: bytesToDataUrl(old, "image/jpeg"),
+      upscaledBaseDataUrl: "data:image/png;base64,QkFTRQ==",
+      editableBoxes: normalizeEditableBoxes([{ bounding: [5, 5, 30, 60], text: "已校对" }]),
+      dirty: true,
+    };
+    const canvas = {
+      toDataURL: () => bytesToDataUrl(edited, "image/jpeg"),
+    } as unknown as HTMLCanvasElement;
+    const decodeToCanvas = vi.fn(async () => ({ canvas, ctx: { canvas } as CanvasRenderingContext2D }));
+    const renderPageBoxes = vi.fn();
+    const result = await exportStudioBook(book, new Map([[0, state]]), format, {
+      renderOptions: { decodeToCanvas, renderer: { renderPageBoxes }, fontFamily: "rounded" },
+    });
+    expect(decodeToCanvas).toHaveBeenCalledWith(state.upscaledBaseDataUrl);
+    expect(renderPageBoxes.mock.calls[0]?.[1][0].translatedText).toBe("已校对");
+    expect(renderPageBoxes.mock.calls[0]?.[3].fontFamily).toBe("rounded");
+    const bytes = await blobToUint8Array(result.blob);
+    if (format === "pdf") {
+      const decoder = new TextDecoder("latin1");
+      expect(decoder.decode(bytes)).toContain(decoder.decode(edited));
+    } else {
+      expect((await readZipEntries(bytes)).get("001.jpg")).toEqual(edited);
+    }
+    expect(state.dirty).toBe(true);
+    await book.dispose();
+  });
+
   it("exports translated pages alongside clean original wordless pages into valid .zip, .cbz, and .pdf", async () => {
     const orig1 = makeMinimalBaselineJpeg(800, 1100, 0x11);
     const orig2Wordless = makeMinimalBaselineJpeg(800, 1100, 0x22);
@@ -534,7 +568,8 @@ describe("Local Manga Studio — Translation Bridge & Zero-Cost Bubble Re-render
     expect(studioT("rerenderNow", {}, "en")).toBe("Re-render");
     expect(studioT("rerenderNow", {}, "zh-TW")).toBe("重新嵌字");
     expect(studioT("rerenderNow", {}, "ja")).toBe("再写植");
-    expect(studioT("retryFailed", { count: 3 }, "en")).toBe("Retry Failed (3)");
+    expect(studioT("retryTranslation", { count: 3 }, "en")).toBe("Retry translation (3)");
+    expect(studioT("retryUpscale", { count: 2 }, "en")).toBe("Retry upscale (2)");
   });
 });
 
@@ -1523,7 +1558,59 @@ describe("Local Manga Studio — 2x Upscale Support & 4-Locale i18n", () => {
     }
   });
 
-  it("skips already-translated pages in handleUpscaleAll and enforces synchronous busy-state guard", async () => {
+  it("retries offline upscale failures without sending those pages to translation, including mixed failures", async () => {
+    const sendMessage = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: "GPU error" })
+      .mockResolvedValueOnce({ ok: false, error: "GPU error again" })
+      .mockResolvedValueOnce({ ok: false, error: "Translation error" })
+      .mockResolvedValueOnce({ ok: true, upscaled: true, dataUrl: "data:image/webp;base64,AAAA" })
+      .mockResolvedValueOnce({ ok: true, translatedCount: 0 });
+    vi.stubGlobal("chrome", { runtime: { sendMessage } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    try {
+      render(h(MangaStudioApp, null), host);
+      const input = host.querySelector<HTMLInputElement>("#studio-open-images")!;
+      Object.defineProperty(input, "files", {
+        configurable: true,
+        value: [1, 2].map((i) => makeFileWithBytes(
+          makeMinimalBaselineJpeg(400, 600, i), `p${i}.jpg`, "image/jpeg",
+        ).file),
+      });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await vi.waitFor(() => expect(host.querySelectorAll(".studio-thumb-card")).toHaveLength(2));
+      const button = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!;
+      button("#studio-upscale-page").click();
+      await vi.waitFor(() => expect(host.querySelector(".studio-stage-error")).not.toBeNull());
+      button(".studio-stage-error button").click();
+      await vi.waitFor(() => expect(host.textContent).toContain("GPU error again"));
+      expect(sendMessage.mock.calls[1]![0].type).toBe("byok_upscale_manga_image");
+
+      button(".studio-thumb-card:nth-child(2)").click();
+      await vi.waitFor(() => expect(host.querySelector(".studio-stage-error")).toBeNull());
+      button(".studio-stage-bar .studio-stage-group:last-child > button.ui-button").click();
+      await vi.waitFor(() => expect(host.textContent).toContain("Translation error"));
+      button("#studio-retry-upscale").click();
+      await vi.waitFor(() => expect(host.querySelector("#studio-retry-upscale")).toBeNull());
+      expect(sendMessage).toHaveBeenCalledTimes(4);
+      expect(sendMessage.mock.calls[3]![0]).toMatchObject({
+        type: "byok_upscale_manga_image",
+        imageDataUrl: sendMessage.mock.calls[0]![0].imageDataUrl,
+      });
+      button("#studio-retry-translate").click();
+      await vi.waitFor(() => expect(host.querySelector("#studio-retry-translate")).toBeNull());
+      expect(sendMessage).toHaveBeenCalledTimes(5);
+      expect(sendMessage.mock.calls[4]![0]).toMatchObject({
+        type: "byok_translate_manga_image", pageOrder: 1, bypassCache: true,
+      });
+    } finally {
+      render(null, host);
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("protects edited translations from single and batch upscale and enforces synchronous busy-state guard", async () => {
     const prevChrome = (globalThis as { chrome?: unknown }).chrome;
     let resolveInFlight: ((val: unknown) => void) | null = null;
     const sendMessage = vi.fn((msg: Record<string, unknown>) => {
@@ -1581,6 +1668,14 @@ describe("Local Manga Studio — 2x Upscale Support & 4-Locale i18n", () => {
         expect(host.querySelector(".studio-banner-success")).not.toBeNull();
       });
 
+      const edited = host.querySelector<HTMLTextAreaElement>(".studio-bubble-textarea")!;
+      edited.value = "已精修";
+      edited.dispatchEvent(new Event("input", { bubbles: true }));
+      const pageUpscale = host.querySelector<HTMLButtonElement>("#studio-upscale-page")!;
+      expect(pageUpscale.disabled).toBe(true);
+      pageUpscale.click();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+
       // Click Upscale All -> must ONLY upscale page 2 and skip already-translated page 1!
       const upscaleAllBtn = host.querySelector<HTMLButtonElement>("#studio-upscale-all")!;
       upscaleAllBtn.click();
@@ -1634,6 +1729,8 @@ describe("Local Manga Studio — 2x Upscale Support & 4-Locale i18n", () => {
         (c) => (c[0] as Record<string, unknown>).type === "byok_upscale_manga_image",
       );
       expect(upscaleCallsAfter).toHaveLength(1);
+      expect(host.querySelector<HTMLTextAreaElement>(".studio-bubble-textarea")?.value).toBe("已精修");
+      expect(host.querySelector<HTMLImageElement>(".studio-page-img")?.src).toBe("data:image/webp;base64,UDFfVFJBTlM=");
     } finally {
       render(null, host);
       host.remove();

@@ -10,10 +10,12 @@
  */
 
 import "./byok-video.js";
-import type {
-  SubtitleConfig,
-  SubtitleCue,
-  SubtitleDisplayMode,
+import {
+  SUBTITLE_FONT_SIZE_MAX as FONT_SIZE_MAX,
+  SUBTITLE_FONT_SIZE_MIN as FONT_SIZE_MIN,
+  type SubtitleConfig,
+  type SubtitleCue,
+  type SubtitleDisplayMode,
 } from "../../../shared/subtitle-types";
 import { t } from "../../../ui/shared/i18n";
 import { getCuratedVideoSiteMount } from "./adapters";
@@ -55,8 +57,6 @@ const FLOATING_AUTO_HIDE_MS = 2500;
 const MENU_CLOSE_DELAY_MS = 180;
 const LONG_PRESS_MS = 450;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
-const FONT_SIZE_MIN = 12;
-const FONT_SIZE_MAX = 48;
 const FONT_SIZE_STEP = 2;
 const DEFAULT_MENU_FONT_SIZE = 24;
 
@@ -252,7 +252,7 @@ function resolveControlBarMount(
     isDescendantThroughShadow(fullscreen, video);
 
   for (const rule of PLAYER_CONTROL_BAR_RULES) {
-    let root: Element | null = null;
+    let root: Element | null;
     try {
       root = video.closest(rule.rootSelector);
     } catch {
@@ -433,7 +433,7 @@ export interface AsrOverlayOptions {
   getCurrentCues?: (
     media: HTMLMediaElement,
   ) => readonly (SubtitleCue & { translation?: string })[];
-  getSubtitleStyle?: () => { mode: SubtitleDisplayMode; fontSize: number };
+  getSubtitleStyle?: () => Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont">;
   onStylePatch?: (
     patch: Partial<Pick<SubtitleConfig, "mode" | "fontSize">>,
   ) => void;
@@ -1333,17 +1333,19 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
 
   const getEffectiveStyle = (
     state: MountedAsrState,
-  ): { mode: SubtitleDisplayMode; fontSize: number } => {
+  ): Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont"> => {
     const provided = opts.getSubtitleStyle?.();
     if (provided) {
       return {
         mode: provided.mode,
         fontSize: clampFontSize(provided.fontSize),
+        autoScaleFont: provided.autoScaleFont,
       };
     }
     return {
       mode: state.localMode,
       fontSize: clampFontSize(state.localFontSize),
+      autoScaleFont: false,
     };
   };
 
@@ -1363,7 +1365,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       forceAsrBtn,
     } = state.menuRefs;
 
-    const { mode, fontSize } = getEffectiveStyle(state);
+    const { mode, fontSize, autoScaleFont } = getEffectiveStyle(state);
     state.localMode = mode;
     state.localFontSize = fontSize;
 
@@ -1381,7 +1383,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       modeBtn.setAttribute("aria-pressed", active ? "true" : "false");
     }
 
-    fontLabelEl.textContent = t("subtitle.menuFontSize");
+    fontLabelEl.textContent = t(autoScaleFont ? "features.subtitleBaseFontSize" : "subtitle.menuFontSize");
     fontValueEl.textContent = `${fontSize}px`;
     const decLabel = t("subtitle.menuFontDecrease");
     const incLabel = t("subtitle.menuFontIncrease");
@@ -1920,7 +1922,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     mounted.set(video, state);
 
     const requestAsr = (force: boolean): void => {
-      if (disposed || mounted.get(video) !== state || !video.isConnected) return;
+      if (!hasAsrConfigured || disposed || mounted.get(video) !== state || !video.isConnected) return;
       const requestMediaKey = getVideoSourceKey(video);
       state.mediaKey = requestMediaKey;
       const previousStatus = state.baseCues.length ? state.status : "idle";

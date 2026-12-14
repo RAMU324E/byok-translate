@@ -139,6 +139,36 @@ afterEach(() => {
 });
 
 describe("SidePanel", () => {
+  it.each(["source", "language"] as const)("keeps an old stream in history without overwriting a changed %s", async (change) => {
+    let finish!: () => void;
+    const assistant: AssistantClient = {
+      complete: vi.fn(),
+      supportsStreaming: async () => true,
+      stream: async (_request, onPartial) => {
+        onPartial("今天");
+        await new Promise<void>((resolve) => { finish = resolve; });
+        onPartial("今天晴天");
+        return "今天晴天";
+      },
+    };
+    const { container } = render(<SidePanel assistant={assistant} />);
+    const source = await screen.findByLabelText("输入要翻译的文字");
+    fireEvent.input(source, { target: { value: "Sunny today" } });
+    fireEvent.keyDown(source, { key: "Enter", ctrlKey: true });
+    await screen.findByText("今天");
+    if (change === "source") {
+      fireEvent.input(source, { target: { value: "Rain tomorrow" } });
+    } else {
+      fireEvent.change(container.querySelector("#side-language")!, { target: { value: "ja" } });
+    }
+    await waitFor(() => expect(container.querySelector(".side-output")).toBeNull());
+    finish();
+    await waitFor(() => expect(storage.kSidePanelHistory).toEqual([
+      expect.objectContaining({ source: "Sunny today", translation: "今天晴天", to: DEFAULT_CONFIG.targetLanguage }),
+    ]));
+    expect(container.querySelector(".side-output")).toBeNull();
+  });
+
   it("renders 2 tabs only, translates via Ctrl+Enter, copies output with feedback, and clears history", async () => {
     const assistant: AssistantClient = {
       complete: vi.fn().mockResolvedValue("fallback"),

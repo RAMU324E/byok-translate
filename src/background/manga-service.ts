@@ -236,6 +236,7 @@ function buildBgMangaCacheKey(
   if (!/^https?:\/\//i.test(normalizedUrl)) return "";
   return JSON.stringify([
     normalizedUrl,
+    visionCfg.serviceId,
     visionCfg.providerKind,
     visionCfg.apiUrl,
     visionCfg.model,
