@@ -10,6 +10,7 @@
 import * as ort from "onnxruntime-web/webgpu";
 import type { MangaUpscaleModel } from "../shared/types";
 import { runOrtSerialized } from "./ort-lock";
+import { configureMangaOrt } from "./ort-runtime";
 
 export type ActiveMangaUpscaleModel = Exclude<MangaUpscaleModel, "off">;
 export type UpscaleBackend = "webgpu" | "wasm" | "none";
@@ -398,13 +399,7 @@ async function getOrCreateSession(
   }
   const buf = new Uint8Array(await resp.arrayBuffer());
   const session = await runOrtSerialized(() => {
-    if (ort.env?.wasm) {
-      if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {
-        ort.env.wasm.wasmPaths = chrome.runtime.getURL("wasm/");
-      }
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.proxy = false;
-    }
+    configureMangaOrt();
     return ort.InferenceSession.create(buf, {
       executionProviders: [backend],
       graphOptimizationLevel: "all",
@@ -667,10 +662,11 @@ export async function upscaleCanvas2x(
   if (!srcCtx) {
     throw new Error("Source Canvas 2D context unavailable");
   }
-  const srcData = srcCtx.getImageData(0, 0, w, h).data;
-  const source = inspectSourcePixels(srcData, w, h);
-
   return runUpscaleSerialized(async (): Promise<UpscaleResult> => {
+    // Queued pages already retain their canvases. Only read a second RGBA
+    // copy for the page that is about to run.
+    const srcData = srcCtx.getImageData(0, 0, w, h).data;
+    const source = inspectSourcePixels(srcData, w, h);
     const { webgpuAvailable } = await probeUpscaleRuntime();
     const requestedSpec = UPSCALE_MODEL_SPECS[modelId];
     const modelCanUseWebGpu = webgpuAvailable && !webgpuFailedModels.has(modelId);

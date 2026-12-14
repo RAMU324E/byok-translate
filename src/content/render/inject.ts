@@ -2470,10 +2470,18 @@ function sharesWritingScript(
 
 function resolveEffectiveTheme(
   theme: string,
+  container: Element,
   sourceLang?: string,
   targetLang?: string,
 ): string {
   if (theme === "none" && sharesWritingScript(sourceLang, targetLang)) {
+    // A multilingual X timeline should not dim only the same-script translations.
+    if (
+      /(?:^|\.)(?:x|twitter)\.com$/i.test(container.ownerDocument.location?.hostname ?? "") &&
+      container.closest('[data-testid="tweetText"]')
+    ) {
+      return theme;
+    }
     return "weakening";
   }
   return theme;
@@ -2509,6 +2517,7 @@ export function renderTranslation(
 
   const effectiveTheme = resolveEffectiveTheme(
     options.theme,
+    paragraph.container,
     options.sourceLang,
     options.lang,
   );
@@ -2921,6 +2930,7 @@ export function updateRenderedStyles(
     if (!target || target.dataset.imt !== "target") continue;
     const effectiveTheme = resolveEffectiveTheme(
       options.theme,
+      state.paragraph.container,
       state.sourceLang,
       state.lang,
     );

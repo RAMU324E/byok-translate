@@ -71,6 +71,55 @@ describe("manga-service background cache & in-flight deduplication", () => {
       listener(msg, sender, (res) => resolve(res as Record<string, unknown>));
     });
 
+  it("forwards CPU settings and only retires the runtime once active jobs finish", async () => {
+    const { onMangaThreadsChanged } = await import("./manga-service");
+    const closeDocument = vi.fn(async () => undefined);
+    Object.assign(chrome.offscreen, { closeDocument });
+    const original = mockConfig.manga.cpuThreads;
+    let finish!: (value: unknown) => void;
+    try {
+      mockConfig.manga.cpuThreads = 2;
+      offscreenSendMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      const pending = dispatch({
+        type: "byok_translate_manga_image",
+        imageDataUrl: "data:image/png;base64,AAA",
+      }, { tab: { incognito: true } });
+      await vi.waitFor(() => expect(offscreenSendMock).toHaveBeenCalledOnce());
+      expect(offscreenSendMock.mock.calls[0]?.[0]).toMatchObject({ cpuThreads: 2, incognito: true });
+      mockConfig.manga.cpuThreads = 4;
+      onMangaThreadsChanged(4);
+      expect(closeDocument).not.toHaveBeenCalled();
+      finish({ ok: true, dataUrl: "finished", translatedCount: 2 });
+      expect((await pending).dataUrl).toBe("finished");
+      expect(closeDocument).toHaveBeenCalledOnce();
+      offscreenSendMock.mockResolvedValueOnce({ ok: true });
+      await dispatch({ type: "byok_translate_manga_image", imageDataUrl: "data:image/png;base64,BBB" });
+      expect(offscreenSendMock.mock.calls[1]?.[0]).toMatchObject({ cpuThreads: 4 });
+    } finally {
+      mockConfig.manga.cpuThreads = original;
+    }
+  });
+
+  it("uses a preference changed while a page was being downloaded", async () => {
+    const { onMangaThreadsChanged } = await import("./manga-service");
+    const fetchImage = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      onMangaThreadsChanged(4);
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      return {
+        ok: true,
+        headers: new Headers({ "content-type": "image/png" }),
+        blob: async () => ({ size: bytes.length, type: "image/png", arrayBuffer: async () => bytes.buffer }),
+      } as unknown as Response;
+    });
+    try {
+      offscreenSendMock.mockResolvedValueOnce({ ok: true });
+      await dispatch({ type: "byok_translate_manga_image", imageUrl: "https://cdn.test/delayed.png" });
+      expect(offscreenSendMock.mock.calls[0]?.[0]).toMatchObject({ cpuThreads: 4 });
+    } finally {
+      fetchImage.mockRestore();
+    }
+  });
+
   it("keeps same-model service profiles separate in the rendered image cache", async () => {
     const msg = {
       type: "byok_translate_manga_image", imageUrl: "https://cdn.test/profiles.jpg",

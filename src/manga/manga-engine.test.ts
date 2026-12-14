@@ -659,12 +659,25 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
         usage: { prompt_tokens: 10, completion_tokens: 3 },
       });
     });
-    const run = (apiUrl = "https://vision.test/chat/completions", pageOrder = 0) => vision.recognizeWithVisionLLM(ctx, boxes, null, {
-      pageUrl: "https://reader.test/chapter/1", pageOrder,
+    const run = (apiUrl = "https://vision.test/chat/completions", pageOrder = 0, incognito = false) => vision.recognizeWithVisionLLM(ctx, boxes, null, {
+      pageUrl: "https://reader.test/chapter/1", pageOrder, incognito,
       visionCfg: { model: "gpt-4o-mini", apiUrl },
     });
     return { records, boxes, prompts, tokenLimits, run };
   }
+
+  it("keeps private manga requests out of stored translations and chapter context", async () => {
+    const { run, records, prompts } = mockBubblePage(1, [
+      "#1: 花子さん ||| 普通窗口译名", "#1: 花子さん ||| 私密窗口译名", "#1: 花子さん ||| 新的译名",
+    ]);
+    await run();
+    expect((await run(undefined, 1, true))?.items[0]?.zh).toBe("私密窗口译名");
+    expect(prompts[1]).not.toContain("普通窗口译名");
+    expect((await run())?.items[0]?.zh).toBe("普通窗口译名");
+    records.clear();
+    await run(undefined, 2);
+    expect(prompts[2]).not.toContain("私密窗口译名");
+  });
 
   it("separates same-model endpoints in persistent results and chapter context", async () => {
     const { run, prompts } = mockBubblePage(1, ["#1: 花子さん ||| 第一服务", "#1: 花子さん ||| 第二服务"]);

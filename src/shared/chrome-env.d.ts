@@ -47,6 +47,7 @@ declare namespace chrome {
 
   namespace offscreen {
     type Reason = string;
+    function closeDocument(): Promise<void>;
     function createDocument(parameters: {
       url: string;
       reasons: Reason[];

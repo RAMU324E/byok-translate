@@ -56,6 +56,7 @@ import { registerAsrBackgroundHandlers } from "./asr-service";
 import {
   registerMangaBackgroundHandlers,
   registerMangaContextMenu,
+  onMangaThreadsChanged,
 } from "./manga-service";
 import { matchRule, validateRule } from "./rules/match";
 import { getRemoteRules, registerRemoteRules } from "./rules/remote-rules";
@@ -1188,7 +1189,10 @@ browser.runtime.onInstalled.addListener(() => {
   });
 });
 
-onConfigChange((config) => {
+onConfigChange((config, previous) => {
+  if (config.manga.cpuThreads !== (previous?.manga.cpuThreads ?? 0)) {
+    onMangaThreadsChanged(config.manga.cpuThreads);
+  }
   const extBase = getExtensionBaseUrl();
   const redacted = redactConfigForContent(config);
   void browser.tabs

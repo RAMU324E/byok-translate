@@ -124,7 +124,7 @@ function parseExcludeRegex(pattern: string): RegExp | null {
   return compiled;
 }
 
-function matchesExcludeRegexps(
+export function matchesExcludeRegexps(
   text: string,
   patterns?: readonly string[],
 ): boolean {
@@ -332,9 +332,11 @@ export function isVisible(element: Element): boolean {
   return true;
 }
 
-function shouldSkipPreLikeElement(element: Element, rule: Rule): boolean {
-  if (!isVisible(element)) return true;
-
+function shouldSkipPreLikeElement(
+  element: Element,
+  rule: Rule,
+  onSkippedHidden?: (element: Element) => void,
+): boolean {
   let current: Element | null = element;
   while (current) {
     if (
@@ -350,7 +352,10 @@ function shouldSkipPreLikeElement(element: Element, rule: Rule): boolean {
     current = parentElementCrossingShadow(current);
   }
 
-  return false;
+  // Virtualized feeds can mount tweet text before revealing it via CSS.
+  if (isVisible(element)) return false;
+  if (!isAccessibilityOrVisuallyHidden(element)) onSkippedHidden?.(element);
+  return true;
 }
 
 function isExcludedWithoutVisibility(
@@ -843,7 +848,7 @@ export function extractParagraphs(
   };
 
   const emitPreLike = (element: Element): void => {
-    if (shouldSkipPreLikeElement(element, rule)) return;
+    if (shouldSkipPreLikeElement(element, rule, onSkippedHidden)) return;
     const text = readPreLikeText(element);
     const trimmed = text.trim();
     if (trimmed.length < minimumLength) return;
@@ -965,7 +970,7 @@ export function extractParagraphs(
         continue;
       }
       if (isPreLikeElement(element, advancedRule)) {
-        if (!shouldSkipPreLikeElement(element, rule)) {
+        if (!shouldSkipPreLikeElement(element, rule, onSkippedHidden)) {
           flush();
           emitPreLike(element);
         }

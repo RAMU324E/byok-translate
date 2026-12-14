@@ -57,7 +57,8 @@
 > **Testing Note**: End-to-end live browser and manga translation tests in this repository were run on **DeepSeek** (via `OpenAI Compatible`); **OpenAI Responses / Claude / Gemini** follow their latest official API specifications (including reasoning/thinking controls and cross-page prefix / ephemeral prompt caching) and are covered by automated protocol tests.
 
 - **Local RT-DETR v4-s INT8 + Decoupled 3-Tier Local 2× Super-Resolution + Multimodal Manga & Image Translation**:
-  - Local ONNX Runtime Web (WebGPU / WASM) detects speech bubbles and borderless floating text with 1:1.45 overlapping sliding-window slicing for long vertical webtoons. Bundles **3 offline 2× line-preserving upscalers** (`Fast` `ArtCNN C4F32`, `Clean` `Waifu2x upconv_7`, `Color` `2xHFA2k LUDVAE SPAN`; WebGPU-accelerated with automatic WASM fallback, zero external server or downloads) that are **completely decoupled from manga translation** — upscale Chinese/same-language manga standalone or toggle independently across chapters from the floating dock, optional `2×` quick button, Popup, Options, or Studio, while auto-skipping already-HD pages / ultra-tall strips and locking grayscale on B&W pages.
+  - Choose **Auto, 1, 2 or 4** under **Options → Manga / Image → Local CPU threads**. Auto displays the device’s selected thread count. The local cache reuses text detections for up to 200 pages by image content.
+  - Local ONNX Runtime Web (WebGPU / WASM) detects speech bubbles and borderless floating text with 1:1.45 overlapping sliding-window slicing for long vertical webtoons. Bundles **3 offline 2× line-preserving upscalers** (`Fast` `ArtCNN C4F32`, `Clean` `Waifu2x upconv_7`, `Color` `2xHFA2k LUDVAE SPAN`; WebGPU-accelerated with automatic WASM fallback, zero external server or downloads) that are **completely decoupled from manga translation** — upscale Chinese/same-language manga standalone or toggle independently across chapters from the floating dock, optional `2×` quick button, Popup, Options, or Studio, with size limits for very large images and grayscale preservation for B&W pages.
   - Vision translation supports **OpenAI Compatible / OpenAI Responses / Claude / Gemini**, featuring cross-page character memory, manga glossaries, dominant-color quantization, contour-aware bubble erasure, and 4-edge bilinear blending for borderless text.
   - Built-in support for **434 manga sites and 145 site selector rules** with hardened cover-grid, hero-carousel, detail-page, and backdrop guards; supports **Suwayomi-style continuous multi-chapter waterfall scrolling**, **series-scoped auto-follow**, and **automatic same-language circuit breaking** (including Traditional Chinese) to save API quota; press the edge `M` button or `Alt+M` to batch-translate a whole chapter concurrently (default 10x concurrency, auto-throttled to 4x on long vertical strips), background lookahead for single-page readers & Comic Looms virtual scrolling, one-click **PDF / ZIP chapter export** from the floating quick menu (preserving wordless pages in original page order), and 403/401 hotlink self-healing via dynamic session DNR `Referer` rules.
   - Right-click any image for **Translate / Restore image** or **Force re-translate image (bypass cache)**, or toggle **Bypass cache** in the interactive picker to re-run already-translated pages cleanly from the pristine original image without ghosting; hold `Alt` (double-tap on touchscreens) to peek at the original.
@@ -112,13 +113,13 @@
 ### 1. Install the Extension (Desktop Chrome / Edge & Android Phone / Tablet)
 
 **Desktop (Chrome / Edge)**:
-1. Download `byok-translate-v0.4.3.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
+1. Download `byok-translate-v0.4.4.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases) and extract it to a permanent folder.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
-- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.3.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
-- **Mises / Lemur Browser**: Load `byok-translate-v0.4.3.zip` or `.crx` directly from the browser's extensions page.
+- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.4.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
+- **Mises / Lemur Browser**: Load `byok-translate-v0.4.4.zip` or `.crx` directly from the browser's extensions page.
 - Touch tips: Tap the edge dock to translate, **long-press the edge dock** for the quick menu (or enable the tap-to-open **`···` menu button** and **`2×` upscale quick button** under `Options → General`), **double-tap** any translated manga image to toggle the original, and tap **Text** in the popup to open quick translation in a mobile tab. Mobile manga concurrency is automatically capped (3 on phones, 5 on tablets) to prevent OOM kills.
 
 Or build from source (requires Node.js 20+ and pnpm via `corepack`):
@@ -136,8 +137,8 @@ Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
 
 > **Do NOT uninstall the old version** — overwriting preserves all API keys, glossaries, site rules, and local caches.
 
-- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.3.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
-- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.3.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
+- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.4.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
+- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.4.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
 
 ### 2. Configure Your API Key
 

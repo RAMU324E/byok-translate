@@ -340,6 +340,8 @@ let offscreenCreating: Promise<void> | null = null;
 let offscreenClosing: Promise<void> | null = null;
 let offscreenJustCreated = false;
 let offscreenInFlightCount = 0;
+let retireWhenIdle = false;
+let latestCpuThreads: Config["manga"]["cpuThreads"] | undefined;
 let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearOffscreenIdleTimer(): void {
@@ -349,24 +351,31 @@ function clearOffscreenIdleTimer(): void {
   }
 }
 
+// ORT creates a fixed worker pool. Never tear it down during a translation.
+export function onMangaThreadsChanged(threads: Config["manga"]["cpuThreads"]): void {
+  // Latch the new value even if an older request is still downloading its image.
+  latestCpuThreads = threads;
+  retireMangaRuntime();
+}
+
+function retireMangaRuntime(): void {
+  clearOffscreenIdleTimer();
+  retireWhenIdle = offscreenInFlightCount > 0 || Boolean(offscreenCreating);
+  if (retireWhenIdle || offscreenClosing || !chrome.offscreen?.closeDocument) return;
+  offscreenClosing = chrome.offscreen.closeDocument()
+    .catch(() => undefined)
+    .finally(() => {
+      offscreenClosing = null;
+    });
+}
+
 function scheduleOffscreenIdleClose(): void {
   clearOffscreenIdleTimer();
-  if (offscreenInFlightCount > 0) return;
-  offscreenIdleTimer = setTimeout(() => {
-    offscreenIdleTimer = null;
-    if (offscreenInFlightCount > 0 || offscreenCreating || offscreenClosing) return;
-    const offscreenApi = chrome.offscreen as unknown as
-      | { closeDocument?: () => Promise<void> }
-      | undefined;
-    if (typeof offscreenApi?.closeDocument === "function") {
-      offscreenClosing = offscreenApi
-        .closeDocument()
-        .catch(() => undefined)
-        .finally(() => {
-          offscreenClosing = null;
-        });
-    }
-  }, OFFSCREEN_IDLE_CLOSE_MS);
+  if (retireWhenIdle) {
+    retireMangaRuntime();
+    return;
+  }
+  offscreenIdleTimer = setTimeout(retireMangaRuntime, OFFSCREEN_IDLE_CLOSE_MS);
 }
 
 export async function ensureOffscreenDocument(): Promise<void> {
@@ -1084,6 +1093,8 @@ export function registerMangaBackgroundHandlers(): void {
 
             const res = await sendOffscreenMessage<BgMangaTranslateResult>({
               type: "byok_offscreen_translate_manga",
+              cpuThreads: latestCpuThreads ?? config.manga.cpuThreads,
+              incognito: isIncognito,
               imageDataUrl,
               visionCfg,
               renderOpts,
@@ -1173,6 +1184,7 @@ export function registerMangaBackgroundHandlers(): void {
           const res = await sendOffscreenMessage<{
             ok?: boolean;
             webgpuAvailable?: boolean;
+            autoThreads?: number;
             error?: string;
           }>({
             type: "byok_offscreen_probe_upscale",
@@ -1285,6 +1297,7 @@ export function registerMangaBackgroundHandlers(): void {
 
             const res = await sendOffscreenMessage<BgUpscaleResult>({
               type: "byok_offscreen_upscale_manga",
+              cpuThreads: latestCpuThreads ?? config.manga.cpuThreads,
               imageDataUrl,
               upscaleModel,
               ...(ignoreResolutionCap ? { ignoreResolutionCap: true } : {}),

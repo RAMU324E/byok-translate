@@ -270,6 +270,7 @@ const twitter: Rule = {
   excludeSelectorsRegexes: {
     "[data-testid='tweetText'] span": ["^[0-9a-zA-Z]{30,}$"],
   },
+  excludeRegexps: ["^(?:[#@][A-Za-z0-9_]+\\s*)+$"],
   stayOriginalSelectors: [".DocsMarkdown--link-external-icon"],
   extraInlineSelectors: [
     "[data-testid='tweetText'] div.r-xoduu5",

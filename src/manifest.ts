@@ -1,11 +1,19 @@
 import { defineManifest } from "@crxjs/vite-plugin";
 
+// CRXJS does not yet type these MV3 keys. Isolate extension pages so the
+// offscreen ONNX runtime can share WASM memory with its worker threads.
+const isolation = {
+  cross_origin_opener_policy: { value: "same-origin" },
+  cross_origin_embedder_policy: { value: "require-corp" },
+} as const;
+
 export default defineManifest({
   manifest_version: 3,
   default_locale: "zh_CN",
   name: "__MSG_extName__",
   description: "__MSG_extDesc__",
-  version: "0.4.3",
+  version: "0.4.4",
+  ...isolation,
   icons: {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

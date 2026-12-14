@@ -136,6 +136,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       fontScale: 1,
       preloadScreens: "1",
       concurrency: 2,
+      cpuThreads: 0,
       glossary: "",
       customSites: "",
       debugFileLog: false,

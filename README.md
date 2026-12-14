@@ -57,7 +57,8 @@
 > **实测说明**：本仓库的浏览器端到端与漫画翻译实测均基于 **DeepSeek**（`OpenAI 兼容` 协议）完成；**OpenAI Responses / Claude / Gemini** 按各厂商最新官方 API 规范实现（含推理/思考强度控制与跨页前缀 / Ephemeral 提示词缓存），并由自动化协议单测覆盖。
 
 - **本地 RT-DETR v4-s INT8 + 独立三档 2× 本地超分 + 多模态漫画 / 图片翻译**：
-  - 本地 ONNX Runtime Web（WebGPU / WASM）检出气泡与无框嵌字，支持长条漫 1:1.45 重叠滑窗切片；内置 **3 档离线 2× 保线条超分模型**（`轻量` `ArtCNN C4F32` / `去噪` `Waifu2x upconv_7` / `彩漫` `2xHFA2k LUDVAE SPAN`，WebGPU 加速并自动回退 WASM，无需外部服务或额外下载），**与漫画翻译完全解耦**——可单独对中文漫画执行超分或在跨话阅读中独立开关，可在悬浮球快捷菜单、可选 `2×` 快捷按钮、Popup、设置页与工作台随时切换，自动跳过高清页与超长条漫并锁定黑白漫灰度；
+  - 在 **设置 → 漫画 / 图片 → 本地 CPU 线程数** 选择自动、1、2 或 4 线程。自动模式会标出当前设备的选择。气泡检测框按图片内容在本机缓存，最多 200 页。
+  - 本地 ONNX Runtime Web（WebGPU / WASM）检出气泡与无框嵌字，支持长条漫 1:1.45 重叠滑窗切片；内置 **3 档离线 2× 保线条超分模型**（`轻量` `ArtCNN C4F32` / `去噪` `Waifu2x upconv_7` / `彩漫` `2xHFA2k LUDVAE SPAN`，WebGPU 加速并自动回退 WASM，无需外部服务或额外下载），**与漫画翻译完全解耦**——可单独对中文漫画执行超分或在跨话阅读中独立开关，可在悬浮球快捷菜单、可选 `2×` 快捷按钮、Popup、设置页与工作台随时切换，对超大图和超长条漫设内存保护上限并保留黑白漫灰度；
   - 识图支持 **OpenAI 兼容 / OpenAI Responses / Claude / Gemini**，内置跨页角色记忆、漫画术语表、主色分析、轮廓感知纯色擦除与无框浮空字四边边缘融合擦除；
   - 内置 **434 个漫画站点与 145 组站点专用选择器**，强化首页封面网格、Hero 轮播、作品详情页与固定背景图防护；支持 **Suwayomi 等无缝多话连滑瀑布流**、**按作品隔离的自动续翻** 与 **整页同语种（含繁体中文 → 简体中文）自动熔断跳过**以节省额度；支持贴边 `M` 按钮或 `Alt+M` 整章并发预加载（默认 10 并发，超长条漫自动降权至 4 路防限流）、单页翻页站后台预读与漫画织机虚拟滚动兼容、悬浮球一键 **导出整话译图 PDF / ZIP**（含章节无字页按原页序打包）与 403/401 防盗链 Referer 动态自愈；
   - 支持任意网页图片右键 **「翻译图片 / 还原图片」** 与 **「强制重翻此图（跳过缓存）」**，或在点选翻译条开启 **「跳过缓存」** 强制重翻已译图（保留原始底图不叠影并覆写缓存）；悬停按住 `Alt`（移动端双击）瞬切原图对比；
@@ -112,13 +113,13 @@
 ### 1. 安装扩展（桌面 Chrome / Edge & 安卓手机 / 平板）
 
 **桌面端（Chrome / Edge）**：
-1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.3.zip` 并解压到本地固定目录（之后不要删除该目录）。
+1. 前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.4.zip` 并解压到本地固定目录（之后不要删除该目录）。
 2. 打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择解压后的目录即可。
 
 **安卓手机 / 平板（通用触屏适配）**：
-- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.3.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
-- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.3.zip` 或 `.crx` 离线加载。
+- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.4.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
+- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.4.zip` 或 `.crx` 离线加载。
 - 触屏操作：单击悬浮球翻译、**长按悬浮球**展开快捷菜单（也可在 `设置 → 基本` 开启悬浮条底部 **`···` 菜单按钮** 与 **`2×` 超分快捷按钮**）、已翻漫画图**双击**切换原图对比、弹窗点 **文本** 自动在新标签页打开文本快译；手机/平板运行时会自动收敛漫画并发（手机上限 3、平板上限 5）防爆内存，且可从电脑端导出配置 JSON 一键导入。
 
 如需从源码构建（Node.js 20+ / pnpm）：
@@ -136,8 +137,8 @@ corepack pnpm pack:release   # 独立构建到 dist-release/ 并生成 .zip 与�
 
 > **请勿卸载旧版本**——直接覆盖更新即可保留全部 API Key、术语表、站点规则与本地缓存。
 
-- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.3.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
-- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.3.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
+- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.4.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
+- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.4.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ### 2. 配置自己的 API Key
 

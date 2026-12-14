@@ -171,6 +171,8 @@ export interface MangaConfig {
   fontScale: number;
   preloadScreens: string;
   concurrency: number;
+  /** Threads for local manga inference. Zero selects automatically. */
+  cpuThreads: 0 | 1 | 2 | 4;
   glossary: string;
   customSites: string;
   debugFileLog: boolean;

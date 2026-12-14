@@ -7,6 +7,8 @@
 import "../manga/manga-vision.js";
 import "../manga/manga-renderer.js";
 import { calcIoU, detectTextBoxes } from "../manga/detector";
+import { detectWithCache, purgeDetectionCache } from "../manga/detection-cache";
+import { configureMangaOrt, resolveMangaThreads } from "../manga/ort-runtime";
 import {
   isIdenticalNormalizedText,
   isPageAlreadyTargetLanguage,
@@ -18,7 +20,7 @@ import {
   upscaleCanvas2x,
   type UpscaleResult,
 } from "../manga/upscaler";
-import type { MangaUpscaleModel } from "../shared/types";
+import type { MangaConfig, MangaUpscaleModel } from "../shared/types";
 
 interface VisionCfg {
   providerKind: "openai-compatible" | "openai-responses" | "claude" | "gemini";
@@ -40,6 +42,8 @@ interface RenderOptions {
 
 interface TranslateMangaRequest {
   type: "byok_offscreen_translate_manga";
+  cpuThreads?: MangaConfig["cpuThreads"];
+  incognito?: boolean;
   imageDataUrl: string;
   preUpscaledDataUrl?: string;
   preUpscaledMeta?: {
@@ -71,6 +75,7 @@ interface ProbeUpscaleRequest {
 
 interface UpscaleMangaRequest {
   type: "byok_offscreen_upscale_manga";
+  cpuThreads?: MangaConfig["cpuThreads"];
   imageDataUrl: string;
   upscaleModel: MangaUpscaleModel;
   ignoreResolutionCap?: boolean;
@@ -365,7 +370,7 @@ function downsampleCanvasToMaxWidth(
 
 function encodeCanvasToDataUrl(canvas: HTMLCanvasElement): string {
   // Use WebP (0.88) to cut 2x payload/decode overhead while preserving text & line sharpness; fallback to JPEG
-  let dataUrl = "";
+  let dataUrl: string;
   try {
     dataUrl = canvas.toDataURL("image/webp", 0.88);
   } catch {
@@ -387,7 +392,13 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
     canvas = decoded.canvas;
     const ctx = decoded.ctx;
 
-    const boxes = await detectTextBoxes(canvas, 0.35);
+    configureMangaOrt(req.cpuThreads);
+    const bypassCache = Boolean(req.bypassCache || req.meta?.bypassCache);
+    const boxes = await detectWithCache(
+      req.imageDataUrl,
+      () => detectTextBoxes(decoded.canvas, 0.35),
+      { bypassCache, incognito: req.incognito },
+    );
     const vision = (globalThis as unknown as { BYOKMangaVision?: MangaVisionGlobal })
       .BYOKMangaVision;
     const renderer = (
@@ -397,10 +408,10 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       throw new Error("Manga vision/renderer runtime not loaded");
     }
 
-    const bypassCache = Boolean(req.bypassCache || req.meta?.bypassCache);
     const requestedUpscale: MangaUpscaleModel = req.renderOpts.upscaleModel || "off";
     const ocrPromise = vision.runMangaOcrPipeline(ctx, boxes, calcIoU, {
       ...(req.meta ?? {}),
+      incognito: req.incognito,
       ...(bypassCache ? { bypassCache: true } : {}),
       visionCfg: req.visionCfg,
     });
@@ -415,6 +426,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
         error: err instanceof Error ? err.message : String(err),
       }));
 
+    let reusableBase: string | undefined;
     const resolvePreUpscaledOrRun = async (): Promise<UpscaleResult> => {
       if (
         typeof req.preUpscaledDataUrl === "string" &&
@@ -441,6 +453,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
             preCanvas.width === expectedW &&
             Math.abs(preCanvas.height - expectedH) <= 2;
           if (matchesFull2x || matchesCapped) {
+            reusableBase = req.preUpscaledDataUrl;
             const meta = req.preUpscaledMeta;
             const effectiveModel =
               meta?.effectiveModel === "artcnn-c4f32" ||
@@ -542,6 +555,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
         req.maxOutputWidth,
       );
       if (converged !== upscaledCanvas) {
+        reusableBase = undefined;
         upscaledCanvas.width = 0;
         upscaledCanvas.height = 0;
         upscaledCanvas = converged;
@@ -562,8 +576,8 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
         : boxesWithText;
 
     let upscaledBaseDataUrl: string | undefined;
-    if (req.includeEditableData && isUpscaled) {
-      upscaledBaseDataUrl = encodeCanvasToDataUrl(targetCanvas);
+    if (req.includeEditableData && isUpscaled && workingBoxes.length > 0) {
+      upscaledBaseDataUrl = reusableBase ?? encodeCanvasToDataUrl(targetCanvas);
     }
 
     // Snapshot editable box metadata & pristine colors BEFORE renderPageBoxes mutates canvas pixels
@@ -634,7 +648,14 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
       );
     }
 
-    const renderedDataUrl = encodeCanvasToDataUrl(targetCanvas);
+    // Studio already uses the wordless result as its editable base.
+    // Only reuse original formats that are safe for chapter export.
+    const original = !isUpscaled && /^data:image\/(?:png|jpe?g|webp);base64,/i.test(req.imageDataUrl)
+      ? req.imageDataUrl
+      : undefined;
+    const renderedDataUrl = boxesToRender.length
+      ? encodeCanvasToDataUrl(targetCanvas)
+      : reusableBase ?? original ?? encodeCanvasToDataUrl(targetCanvas);
 
     return {
       ok: true,
@@ -673,6 +694,7 @@ async function handleUpscaleMangaOnly(req: UpscaleMangaRequest) {
   let canvas: HTMLCanvasElement | null = null;
   let upscaledCanvas: HTMLCanvasElement | null = null;
   try {
+    configureMangaOrt(req.cpuThreads);
     const decoded = await decodeImageToCanvas(req.imageDataUrl);
     canvas = decoded.canvas;
     const res = await upscaleCanvas2x(canvas, req.upscaleModel || "off", {
@@ -742,7 +764,7 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
 
     if (typed.type === "byok_offscreen_probe_upscale") {
       void probeUpscaleRuntime()
-        .then((res) => sendResponse({ ok: true, ...res }))
+        .then((res) => sendResponse({ ok: true, ...res, autoThreads: resolveMangaThreads(0) }))
         .catch((err: unknown) =>
           sendResponse({
             ok: false,
@@ -772,9 +794,11 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
         sendResponse({ ok: true, removed: 0 });
         return false;
       }
-      void vision
-        .purgeVisionCache(typed.maxAgeMs ?? 0)
-        .then((res) => sendResponse(res))
+      void Promise.all([
+        vision.purgeVisionCache(typed.maxAgeMs ?? 0),
+        purgeDetectionCache(typed.maxAgeMs ?? 0),
+      ])
+        .then(([res]) => sendResponse(res))
         .catch((err: unknown) =>
           sendResponse({
             ok: false,

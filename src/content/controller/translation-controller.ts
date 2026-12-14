@@ -43,6 +43,7 @@ import {
   extractParagraphs,
   extractTitle,
   isVisible,
+  matchesExcludeRegexps,
   type ExtractParagraphsOptions,
 } from "../extract/scanner";
 import {
@@ -1912,6 +1913,13 @@ export class TranslationController implements PageControllerActions {
     this.emitState();
     try {
       const lines = splitPreLikeText(paragraph.text);
+      // Keep standalone tags in the original line without sending them to the model.
+      for (const line of lines) {
+        if (line.text && matchesExcludeRegexps(line.text, this.rule.excludeRegexps)) {
+          line.leading += line.text;
+          line.text = "";
+        }
+      }
       const sources = lines
         .filter((line) => line.text)
         .map((line) => line.text);

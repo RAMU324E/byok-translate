@@ -108,6 +108,7 @@
   }
 
   function pushPageMemory(pairs, meta = null) {
+    if (meta?.incognito) return;
     if (!Array.isArray(pairs) || !pairs.length) return;
     const now = Date.now();
     const entries = [];
@@ -135,6 +136,7 @@
   }
 
   function getRecentMemoryPages(meta = null) {
+    if (meta?.incognito) return [];
     const now = Date.now();
     const bucket = _getChapterBucket(meta, false);
     if (!bucket || !bucket.map.size) return [];
@@ -1628,7 +1630,7 @@
 
       // 优先查持久化缓存，命中直接返回零消耗（强制重翻 bypassCache 时跳过读取，成功后覆写）
       const bypassCache = Boolean(meta?.bypassCache);
-      const cacheKey = computeCanvasCacheKey(ctx, boxList, visionModel, targetLang, effort, glossaryRaw, serviceScope);
+      const cacheKey = meta.incognito ? null : computeCanvasCacheKey(ctx, boxList, visionModel, targetLang, effort, glossaryRaw, serviceScope);
       const cached = bypassCache ? null : await getCachedVisionResult(cacheKey, boxList);
       if (cached && generation === visionCacheGeneration) {
         pushPageMemory((cached.items || []).filter(Boolean), meta);
@@ -1826,6 +1828,7 @@
           : null
       );
       const shouldCache =
+        !meta.incognito &&
         generation === visionCacheGeneration &&
         !hadFailedBatch &&
         (boxList.length > 0

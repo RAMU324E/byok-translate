@@ -10,6 +10,16 @@ import {
 } from "../../src/shared/config";
 
 describe("configuration migration", () => {
+  it("defaults old or invalid manga thread settings to auto without changing concurrency", () => {
+    for (const cpuThreads of [undefined, 3, "4", -1, null]) {
+      const config = migrateConfig({
+        version: CONFIG_VERSION,
+        manga: { concurrency: 7, cpuThreads },
+      });
+      expect(config.manga).toMatchObject({ cpuThreads: 0, concurrency: 7 });
+    }
+  });
+
   it("applies and validates Big-3 reasoningEffort options", () => {
     expect(
       serviceConfigSchema.parse({

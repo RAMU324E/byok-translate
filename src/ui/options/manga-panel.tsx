@@ -43,6 +43,7 @@ export function MangaPanel({
   const [upscaleRuntime, setUpscaleRuntime] = useState<
     "probing" | "webgpu" | "wasm" | null
   >("probing");
+  const [autoThreads, setAutoThreads] = useState<number>();
 
   const updateManga = (patch: Partial<MangaConfig>): void => {
     void onPatch((current) => ({
@@ -98,9 +99,10 @@ export function MangaPanel({
       try {
         const res = (await browser.runtime.sendMessage({
           type: "byok_probe_upscale_runtime",
-        })) as { ok?: boolean; webgpuAvailable?: boolean } | undefined;
+        })) as { ok?: boolean; webgpuAvailable?: boolean; autoThreads?: number } | undefined;
         if (!alive) return;
         if (res?.ok) {
+          setAutoThreads(res.autoThreads);
           setUpscaleRuntime(res.webgpuAvailable ? "webgpu" : "wasm");
         } else {
           setUpscaleRuntime(null);
@@ -342,6 +344,36 @@ export function MangaPanel({
                 onFocus={concurrencyField.onFocus}
                 onInput={(e) => concurrencyField.onInput(e.currentTarget.value)}
                 onBlur={concurrencyField.onBlur}
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
+              <label for="manga-cpu-threads">{t("manga.cpuThreads")}</label>
+              <small>{t("manga.cpuThreadsDesc")}</small>
+            </div>
+            <div class="setting-row-control">
+              <Select
+                id="manga-cpu-threads"
+                value={String(manga.cpuThreads ?? 0)}
+                options={[
+                  {
+                    value: "0",
+                    label: autoThreads
+                      ? t("manga.cpuAutoCount", {
+                          threads: autoThreads === 1
+                            ? t("manga.cpuThreadSingle")
+                            : t("manga.cpuThreadCount", { count: autoThreads }),
+                        })
+                      : t("manga.cpuThreadsAuto"),
+                  },
+                  { value: "1", label: t("manga.cpuThreadSingle") },
+                  { value: "2", label: t("manga.cpuThreadCount", { count: 2 }) },
+                  { value: "4", label: t("manga.cpuThreadCount", { count: 4 }) },
+                ]}
+                onChange={(value) =>
+                  updateManga({ cpuThreads: Number(value) as MangaConfig["cpuThreads"] })
+                }
               />
             </div>
           </div>

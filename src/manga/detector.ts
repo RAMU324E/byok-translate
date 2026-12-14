@@ -8,6 +8,7 @@
 
 import * as ort from "onnxruntime-web/webgpu";
 import { runOrtSerialized } from "./ort-lock";
+import { configureMangaOrt } from "./ort-runtime";
 
 export interface DetectedBox {
   label: number;
@@ -67,9 +68,7 @@ export async function getDetectorSession(): Promise<ort.InferenceSession> {
       }
       const buf = new Uint8Array(await resp.arrayBuffer());
       return runOrtSerialized(() => {
-        ort.env.wasm.wasmPaths = chrome.runtime.getURL("wasm/");
-        ort.env.wasm.numThreads = 1;
-        ort.env.wasm.proxy = false;
+        configureMangaOrt();
         return ort.InferenceSession.create(buf, {
           executionProviders: ["wasm"],
           graphOptimizationLevel: "all",

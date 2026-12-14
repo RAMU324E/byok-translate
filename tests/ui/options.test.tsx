@@ -76,6 +76,20 @@ afterEach(() => {
 });
 
 describe("Options", () => {
+  it("saves local manga CPU threads independently of concurrent images", async () => {
+    stored.manga.concurrency = 7;
+    render(<Options />);
+    fireEvent.click(await screen.findByRole("tab", { name: "漫画 / 图片" }));
+    const threads = (await screen.findByLabelText("本地 CPU 线程数")) as HTMLSelectElement;
+    expect(threads.value).toBe("0");
+    for (const count of [4, 2, 1, 0]) {
+      fireEvent.change(threads, { target: { value: String(count) } });
+      await waitFor(() =>
+        expect(stored.manga).toMatchObject({ cpuThreads: count, concurrency: 7 }),
+      );
+    }
+  });
+
   it("renders tabs and persists general and service settings", async () => {
     render(<Options />);
 

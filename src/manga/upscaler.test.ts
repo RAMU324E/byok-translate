@@ -563,6 +563,28 @@ describe("upscaler runtime, session lifecycle & downgrade", () => {
     expect(ortState.createMock).not.toHaveBeenCalled();
   });
 
+  it("does not allocate a full pixel copy for a queued page", async () => {
+    const first = createSolidCanvas(64, 64, [25, 25, 25, 255]);
+    const next = createSolidCanvas(64, 64, [50, 50, 50, 255]);
+    const read = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+    const mock = makeNearest2xSession(1);
+    let resume!: () => void;
+    ortState.createMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resume = () => resolve(mock.session);
+    }));
+    const running = upscaleCanvas2x(first, "artcnn-c4f32");
+    await vi.waitFor(() => expect(resume).toBeDefined());
+    const ctx = next.getContext("2d")!;
+    const pixels = vi.spyOn(ctx, "getImageData");
+    read.mockReturnValueOnce(ctx);
+    const queued = upscaleCanvas2x(next, "artcnn-c4f32");
+    expect(pixels).not.toHaveBeenCalled();
+    resume();
+    expect((await running).upscaled).toBe(true);
+    expect((await queued).upscaled).toBe(true);
+    expect(pixels).toHaveBeenCalledOnce();
+  });
+
   it("downgrades WebGPU-only models to artcnn-c4f32 on WASM when WebGPU is unavailable", async () => {
     expect(await probeUpscaleRuntime()).toEqual({ webgpuAvailable: false });
 
