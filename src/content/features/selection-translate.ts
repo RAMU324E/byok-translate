@@ -526,8 +526,10 @@ export function init(
           --sel-btn-bg: #f3eee6;
           --sel-btn-hover: #efe9df;
           --sel-accent: #b54935;
-          --sel-accent-hover: #9b3b2a;
-          --sel-accent-text: #fffcf8;
+          --sel-trigger-bg: #ffffff;
+          --sel-trigger-border: #d0d7de;
+          --sel-trigger-fg: #242a32;
+          --sel-trigger-accent: #b54935;
           --sel-shadow: 0 8px 24px rgb(38 33 30 / 18%);
         }
         :host([data-theme="light"]) {
@@ -541,8 +543,10 @@ export function init(
           --sel-btn-bg: #2b2623;
           --sel-btn-hover: #352f2b;
           --sel-accent: #d4846a;
-          --sel-accent-hover: #c57258;
-          --sel-accent-text: #1c1917;
+          --sel-trigger-bg: #242a32;
+          --sel-trigger-border: #47505a;
+          --sel-trigger-fg: #f4f6f8;
+          --sel-trigger-accent: #f2af91;
           --sel-shadow: 0 10px 28px rgb(0 0 0 / 48%);
         }
         @media (prefers-color-scheme: dark) {
@@ -553,24 +557,31 @@ export function init(
             --sel-btn-bg: #2b2623;
             --sel-btn-hover: #352f2b;
             --sel-accent: #d4846a;
-            --sel-accent-hover: #c57258;
-            --sel-accent-text: #1c1917;
+            --sel-trigger-bg: #242a32;
+            --sel-trigger-border: #47505a;
+            --sel-trigger-fg: #f4f6f8;
+            --sel-trigger-accent: #f2af91;
             --sel-shadow: 0 10px 28px rgb(0 0 0 / 48%);
           }
         }
         button { font: inherit; }
         .trigger {
-          width: 30px;
-          height: 30px;
-          border: 0;
-          border-radius: 50%;
-          color: var(--sel-accent-text);
-          background: var(--sel-accent);
-          box-shadow: 0 3px 10px rgb(0 0 0 / 24%);
+          display: grid;
+          place-items: center;
+          box-sizing: border-box;
+          width: 28px;
+          height: 28px;
+          border: 1px solid var(--sel-trigger-border);
+          border-radius: 8px;
+          color: var(--sel-trigger-fg);
+          background: var(--sel-trigger-bg);
+          box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
           cursor: pointer;
           padding: 0;
         }
-        .trigger:hover { background: var(--sel-accent-hover); }
+        .trigger svg { pointer-events: none; }
+        .trigger:hover { border-color: var(--sel-trigger-accent); }
+        .trigger:focus-visible { outline: 2px solid var(--sel-trigger-accent); outline-offset: 2px; }
         .panel {
           display: flex;
           flex-direction: column;
@@ -623,8 +634,8 @@ export function init(
           .trigger {
             width: 36px;
             height: 36px;
-            font-size: 14px;
           }
+          .trigger svg { width: 21px; height: 21px; }
           .actions button {
             min-height: 34px;
             padding: 6px 10px;
@@ -638,7 +649,13 @@ export function init(
           }
         }
       </style>
-      <button class="trigger" type="button" title="${t("selection.translate")}" aria-label="${t("selection.translate")}">${t("selection.triggerBadge")}</button>
+      <button class="trigger" type="button" title="${t("selection.translate")}" aria-label="${t("selection.translate")}">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none"
+             stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M1 4.5h10.4M6.2 2v2.5M9.3 4.5C8.5 8 6.4 10.4 2.1 13M3.5 6.7Q5 9.5 8.1 11.4"/>
+          <path stroke="var(--sel-trigger-accent)" d="M9.2 16.1l3.6-9 3.8 9M10.6 13.3h4.6"/>
+        </svg>
+      </button>
       <section class="panel" aria-live="polite" hidden>
         <div class="result"></div>
         <div class="actions">
@@ -795,7 +812,7 @@ export function init(
         isTerminalApiError(err);
 
       const runStreaming = async (): Promise<string> => {
-        let canStream = false;
+        let canStream: boolean;
         try {
           canStream = await assistant.supportsStreaming!(config.service);
         } catch (err) {
