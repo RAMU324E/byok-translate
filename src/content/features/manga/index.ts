@@ -135,6 +135,7 @@ const pageUrlCache = new Map<string, string>();
 let pageUrlCacheChars = 0;
 let cacheGeneration = 0;
 let pageRenderKey: string | undefined;
+let pageUpscaleModel: MangaUpscaleModel | undefined;
 
 function mangaRenderKey({ manga, services, service, targetLanguage }: FeatureContext["config"]): string {
   // Background may fall back to another configured vision service. Never include credentials.
@@ -186,6 +187,10 @@ const persistedComicLoomsExports = new Map<
   string,
   PersistedComicLoomsExportBucket
 >();
+
+function clearPersistedComicLoomsExports(): void {
+  persistedComicLoomsExports.clear();
+}
 
 function getPageUrlCache(url: string): string | undefined {
   if (!url || (url.startsWith("data:image/") && url.length > 256)) {
@@ -1288,7 +1293,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     sessionExportChars += translatedUrl.length;
     imgExportKeyMap.set(img, key);
 
-    if (isComicLooms) {
+    if (isComicLooms && recordCacheGen === cacheGeneration) {
       const persisted = persistedComicLoomsExports.get(pageExportKey);
       if (persisted && persisted.cacheGen === cacheGeneration) {
         persisted.records.set(key, {
@@ -1513,16 +1518,21 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     // The module-level URL and WeakMap caches outlive a feature remount.
     const key = mangaRenderKey(ctx.config);
     const renderChanged = pageRenderKey !== undefined && key !== pageRenderKey;
+    const upscaleChanged =
+      (pageUpscaleModel !== undefined && configUpscale !== pageUpscaleModel) ||
+      configUpscale !== lastUpscaleModel;
     pageRenderKey = key;
-    if (!renderChanged && configUpscale === lastUpscaleModel) return;
+    pageUpscaleModel = configUpscale;
     lastUpscaleModel = configUpscale;
+    if (!renderChanged && !upscaleChanged) return;
     cacheGeneration += 1;
     clearPageUrlCache();
     if (renderChanged) clearSameLanguageUrls();
-    persistedComicLoomsExports.delete(pageExportKey);
+    clearPersistedComicLoomsExports();
     prefetchedImageUrls.clear();
     upscaleDowngradeNotified = false;
   };
+  syncRenderConfigChange();
 
   const isImageInViewport = (img: HTMLImageElement): boolean => {
     const rect = img.getBoundingClientRect();
@@ -1931,7 +1941,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         }
       }
       inFlightImgs.delete(img);
-      if (pendingChapterSources.get(realUrl) === img) {
+      const clearedPendingSource = pendingChapterSources.get(realUrl) === img;
+      if (clearedPendingSource) {
         pendingChapterSources.delete(realUrl);
       }
       activeCount = Math.max(0, activeCount - 1);
@@ -1972,6 +1983,27 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           isPriority: isImageInViewport(target),
           forceRedraw: true,
         });
+      } else if (
+        clearedPendingSource &&
+        canFollowUp &&
+        !completed &&
+        !handledSameLanguage &&
+        target === img &&
+        (!img.isConnected || getRealImageUrl(img) !== realUrl)
+      ) {
+        // A failed or rejected in-flight task cannot hand off to a replacement <img>
+        // that enqueueChapterImages skipped while this source was pending; recover it now.
+        const stranded = discoverChapterImages().images.filter(
+          (candidate) =>
+            candidate !== img &&
+            candidate.isConnected &&
+            !trackedSet.has(candidate) &&
+            !inFlightImgs.has(candidate) &&
+            getRealImageUrl(candidate) === realUrl,
+        );
+        if (stranded.length > 0) {
+          enqueueChapterImages(stranded, chapterScope);
+        }
       } else if (
         isChapterTask && !disposed && chapterActive && runId !== chapterRunId &&
         img.isConnected && trackedSet.has(img) && !pendingObservedSet.has(img) &&
@@ -4488,11 +4520,15 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const prevModel = lastUpscaleModel;
 
     pendingUpscaleModelOverride = nextModel;
-    if (nextModel !== prevModel) {
+    if (
+      nextModel !== prevModel ||
+      (pageUpscaleModel !== undefined && nextModel !== pageUpscaleModel)
+    ) {
       lastUpscaleModel = nextModel;
+      pageUpscaleModel = nextModel;
       cacheGeneration += 1;
       clearPageUrlCache();
-      persistedComicLoomsExports.delete(pageExportKey);
+      clearPersistedComicLoomsExports();
       prefetchedImageUrls.clear();
       upscaleDowngradeNotified = false;
     }
@@ -4677,7 +4713,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       cacheGeneration++;
       clearPageUrlCache();
       clearSameLanguageUrls();
-      persistedComicLoomsExports.clear();
+      clearPersistedComicLoomsExports();
       prefetchedNextUrlMap.clear();
       prefetchedImageUrls.clear();
       clearAllExportableTranslations(true);
@@ -5086,7 +5122,10 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           img,
           rec.translatedUrl,
           rec.realOrigSrc,
-          rec.wordless ? { wordless: true } : undefined,
+          {
+            ...(rec.wordless ? { wordless: true } : {}),
+            cacheGen: rec.cacheGen,
+          },
         );
       }
     }
@@ -5112,7 +5151,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     if (window === window.top && clShadow && clShadow.host?.isConnected) {
       const savedCl = new Map<string, PersistedComicLoomsExportEntry>();
       for (const rec of sessionTranslatedExports.values()) {
-        if (rec.isComicLooms) {
+        if (rec.isComicLooms && rec.cacheGen === cacheGeneration) {
           savedCl.set(rec.key, {
             key: rec.key,
             sortKey: rec.sortKey,
@@ -5128,6 +5167,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           cacheGen: cacheGeneration,
           records: savedCl,
         });
+      } else {
+        persistedComicLoomsExports.delete(pageExportKey);
       }
     }
     stopChapterTranslation(false, false);

@@ -389,6 +389,188 @@ describe("EPUB XHTML rewriter & translator", () => {
     expect(mock.requests[0]!.paragraphs.some(({ text }) => text.includes("ab"))).toBe(false);
   });
 
+  it("groups prose across <em> and collapses internal newlines around footnote anchors", async () => {
+    const chapter1Xml = `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+      <head><title>Prose</title></head><body>
+        <p id="fox">The
+          <em>quick</em>
+          brown   fox<a id="fn1" epub:type="noteref" href="#n1">[1]</a>
+          jumps.</p>
+      </body></html>`;
+    const input = await parseEpubBuffer(await buildSyntheticEpubBuffer({ chapter1Xml }));
+    const ch1 = input.chapters[0]!;
+    expect(ch1.paragraphs.map((p) => p.text)).toEqual([
+      "The quick brown fox",
+      "jumps.",
+    ]);
+
+    ch1.paragraphs[0]!.translation = "敏捷的棕色狐狸";
+    ch1.paragraphs[1]!.translation = "跳了起来。";
+
+    for (const mode of ["translation", "dual"] as const) {
+      const xml = rewriteChapterXhtml(ch1, mode, "zh-CN");
+      const doc = new DOMParser().parseFromString(xml, "application/xhtml+xml");
+      expect(hasXmlParserError(doc)).toBe(false);
+      expect(doc.querySelectorAll('[id="fn1"]')).toHaveLength(1);
+      expect(doc.getElementById("fn1")?.getAttribute("href")).toBe("#n1");
+      expect(doc.getElementById("fn1")?.textContent).toBe("[1]");
+      if (mode === "dual") {
+        const trans = doc.querySelector("#fox + .byok-epub-trans");
+        expect(trans?.textContent).toBe("敏捷的棕色狐狸[1] 跳了起来。");
+        expect(trans?.querySelector("a")?.getAttribute("href")).toBe("#n1");
+      } else {
+        expect(doc.getElementById("fox")?.textContent).toBe("敏捷的棕色狐狸[1] 跳了起来。");
+      }
+    }
+  });
+
+  it("keeps <ruby> prose intact alongside protected anchors, strips <rt> in both modes, and avoids duplicate xml:id", async () => {
+    const chapter1Xml = `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head><title>Ruby</title></head><body>
+        <p id="jp-ref">古い<ruby>魔法<rt>まほう</rt></ruby>の本<a id="fn1" xml:id="x-fn1" href="#n1">[1]</a></p>
+        <p id="jp-id-ruby">古い<ruby id="r1">魔法<rp>(</rp><rt>まほう</rt><rp>)</rp></ruby>の本<a xml:id="x-fn2" href="#n2">[2]</a></p>
+      </body></html>`;
+    const input = await parseEpubBuffer(await buildSyntheticEpubBuffer({ chapter1Xml }));
+    const ch1 = input.chapters[0]!;
+    // First paragraph stays a single coherent segment instead of fragmenting across <ruby>
+    expect(ch1.paragraphs[0]!.text).toBe("古い魔法の本");
+    expect(ch1.paragraphs.map((p) => p.text)).toEqual([
+      "古い魔法の本",
+      "古い",
+      "魔法",
+      "の本",
+    ]);
+
+    ch1.paragraphs[0]!.translation = "古老的魔法之书";
+    ch1.paragraphs[1]!.translation = "古老的";
+    ch1.paragraphs[2]!.translation = "魔法";
+    ch1.paragraphs[3]!.translation = "之书";
+
+    const countXmlId = (doc: Document, value: string): number =>
+      Array.from(doc.getElementsByTagName("*")).filter(
+        (node) =>
+          node.getAttributeNS("http://www.w3.org/XML/1998/namespace", "id") === value ||
+          node.getAttribute("xml:id") === value,
+      ).length;
+
+    const transDoc = new DOMParser().parseFromString(
+      rewriteChapterXhtml(ch1, "translation", "zh-CN"),
+      "application/xhtml+xml",
+    );
+    expect(hasXmlParserError(transDoc)).toBe(false);
+    expect(transDoc.getElementsByTagName("rt")).toHaveLength(0);
+    expect(transDoc.getElementsByTagName("rp")).toHaveLength(0);
+    expect(transDoc.getElementById("jp-ref")?.textContent).toBe("古老的魔法之书[1]");
+    expect(transDoc.getElementById("fn1")?.getAttribute("href")).toBe("#n1");
+    expect(transDoc.getElementById("jp-id-ruby")?.textContent).toBe("古老的魔法之书[2]");
+    expect(transDoc.getElementById("r1")).not.toBeNull();
+    expect(countXmlId(transDoc, "x-fn1")).toBe(1);
+    expect(countXmlId(transDoc, "x-fn2")).toBe(1);
+
+    const dualDoc = new DOMParser().parseFromString(
+      rewriteChapterXhtml(ch1, "dual", "zh-CN"),
+      "application/xhtml+xml",
+    );
+    expect(hasXmlParserError(dualDoc)).toBe(false);
+    expect(dualDoc.querySelectorAll('[id="fn1"]')).toHaveLength(1);
+    expect(dualDoc.querySelectorAll('[id="r1"]')).toHaveLength(1);
+    expect(countXmlId(dualDoc, "x-fn1")).toBe(1);
+    expect(countXmlId(dualDoc, "x-fn2")).toBe(1);
+    const transRef = dualDoc.querySelector("#jp-ref + .byok-epub-trans")!;
+    expect(transRef.getElementsByTagName("rt")).toHaveLength(0);
+    expect(transRef.textContent).toBe("古老的魔法之书[1]");
+    const transIdRuby = dualDoc.querySelector("#jp-id-ruby + .byok-epub-trans")!;
+    expect(transIdRuby.getElementsByTagName("rt")).toHaveLength(0);
+    expect(transIdRuby.getElementsByTagName("rp")).toHaveLength(0);
+    expect(transIdRuby.textContent).toBe("古老的魔法之书[2]");
+  });
+
+  it("preserves boundary spaces inside recursed inline elements while trimming outer block indentation, and keeps untranslated <ruby> readings on partial export", async () => {
+    const chapter1Xml = `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head><title>Inline Spaces</title></head><body>
+        <p id="a-trail"><a href="#1">Hello </a>world</p>
+        <p id="a-lead">Hello<a href="#1"> world</a></p>
+        <p id="em-nested"><em>Hello <a id="fn1" href="#n1">[1]</a> world </em>continues</p>
+        <p id="outer-indent">
+          <a href="#1">  Hello</a> world
+        </p>
+        <p id="partial-ruby"><ruby id="r1">漢字<rt>かんじ</rt></ruby><a id="fn2" href="#n2">[2]</a><ruby id="r2">世界<rt>せかい</rt></ruby></p>
+      </body></html>`;
+
+    const input = await parseEpubBuffer(
+      await buildSyntheticEpubBuffer({ chapter1Xml }),
+    );
+    const ch1 = input.chapters[0]!;
+    expect(ch1.paragraphs.map((p) => p.text)).toEqual([
+      "Hello",
+      "world",
+      "Hello",
+      "world",
+      "Hello",
+      "world",
+      "continues",
+      "Hello",
+      "world",
+      "漢字",
+      "世界",
+    ]);
+
+    const translations: Array<string | undefined> = [
+      "Bonjour",
+      "monde",
+      "Bonjour",
+      "monde",
+      "Bonjour",
+      "monde",
+      "continue",
+      "Bonjour",
+      "monde",
+      "汉字",
+      undefined, // Leave second <ruby id="r2"> untranslated
+    ];
+    translations.forEach((tr, idx) => {
+      ch1.paragraphs[idx]!.translation = tr;
+    });
+
+    const transDoc = new DOMParser().parseFromString(
+      rewriteChapterXhtml(ch1, "translation", "zh-CN"),
+      "application/xhtml+xml",
+    );
+    expect(hasXmlParserError(transDoc)).toBe(false);
+    expect(transDoc.getElementById("a-trail")?.textContent).toBe("Bonjour monde");
+    expect(transDoc.getElementById("a-lead")?.textContent).toBe("Bonjour monde");
+    expect(transDoc.getElementById("em-nested")?.textContent).toBe(
+      "Bonjour [1] monde continue",
+    );
+    // Outer block indentation inside <a href="#1">  Hello</a> must NOT produce a leading space inside <a>
+    expect(transDoc.querySelector("#outer-indent a")?.textContent).toBe("Bonjour");
+    expect(transDoc.getElementById("outer-indent")?.textContent?.trim()).toBe(
+      "Bonjour world".replace("world", "monde"),
+    );
+
+    // Partial translation-only export strips <rt> from translated <ruby id="r1">
+    // while keeping <rt> intact inside untranslated <ruby id="r2">
+    expect(transDoc.querySelectorAll("#r1 rt")).toHaveLength(0);
+    expect(transDoc.getElementById("r1")?.textContent).toBe("汉字");
+    expect(transDoc.querySelectorAll("#r2 rt")).toHaveLength(1);
+    expect(transDoc.querySelector("#r2 rt")?.textContent).toBe("せかい");
+
+    const dualDoc = new DOMParser().parseFromString(
+      rewriteChapterXhtml(ch1, "dual", "zh-CN"),
+      "application/xhtml+xml",
+    );
+    expect(hasXmlParserError(dualDoc)).toBe(false);
+    expect(dualDoc.querySelector("#a-trail + .byok-epub-trans")?.textContent).toBe(
+      "Bonjour monde",
+    );
+    expect(dualDoc.querySelector("#a-lead + .byok-epub-trans")?.textContent).toBe(
+      "Bonjour monde",
+    );
+    expect(dualDoc.querySelector("#em-nested + .byok-epub-trans")?.textContent).toBe(
+      "Bonjour [1] monde continue",
+    );
+  });
+
   it("rewrites dual and translation-only XHTML with zero parsererror, unique IDs, and vertical-rl CSS", async () => {
     const buf = await buildSyntheticEpubBuffer();
     const book = await parseEpubBuffer(buf, "starlight.epub");

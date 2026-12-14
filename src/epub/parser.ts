@@ -78,6 +78,27 @@ const SKIP_TEXT_DESCENDANT_TAGS = new Set([
   "template",
 ]);
 
+const XML_NS = "http://www.w3.org/XML/1998/namespace";
+
+const OPAQUE_INLINE_TAGS = new Set([
+  ...SKIP_TEXT_DESCENDANT_TAGS,
+  "img",
+  "code",
+  "pre",
+]);
+
+const BARRIER_OPAQUE_TAGS = new Set([
+  "math",
+  "svg",
+  "img",
+  "code",
+  "pre",
+  "script",
+  "style",
+  "noscript",
+  "template",
+]);
+
 const VERTICAL_RL_RE = /(?:-(?:webkit|epub)-)?writing-mode\s*:\s*vertical-rl\b/i;
 const HORIZONTAL_TB_RE = /(?:-(?:webkit|epub)-)?writing-mode\s*:\s*horizontal-tb\b/i;
 const LETTER_RE = /\p{L}/u;
@@ -314,24 +335,128 @@ export function extractCleanBlockText(el: Element): string {
   return parts.join("").replace(/\s+/g, " ").trim();
 }
 
-/** Keep anchor IDs and MathML local, translating only prose and link labels. */
-export function inlineTextRuns(el: Element): Text[] {
-  if (!el.firstElementChild || !el.querySelector("a, math, [id]")) return [];
-  const runs: Text[] = [];
-  const visit = (node: Element): void => {
-    for (const child of node.childNodes) {
-      if (child.nodeType === 3) {
-        if (LETTER_RE.test(child.nodeValue ?? "")) runs.push(child as Text);
-      } else if (child.nodeType === 1) {
-        const tag = (child as Element).localName.toLowerCase();
-        if (!SKIP_TEXT_DESCENDANT_TAGS.has(tag) && tag !== "code") {
-          visit(child as Element);
-        }
-      }
+export interface InlineTextSegment {
+  nodes: ChildNode[];
+  text: string;
+  leadingSpace: boolean;
+  trailingSpace: boolean;
+}
+
+function hasElementId(el: Element): boolean {
+  return (
+    el.hasAttribute("id") ||
+    el.hasAttribute("xml:id") ||
+    el.hasAttributeNS(XML_NS, "id")
+  );
+}
+
+function isProtectedInlineElement(el: Element): boolean {
+  const tag = el.localName.toLowerCase();
+  return tag === "a" || tag === "math" || hasElementId(el);
+}
+
+function hasProtectedInlineDescendant(el: Element): boolean {
+  const descendants = el.getElementsByTagName("*");
+  for (let i = 0; i < descendants.length; i += 1) {
+    if (isProtectedInlineElement(descendants[i]!)) return true;
+  }
+  return false;
+}
+
+function containsInlineBarrier(el: Element): boolean {
+  const descendants = el.getElementsByTagName("*");
+  for (let i = 0; i < descendants.length; i += 1) {
+    const child = descendants[i]!;
+    if (
+      isProtectedInlineElement(child) ||
+      BARRIER_OPAQUE_TAGS.has(child.localName.toLowerCase())
+    ) {
+      return true;
     }
+  }
+  return false;
+}
+
+function hasBoundarySiblingInBlock(
+  node: ChildNode,
+  blockRoot: Element,
+  direction: "prev" | "next",
+): boolean {
+  let cur: Node | null = node;
+  while (cur && cur !== blockRoot) {
+    let sib = direction === "prev" ? cur.previousSibling : cur.nextSibling;
+    while (sib) {
+      if (
+        sib.nodeType === 1 ||
+        (sib.nodeType === 3 && /\S/.test(sib.nodeValue ?? ""))
+      ) {
+        return true;
+      }
+      sib = direction === "prev" ? sib.previousSibling : sib.nextSibling;
+    }
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+/**
+ * Group contiguous prose (text + non-protected inline formatting such as <em>/<ruby>/<span>)
+ * around protected inline nodes (<a>, <math>, [id]/[xml:id], <img>, <svg>, <code>)
+ * so links/anchors/MathML survive without fragmenting sentences across formatting tags.
+ */
+export function inlineTextSegments(el: Element): InlineTextSegment[] {
+  if (!el.firstElementChild || !hasProtectedInlineDescendant(el)) return [];
+  const segments: InlineTextSegment[] = [];
+
+  const flush = (pending: ChildNode[]): void => {
+    if (pending.length === 0) return;
+    const nodes = pending.slice();
+    pending.length = 0;
+    const parts: string[] = [];
+    for (const node of nodes) {
+      extractTextWithFilter(node, false, parts);
+    }
+    const raw = parts.join("");
+    const text = raw.replace(/\s+/g, " ").trim();
+    if (!text || !LETTER_RE.test(text)) return;
+    const first = nodes[0]!;
+    const last = nodes[nodes.length - 1]!;
+    segments.push({
+      nodes,
+      text,
+      leadingSpace:
+        /^\s/.test(raw) && hasBoundarySiblingInBlock(first, el, "prev"),
+      trailingSpace:
+        /\s$/.test(raw) && hasBoundarySiblingInBlock(last, el, "next"),
+    });
   };
+
+  const visit = (container: Element): void => {
+    const pending: ChildNode[] = [];
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) {
+        pending.push(child);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const childEl = child as Element;
+      const tag = childEl.localName.toLowerCase();
+      if (OPAQUE_INLINE_TAGS.has(tag)) {
+        flush(pending);
+        continue;
+      }
+      if (isProtectedInlineElement(childEl) || containsInlineBarrier(childEl)) {
+        flush(pending);
+        visit(childEl);
+        continue;
+      }
+      pending.push(childEl);
+    }
+    flush(pending);
+  };
+
   visit(el);
-  return runs;
+  return segments;
 }
 
 function isCodeOnlyBlock(el: Element): boolean {
@@ -683,9 +808,9 @@ export async function parseEpubBuffer(
     const chapterIndex = chapters.length;
     const paragraphs: EpubParagraph[] = [];
     for (const el of blockEls) {
-      const runs = inlineTextRuns(el);
-      const texts = runs.length
-        ? runs.map((run) => run.data.trim())
+      const segments = inlineTextSegments(el);
+      const texts = segments.length
+        ? segments.map((seg) => seg.text)
         : [extractCleanBlockText(el)];
       for (const text of texts) {
         const index = paragraphs.length;

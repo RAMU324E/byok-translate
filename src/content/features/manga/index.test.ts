@@ -5582,4 +5582,322 @@ describe("manga pipeline P0/P1 fixes", () => {
       dispose();
     }
   });
+
+  it.each(["error-response", "rejected"] as const)(
+    "recovers a skipped remounted chapter image when the in-flight original fails (%s)",
+    async (failureMode) => {
+      const url = `https://remount-fail.test/${failureMode}-p1.jpg`;
+      const makeImage = () => {
+        const img = document.createElement("img");
+        img.src = url;
+        Object.defineProperties(img, {
+          complete: { value: true },
+          naturalWidth: { value: 900 },
+          naturalHeight: { value: 1300 },
+        });
+        mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+        return img;
+      };
+
+      const img1 = makeImage();
+      document.body.append(img1);
+
+      const pendingCalls: Array<{
+        resolve: (value: unknown) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      const sendMessage = vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            pendingCalls.push({ resolve, reject });
+          }),
+      );
+      const addListener = vi.fn();
+      (globalThis as unknown as { chrome: unknown }).chrome = {
+        runtime: {
+          sendMessage,
+          onMessage: { addListener, removeListener: vi.fn() },
+        },
+      };
+
+      const getState = () => {
+        const receive = vi.fn();
+        addListener.mock.calls.at(-1)![0](
+          { type: "byok_manga_get_state" },
+          {},
+          receive,
+        );
+        return receive.mock.calls[0]![0];
+      };
+
+      const dispose = initManga(createMangaContext());
+      try {
+        window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+        await vi.waitFor(() => expect(pendingCalls).toHaveLength(1));
+
+        // Unmount img1 and mount replacement img2 with the same URL while request #1 is in flight.
+        const img2 = makeImage();
+        img1.replaceWith(img2);
+
+        // Wait past the 350ms chapter rescan debounce so enqueueChapterImages runs and skips img2.
+        await new Promise((resolve) => setTimeout(resolve, 420));
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+
+        // Fail request #1 -> img2 must be recovered and enqueued automatically.
+        if (failureMode === "error-response") {
+          pendingCalls[0]!.resolve({ ok: false, error: "transient upstream error" });
+        } else {
+          pendingCalls[0]!.reject(new Error("network interrupted"));
+        }
+
+        await vi.waitFor(() => expect(pendingCalls).toHaveLength(2));
+        expect(sendMessage).toHaveBeenCalledTimes(2);
+
+        pendingCalls[1]!.resolve({
+          ok: true,
+          dataUrl: "data:image/webp;base64,RECOVERED_IMG2",
+          translatedCount: 1,
+        });
+
+        await vi.waitFor(() => {
+          expect(img2.dataset.byokTranslated).toBe("1");
+          expect(img2.src).toBe("data:image/webp;base64,RECOVERED_IMG2");
+        });
+        expect(getState()).toMatchObject({
+          chapterActive: true,
+          chapterDone: 1,
+          chapterTotal: 1,
+        });
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it("does not retry infinitely when a still-connected chapter image fails", async () => {
+    const url = "https://connected-fail.test/p1.jpg";
+    const img = document.createElement("img");
+    img.src = url;
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 900 },
+      naturalHeight: { value: 1300 },
+    });
+    mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+    document.body.append(img);
+
+    const sendMessage = vi.fn(async () => ({
+      ok: false,
+      error: "vision request failed",
+    }));
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const dispose = initManga(createMangaContext());
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(img.src).toBe(url);
+      expect(img.dataset.byokTranslated).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("invalidates module-level pageUrlCache on initManga remount when only manga.upscaleModel changes while preserving sameLanguageUrls", async () => {
+    const foreignUrl = "https://remount-upscale-cache.test/p1-foreign.jpg";
+    const sameLangUrl = "https://remount-upscale-cache.test/p2-same.jpg";
+
+    const foreignCalls: string[] = [];
+    const sameLangCalls: string[] = [];
+    let currentTier = "off";
+
+    const sendMessage = vi.fn(async (msg: { imageUrl?: string }) => {
+      if (msg.imageUrl === sameLangUrl) {
+        sameLangCalls.push(currentTier);
+        return { ok: true, sameLanguage: true, translatedCount: 0 };
+      }
+      foreignCalls.push(currentTier);
+      return {
+        ok: true,
+        dataUrl: `data:image/webp;base64,TIER_${currentTier}_${foreignCalls.length}`,
+        translatedCount: 2,
+      };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+
+    const makeImg = (src: string, top: number) => {
+      const img = document.createElement("img");
+      img.src = src;
+      Object.defineProperties(img, {
+        complete: { value: true },
+        naturalWidth: { value: 800 },
+        naturalHeight: { value: 1200 },
+      });
+      mockRect(img, { left: 100, top, width: 800, height: 1200 });
+      return img;
+    };
+
+    const imgForeign = makeImg(foreignUrl, 0);
+    const imgSameLang = makeImg(sameLangUrl, 1250);
+    document.body.append(imgForeign, imgSameLang);
+
+    // Mount #1 with upscaleModel = "off"
+    const ctx1 = createMangaContext();
+    ctx1.config.manga.upscaleModel = "off";
+    const dispose1 = initManga(ctx1);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(imgForeign.src).toBe("data:image/webp;base64,TIER_off_1");
+        expect(sameLangCalls).toHaveLength(1);
+      });
+      expect(foreignCalls).toEqual(["off"]);
+
+      // Toggle off and dispose instance #1 (simulating feature remount on config change)
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      expect(imgForeign.src).toBe(foreignUrl);
+    } finally {
+      dispose1();
+    }
+
+    // Mount #2 changing ONLY manga.upscaleModel (all mangaRenderKey fields identical)
+    currentTier = "artcnn-c4f32";
+    const ctx2 = createMangaContext();
+    ctx2.config.manga.upscaleModel = "artcnn-c4f32";
+    const dispose2 = initManga(ctx2);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => {
+        expect(imgForeign.src).toBe(
+          "data:image/webp;base64,TIER_artcnn-c4f32_2",
+        );
+      });
+      // Foreign page must bypass stale "off" pageUrlCache and request fresh render
+      expect(foreignCalls).toEqual(["off", "artcnn-c4f32"]);
+      // Same-language URL cache must remain intact across upscale-only change
+      expect(sameLangCalls).toEqual(["off"]);
+    } finally {
+      dispose2();
+    }
+  });
+
+  it("does not re-stamp stale Comic Looms exports on dispose after switching upscaleModel", async () => {
+    let runtimeListener: ((msg: unknown, sender?: unknown, sendResponse?: (res: unknown) => void) => void) | undefined;
+    let currentTier = "off";
+    const calls: string[] = [];
+    const sendMessage = vi.fn(async (msg: { type?: string; imageUrl?: string }) => {
+      if (msg.type === "byok_translate_manga_image") {
+        calls.push(`${currentTier}:${msg.imageUrl ?? ""}`);
+        return {
+          ok: true,
+          dataUrl: `data:image/webp;base64,CL_TIER_${currentTier}_${calls.length}`,
+          translatedCount: 1,
+        };
+      }
+      return { ok: true };
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: {
+          addListener: (fn: typeof runtimeListener) => {
+            runtimeListener = fn;
+          },
+          removeListener: () => {
+            runtimeListener = undefined;
+          },
+        },
+      },
+    };
+
+    const clHost = document.createElement("div");
+    clHost.id = "ehvp-base";
+    const clShadow = clHost.attachShadow({ mode: "open" });
+    const clRoot = document.createElement("div");
+    clRoot.className = "ehvp-root";
+    const bigFrame = document.createElement("div");
+    bigFrame.id = "big-img-frame";
+    const container = document.createElement("div");
+    container.className = "bifm-container";
+
+    const makeClImg = (src: string) => {
+      const img = document.createElement("img");
+      img.setAttribute("d-index", "0");
+      img.src = src;
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 900 });
+      Object.defineProperty(img, "naturalHeight", { value: 1300 });
+      mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+      return img;
+    };
+
+    const img0 = makeClImg("https://cl-upscale-invalidate.test/page-0.jpg");
+    container.append(img0);
+    bigFrame.append(container);
+    clRoot.append(bigFrame);
+    clShadow.append(clRoot);
+    document.body.append(clHost);
+
+    // 1. Translate cl:0 under upscaleModel = "off"
+    const ctx1 = createMangaContext();
+    ctx1.config.manga.upscaleModel = "off";
+    const dispose1 = initManga(ctx1);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() =>
+        expect(img0.src).toBe("data:image/webp;base64,CL_TIER_off_1"),
+      );
+      expect(calls).toHaveLength(1);
+
+      // 2. Virtual scroll unmounts img0, then user switches upscaleModel to "artcnn-c4f32"
+      // while sessionTranslatedExports still holds stale cl:0 (cacheGen = 1).
+      img0.remove();
+      currentTier = "artcnn-c4f32";
+      runtimeListener?.(
+        { type: "byok_manga_set_upscale", model: "artcnn-c4f32" },
+        {},
+        vi.fn(),
+      );
+    } finally {
+      // 3. Storage update triggers dispose + remount
+      dispose1();
+    }
+
+    // 4. Remount initManga with upscaleModel = "artcnn-c4f32" (chapter auto-follow stays active)
+    const ctx2 = createMangaContext();
+    ctx2.config.manga.upscaleModel = "artcnn-c4f32";
+    const dispose2 = initManga(ctx2);
+    try {
+      // Stale "off" Comic Looms export must NOT have been re-stamped and restored as current-gen cache
+      const img0Remount = makeClImg(
+        "https://cl-upscale-invalidate.test/page-0-remount.jpg",
+      );
+      container.append(img0Remount);
+
+      await vi.waitFor(() => {
+        expect(img0Remount.src).toBe(
+          "data:image/webp;base64,CL_TIER_artcnn-c4f32_2",
+        );
+      });
+      expect(calls).toEqual([
+        "off:https://cl-upscale-invalidate.test/page-0.jpg",
+        "artcnn-c4f32:https://cl-upscale-invalidate.test/page-0-remount.jpg",
+      ]);
+    } finally {
+      dispose2();
+    }
+  });
 });

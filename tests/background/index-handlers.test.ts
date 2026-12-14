@@ -125,6 +125,28 @@ describe("floating menu settings", () => {
     await expect(open()).resolves.toEqual({ opened: true });
     expect(browserStub.runtime.openOptionsPage).toHaveBeenCalledOnce();
   });
+
+  it("does not open a duplicate options page when browser.windows is absent or windows.update rejects", async () => {
+    const windows = browserStub.windows;
+    try {
+      Reflect.deleteProperty(browserStub, "windows");
+      browserStub.tabs.query.mockResolvedValueOnce([]);
+      browserStub.tabs.create.mockResolvedValueOnce({ id: 12, windowId: 9 });
+      await expect(open()).resolves.toEqual({ opened: true });
+      expect(browserStub.tabs.create).toHaveBeenCalledWith({ url, active: true, windowId: 5 });
+      expect(browserStub.runtime.openOptionsPage).not.toHaveBeenCalled();
+    } finally {
+      browserStub.windows = windows;
+    }
+
+    browserStub.tabs.query.mockResolvedValueOnce([{ id: 7, windowId: 9, url }]);
+    browserStub.tabs.update.mockResolvedValueOnce({ id: 7, windowId: 9 });
+    browserStub.windows.update.mockRejectedValueOnce(new Error("Window focus denied"));
+    await expect(open()).resolves.toEqual({ opened: true });
+    expect(browserStub.tabs.update).toHaveBeenCalledWith(7, { active: true });
+    expect(browserStub.windows.update).toHaveBeenCalledWith(9, { focused: true });
+    expect(browserStub.runtime.openOptionsPage).not.toHaveBeenCalled();
+  });
 });
 
 describe("background detectLanguage & analyzePageContext handlers", () => {

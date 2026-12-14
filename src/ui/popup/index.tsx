@@ -495,36 +495,42 @@ export function Popup(): preact.JSX.Element {
 
   const confirmClearCache = async (): Promise<void> => {
     closeMoreMenu();
-    try {
-      const [cleared, mangaRes] = await Promise.all([
-        clearCache(),
-        browser.runtime
-          .sendMessage({
-            type: "byok_purge_manga_cache",
-            maxAgeMs: 0,
-          })
-          .catch(() => undefined) as Promise<
-          { ok?: boolean; removed?: number } | undefined
-        >,
-      ]);
-      if (cleared === undefined && !mangaRes?.ok) {
-        setMenuStatus({ text: t("data.cacheClearFailed"), isError: true });
-        return;
-      }
-      const webCount = cleared ?? 0;
-      const mangaCount = mangaRes?.ok ? (mangaRes.removed ?? 0) : 0;
+    const [webCount, mangaRes] = await Promise.all([
+      clearCache().catch(() => undefined),
+      browser.runtime
+        .sendMessage({
+          type: "byok_purge_manga_cache",
+          maxAgeMs: 0,
+        })
+        .catch(() => undefined) as Promise<
+        { ok?: boolean; removed?: number } | undefined
+      >,
+    ]);
+    const mangaCount =
+      mangaRes?.ok === true && typeof mangaRes.removed === "number"
+        ? mangaRes.removed
+        : undefined;
+    if (typeof webCount !== "number" || typeof mangaCount !== "number") {
       setMenuStatus({
         text:
-          mangaCount > 0
-            ? t("popup.cacheClearedWithManga", {
-                count: webCount,
-                mangaCount,
-              })
-            : t("popup.cacheCleared", { count: webCount }),
+          typeof webCount === "number"
+            ? t("popup.clearRecentMangaFailed", { count: webCount })
+            : typeof mangaCount === "number"
+              ? t("popup.clearRecentWebFailed", { count: mangaCount })
+              : t("data.cacheClearFailed"),
+        isError: true,
       });
-    } catch {
-      setMenuStatus({ text: t("data.cacheClearFailed"), isError: true });
+      return;
     }
+    setMenuStatus({
+      text:
+        mangaCount > 0
+          ? t("popup.cacheClearedWithManga", {
+              count: webCount,
+              mangaCount,
+            })
+          : t("popup.cacheCleared", { count: webCount }),
+    });
   };
 
   const cycleTheme = (): void => {

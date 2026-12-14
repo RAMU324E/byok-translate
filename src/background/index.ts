@@ -424,8 +424,16 @@ async function openSettingsTab(windowId?: number): Promise<{ opened: boolean }> 
       ? await browser.tabs.update(existing.id, { active: true })
       : await browser.tabs.create({ url, active: true, windowId });
     // Popup readers can only open tabs in a different, tabbed window.
-    if (tab?.windowId != null && tab.windowId !== windowId) {
-      await browser.windows.update(tab.windowId, { focused: true });
+    if (
+      tab?.windowId != null &&
+      tab.windowId !== windowId &&
+      typeof browser.windows?.update === "function"
+    ) {
+      try {
+        await browser.windows.update(tab.windowId, { focused: true });
+      } catch {
+        // The settings tab is already open/active; ignore window focus failure.
+      }
     }
   } catch {
     await browser.runtime.openOptionsPage();

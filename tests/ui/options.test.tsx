@@ -422,6 +422,59 @@ describe("Options", () => {
     });
   });
 
+  it.each([
+    {
+      label: "web succeeds, manga fails",
+      web: { cleared: 3 } as { cleared: number } | Error,
+      manga: { ok: false } as { ok?: boolean; removed?: number } | Error,
+      expected: "漫画缓存清除失败，网页已清除 3 条",
+      expectedCountText: "缓存条目：0",
+    },
+    {
+      label: "web rejects, manga succeeds",
+      web: new Error("web clear failed") as { cleared: number } | Error,
+      manga: { ok: true, removed: 2 } as { ok?: boolean; removed?: number } | Error,
+      expected: "网页缓存清除失败，漫画已清除 2 页",
+      expectedCountText: "缓存条目：3",
+    },
+    {
+      label: "both fail",
+      web: new Error("web clear failed") as { cleared: number } | Error,
+      manga: { ok: false } as { ok?: boolean; removed?: number } | Error,
+      expected: "无法清空缓存",
+      expectedCountText: "缓存条目：3",
+    },
+  ])(
+    "reports partial and total failures accurately when clearing cache from Data tab ($label)",
+    async ({ web, manga, expected, expectedCountText }) => {
+      browserMock.runtime.sendMessage.mockImplementation(
+        async (message: { type?: string }) => {
+          if (message.type === "getCacheStats") return { count: 3 };
+          if (message.type === "clearCache") {
+            if (web instanceof Error) throw web;
+            return web;
+          }
+          if (message.type === "byok_purge_manga_cache") {
+            if (manga instanceof Error) throw manga;
+            return manga;
+          }
+          return undefined;
+        },
+      );
+      render(<Options />);
+      await screen.findByRole("heading", { name: "基本", level: 2 });
+
+      fireEvent.click(screen.getByRole("tab", { name: "缓存 / 导入导出" }));
+      await screen.findByText("缓存条目：3");
+      fireEvent.click(screen.getByRole("button", { name: "清空缓存" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(expected);
+      expect(alert.className).toContain("ui-status-error");
+      expect(screen.getByText(expectedCountText)).toBeTruthy();
+    },
+  );
+
   it("toggles between Chinese and English UI with the header language button", async () => {
     render(<Options />);
     await screen.findByRole("heading", { name: "基本", level: 2 });

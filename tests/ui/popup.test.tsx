@@ -51,6 +51,8 @@ beforeEach(() => {
     .mockImplementation(async (message: { type?: string }) => {
       if (message.type === "getCacheStats") return { count: 4 };
       if (message.type === "clearCache") return { cleared: 4 };
+      if (message.type === "byok_purge_manga_cache")
+        return { ok: true, removed: 0 };
       return undefined;
     });
   browserMock.runtime.getURL.mockClear();
@@ -911,6 +913,50 @@ describe("Popup", () => {
     const mangaBtn = await screen.findByRole("button", { name: "漫画" });
     expect(mangaBtn.getAttribute("aria-pressed")).toBeNull();
     expect(screen.queryByText("已触发当前页漫画翻译")).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "web succeeds, manga returns ok:false",
+      web: { cleared: 4 } as { cleared: number } | Error,
+      manga: { ok: false } as { ok?: boolean; removed?: number } | Error,
+      expected: "漫画缓存清除失败，网页已清除 4 条",
+    },
+    {
+      label: "web rejects, manga succeeds",
+      web: new Error("web clear failed") as { cleared: number } | Error,
+      manga: { ok: true, removed: 2 } as { ok?: boolean; removed?: number } | Error,
+      expected: "网页缓存清除失败，漫画已清除 2 页",
+    },
+    {
+      label: "both fail",
+      web: new Error("web clear failed") as { cleared: number } | Error,
+      manga: { ok: false } as { ok?: boolean; removed?: number } | Error,
+      expected: "无法清空缓存",
+    },
+  ])("reports full cache clear partial and total failures accurately ($label)", async ({ web, manga, expected }) => {
+    browserMock.runtime.sendMessage.mockImplementation(async ({ type }) => {
+      if (type === "getCacheStats") return { count: 4 };
+      if (type === "clearCache") {
+        if (web instanceof Error) throw web;
+        return web;
+      }
+      if (type === "byok_purge_manga_cache") {
+        if (manga instanceof Error) throw manga;
+        return manga;
+      }
+      return undefined;
+    });
+
+    render(<Popup />);
+    await screen.findByRole("button", { name: "翻译" });
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "清除缓存" }));
+    await screen.findByText("确认清除 4 条缓存吗？");
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(expected);
   });
 
   it("displays upscaleSucceeded (including 0) rather than upscaleDone when standalone upscale finishes", async () => {

@@ -8,7 +8,7 @@ import {
   extractTranslatableBlocks,
   getDocumentBody,
   hasXmlParserError,
-  inlineTextRuns,
+  inlineTextSegments,
   parseXhtmlDocument,
 } from "./parser";
 import type {
@@ -338,32 +338,79 @@ export function rewriteChapterXhtml(
   const safeLang =
     targetLang && targetLang !== "auto" ? targetLang.trim() : "";
   // The parser splits only blocks whose inline structure must survive. Consume
-  // even untranslated runs so partial exports never shift later paragraphs.
+  // even untranslated segments so partial exports never shift later paragraphs.
   let index = 0;
   const nextTranslation = () =>
     chapter.paragraphs[index++]?.translation?.trim().replace(XML_ILLEGAL_CTRL_RE, "");
   const translateBlock = (el: Element) => {
-    const runs = inlineTextRuns(el);
-    if (!runs.length) return nextTranslation();
-    const values = runs.map(nextTranslation);
+    const segments = inlineTextSegments(el);
+    if (!segments.length) return nextTranslation();
+    const values = segments.map(nextTranslation);
     if (!values.some(Boolean)) return;
     const target = mode === "dual" ? (el.cloneNode(true) as Element) : el;
-    const targetRuns = target === el ? runs : inlineTextRuns(target);
-    for (const [i, run] of targetRuns.entries()) {
+    const targetSegments = target === el ? segments : inlineTextSegments(target);
+    const translatedRubies = new Set<Element>();
+    for (const [i, seg] of targetSegments.entries()) {
       const text = values[i];
-      if (text) run.data = run.data.replace(run.data.trim(), () => text);
+      if (!text) continue;
+      const first = seg.nodes[0];
+      const parent = first?.parentNode;
+      if (!first || !parent) continue;
+      if (target === el) {
+        let cur: Node | null = parent;
+        while (cur && cur !== el) {
+          if (
+            cur.nodeType === 1 &&
+            (cur as Element).localName.toLowerCase() === "ruby"
+          ) {
+            translatedRubies.add(cur as Element);
+            break;
+          }
+          cur = cur.parentNode;
+        }
+      }
+      const replacement = `${seg.leadingSpace ? " " : ""}${text}${seg.trailingSpace ? " " : ""}`;
+      parent.insertBefore(doc.createTextNode(replacement), first);
+      for (const node of seg.nodes) {
+        if (node.parentNode === parent) {
+          parent.removeChild(node);
+        }
+      }
     }
     if (target === el) {
+      for (const rubyEl of translatedRubies) {
+        for (const node of Array.from(rubyEl.getElementsByTagName("*"))) {
+          const tag = node.localName.toLowerCase();
+          if (tag === "rt" || tag === "rp") {
+            node.remove();
+          }
+        }
+      }
       if (safeLang) el.setAttribute("lang", safeLang);
       return;
     }
     // The original keeps all navigation targets. Do not duplicate media or ruby readings.
-    for (const node of target.querySelectorAll("img, svg, rt, rp, script, style, template, noscript")) {
-      node.remove();
-    }
-    for (const node of target.querySelectorAll("[id], a[name]")) {
+    for (const node of Array.from(target.getElementsByTagName("*"))) {
+      const tag = node.localName.toLowerCase();
+      if (
+        tag === "img" ||
+        tag === "svg" ||
+        tag === "rt" ||
+        tag === "rp" ||
+        tag === "script" ||
+        tag === "style" ||
+        tag === "template" ||
+        tag === "noscript"
+      ) {
+        node.remove();
+        continue;
+      }
       node.removeAttribute("id");
-      node.removeAttribute("name");
+      node.removeAttribute("xml:id");
+      node.removeAttributeNS("http://www.w3.org/XML/1998/namespace", "id");
+      if (tag === "a") {
+        node.removeAttribute("name");
+      }
     }
     const fragment = doc.createDocumentFragment();
     fragment.append(...Array.from(target.childNodes));

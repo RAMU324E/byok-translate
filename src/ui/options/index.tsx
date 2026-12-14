@@ -2877,7 +2877,10 @@ function DataPanel({
   onReset,
 }: DataPanelProps): preact.JSX.Element {
   const [cacheCount, setCacheCount] = useState<number>();
-  const [cacheStatus, setCacheStatus] = useState<string>();
+  const [cacheStatus, setCacheStatus] = useState<{
+    ok: boolean;
+    message: string;
+  }>();
   const [redactApiKeys, setRedactApiKeys] = useState(true);
   const [importStatus, setImportStatus] = useState<{
     ok: boolean;
@@ -2908,30 +2911,40 @@ function DataPanel({
   }, []);
 
   const clear = async (): Promise<void> => {
-    try {
-      const [cleared, mangaRes] = await Promise.all([
-        clearCache(),
-        browser.runtime
-          .sendMessage({ type: "byok_purge_manga_cache", maxAgeMs: 0 })
-          .catch(() => undefined) as Promise<
-          { ok?: boolean; removed?: number } | undefined
-        >,
-      ]);
-      if (cleared === undefined && !mangaRes?.ok) {
-        setCacheStatus(t("data.cacheClearFailed"));
-        return;
-      }
+    const [webCount, mangaRes] = await Promise.all([
+      clearCache().catch(() => undefined),
+      browser.runtime
+        .sendMessage({ type: "byok_purge_manga_cache", maxAgeMs: 0 })
+        .catch(() => undefined) as Promise<
+        { ok?: boolean; removed?: number } | undefined
+      >,
+    ]);
+    if (typeof webCount === "number") {
       setCacheCount(0);
-      const webCount = cleared ?? 0;
-      const mangaCount = mangaRes?.ok ? (mangaRes.removed ?? 0) : 0;
-      setCacheStatus(
+    }
+    const mangaCount =
+      mangaRes?.ok === true && typeof mangaRes.removed === "number"
+        ? mangaRes.removed
+        : undefined;
+    if (typeof webCount !== "number" || typeof mangaCount !== "number") {
+      setCacheStatus({
+        ok: false,
+        message:
+          typeof webCount === "number"
+            ? t("popup.clearRecentMangaFailed", { count: webCount })
+            : typeof mangaCount === "number"
+              ? t("popup.clearRecentWebFailed", { count: mangaCount })
+              : t("data.cacheClearFailed"),
+      });
+      return;
+    }
+    setCacheStatus({
+      ok: true,
+      message:
         mangaCount > 0
           ? t("data.cacheClearedWithManga", { count: webCount, mangaCount })
           : t("data.cacheCleared", { count: webCount }),
-      );
-    } catch {
-      setCacheStatus(t("data.cacheClearFailed"));
-    }
+    });
   };
 
   const download = (): void => {
@@ -3052,7 +3065,16 @@ function DataPanel({
                 ? t("data.cacheUnavailable")
                 : t("data.cacheCount", { count: cacheCount })}
             </p>
-            {cacheStatus && <p class="ui-status">{cacheStatus}</p>}
+            {cacheStatus && (
+              <p
+                role={cacheStatus.ok ? "status" : "alert"}
+                class={`ui-status ${
+                  cacheStatus.ok ? "ui-status-success" : "ui-status-error"
+                }`}
+              >
+                {cacheStatus.message}
+              </p>
+            )}
           </div>
           <Button variant="danger" onClick={() => void clear()}>
             {t("data.clearCache")}
