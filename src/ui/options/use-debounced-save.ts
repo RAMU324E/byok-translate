@@ -94,13 +94,14 @@ export function useDebouncedField(
   onFocus: () => void;
   onInput: (next: string) => void;
   onBlur: () => void;
+  reset: (nextValue: string) => void;
 } {
   const [draft, setDraft] = useState(externalValue);
   const focusedRef = useRef(false);
   const lastExternalRef = useRef(externalValue);
   const lastCommittedRef = useRef(externalValue);
 
-  const { schedule, flush, hasPending } = useDebouncedCallback((val: string) => {
+  const { schedule, flush, cancel, hasPending } = useDebouncedCallback((val: string) => {
     lastCommittedRef.current = val;
     onCommit(val);
   }, delayMs);
@@ -119,6 +120,17 @@ export function useDebouncedField(
     }
   }, [externalValue, hasPending]);
 
+  const reset = useCallback(
+    (nextValue: string) => {
+      cancel();
+      focusedRef.current = false;
+      lastExternalRef.current = nextValue;
+      lastCommittedRef.current = nextValue;
+      setDraft(nextValue);
+    },
+    [cancel],
+  );
+
   return {
     value: draft,
     onFocus: () => {
@@ -132,5 +144,6 @@ export function useDebouncedField(
       focusedRef.current = false;
       flush();
     },
+    reset,
   };
 }

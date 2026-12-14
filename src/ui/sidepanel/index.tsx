@@ -19,6 +19,7 @@ import {
   t,
 } from "../shared/i18n";
 import { useKConfig } from "../shared/k-config";
+import { getSelectableServiceEntries } from "../shared/service-options";
 import { applyUiTheme, type UiTheme } from "../shared/theme";
 import "../shared/styles.css";
 import "./sidepanel.css";
@@ -207,27 +208,12 @@ export function SidePanel({ assistant }: SidePanelProps): preact.JSX.Element {
   const service = config.sidePanel.service ?? config.service;
   const targetLanguage =
     config.sidePanel.targetLanguage ?? config.targetLanguage;
-  const legacyClones = new Set([
-    "deepseek",
-    "openrouter",
-    "groq",
-    "ollama",
-    "custom-http",
-  ]);
-  const serviceOptions = Object.entries(config.services)
-    .filter(([id, svc]) => {
-      if (!legacyClones.has(id)) return true;
-      return Boolean(
-        svc.enabled ||
-          svc.apiKey?.trim() ||
-          svc.baseUrl?.trim() ||
-          service === id,
-      );
-    })
-    .map(([id, svc]) => ({
-      value: id,
-      label: (svc as { name?: string }).name || serviceName(id),
-    }));
+  const serviceOptions = getSelectableServiceEntries(config.services, [
+    service,
+  ]).map(([id, svc]) => ({
+    value: id,
+    label: (svc as { name?: string }).name || serviceName(id),
+  }));
   const languageOptions = LANGUAGE_CODES.filter((code) => code !== "auto").map(
     (code) => ({ value: code, label: languageName(code) }),
   );

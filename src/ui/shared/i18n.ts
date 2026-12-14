@@ -441,6 +441,14 @@ const zhCN = {
   "data.importInvalidJson": "无法导入：文件不是有效 JSON",
   "data.importInvalidSchema": "无法导入：配置结构无效",
   "data.about": "配置仅保存在本机。API Key 默认不会写入导出文件。",
+  "data.reset": "重置设置",
+  "data.resetDesc":
+    "将所有配置恢复为出厂默认值（会清空已保存的 API Key、自定义服务、站点规则与术语表，不影响本地翻译缓存）。",
+  "data.resetButton": "恢复默认设置",
+  "data.resetConfirm":
+    "确定要重置所有设置吗？本地保存的 API Key、自定义服务、站点规则与术语表都将被清空且无法撤销。",
+  "data.resetDone": "已恢复所有默认设置",
+  "data.resetFailed": "重置设置失败",
   "configTransfer.invalidJson": "无效的 JSON 配置文件",
   "configTransfer.mustBeObject": "配置文件必须是 JSON 对象",
   "configTransfer.unrecognizedFormat": "未识别的配置格式",
@@ -1201,6 +1209,14 @@ const en: Record<I18nKey, string> = {
   "data.importInvalidSchema": "Import failed: the configuration is invalid",
   "data.about":
     "Configuration stays on this device. API keys are excluded from exports by default.",
+  "data.reset": "Reset settings",
+  "data.resetDesc":
+    "Restore all settings to factory defaults (clears saved API keys, custom services, site rules, and glossaries; keeps local translation cache).",
+  "data.resetButton": "Reset to defaults",
+  "data.resetConfirm":
+    "Reset all settings to defaults? Saved API keys, custom services, site rules, and glossaries will be permanently cleared.",
+  "data.resetDone": "All settings have been reset to defaults",
+  "data.resetFailed": "Could not reset settings",
   "configTransfer.invalidJson": "Invalid JSON configuration file",
   "configTransfer.mustBeObject": "Configuration file must be a JSON object",
   "configTransfer.unrecognizedFormat": "Unrecognized configuration format",
@@ -1724,6 +1740,14 @@ const zhTW: Partial<Record<I18nKey, string>> = {
   "data.importInvalidJson": "無法匯入：檔案不是有效的 JSON",
   "data.importInvalidSchema": "無法匯入：設定結構無效",
   "data.about": "設定僅儲存在本機。API Key 預設不會寫入匯出檔案。",
+  "data.reset": "重設設定",
+  "data.resetDesc":
+    "將所有設定恢復為出廠預設值（會清除已儲存的 API Key、自訂服務、網站規則與術語表，不影響本機翻譯快取）。",
+  "data.resetButton": "恢復預設設定",
+  "data.resetConfirm":
+    "確定要重設所有設定嗎？本機儲存的 API Key、自訂服務、網站規則與術語表都將被清除且無法復原。",
+  "data.resetDone": "已恢復所有預設設定",
+  "data.resetFailed": "重設設定失敗",
   "configTransfer.invalidJson": "無效的 JSON 設定檔",
   "configTransfer.mustBeObject": "設定檔必須是 JSON 物件",
   "configTransfer.unrecognizedFormat": "未識別的設定格式",
@@ -2067,6 +2091,14 @@ const ja: Partial<Record<I18nKey, string>> = {
   "data.importInvalidSchema": "インポート失敗: 設定の構造が正しくありません",
   "data.about":
     "設定はこの端末に保存されます。API キーは既定でエクスポートされません。",
+  "data.reset": "設定をリセット",
+  "data.resetDesc":
+    "すべての設定を初期値に戻します（保存済みの API キー、カスタムサービス、サイトルール、用語集は消去されます。翻訳キャッシュは保持されます）。",
+  "data.resetButton": "初期設定に戻す",
+  "data.resetConfirm":
+    "すべての設定を初期状態に戻しますか？保存済みの API キー、カスタムサービス、サイトルール、用語集は元に戻せません。",
+  "data.resetDone": "すべての設定を初期状態に戻しました",
+  "data.resetFailed": "設定をリセットできませんでした",
   "configTransfer.invalidJson": "無効な JSON 設定ファイルです",
   "configTransfer.mustBeObject": "設定ファイルは JSON オブジェクトである必要があります",
   "configTransfer.unrecognizedFormat": "認識できない設定形式です",

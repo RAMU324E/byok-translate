@@ -800,6 +800,13 @@ export async function saveConfig(patch: ConfigPatch): Promise<Config> {
   return next;
 }
 
+/** Reset stored configuration cleanly back to factory defaults. */
+export async function resetConfig(): Promise<Config> {
+  const fresh = structuredClone(configSchema.parse({}));
+  await browser.storage.local.set({ [CONFIG_STORAGE_KEY]: fresh });
+  return fresh;
+}
+
 /** Subscribe to validated configuration changes; returns an unsubscribe function. */
 export function onConfigChange(
   callback: (config: Config, previousConfig?: Config) => void,

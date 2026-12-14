@@ -107,8 +107,8 @@ describe("PdfReader i18n, service selector, and form a11y", () => {
     expect(labels).not.toContain("bing");
     expect(labels).toContain("Google 翻译");
     expect(labels).toContain("My Relay");
-    expect(values).toContain("claude");
-    expect(values).toContain("gemini");
+    expect(values).not.toContain("claude");
+    expect(values).not.toContain("gemini");
     expect(values).not.toContain("deepseek");
 
     expect(serviceSelect.id).toBe("pdf-service");

@@ -18,6 +18,7 @@ import type { LangCode } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { languageName, serviceName, t } from "../shared/i18n";
 import type { KConfigUpdater } from "../shared/k-config";
+import { getSelectableServiceEntries } from "../shared/service-options";
 import {
   useDebouncedCallback,
   useDebouncedField,
@@ -515,7 +516,9 @@ export function ExpandedFeatureCards({
   config,
   onPatch,
 }: ExpandedPanelProps): preact.JSX.Element {
-  const serviceOptions = Object.entries(config.services).map(([id, svc]) => ({
+  const serviceOptions = getSelectableServiceEntries(config.services, [
+    config.sidePanel.service ?? config.service,
+  ]).map(([id, svc]) => ({
     value: id,
     label: (svc as { name?: string }).name || serviceName(id),
   }));

@@ -31,6 +31,7 @@ import {
   getBrowserCommandBindings,
   getCacheCount,
 } from "../shared/runtime";
+import { getSelectableServiceEntries } from "../shared/service-options";
 import { applyUiTheme, type UiTheme } from "../shared/theme";
 import "../shared/styles.css";
 import "./popup.css";
@@ -321,27 +322,12 @@ export function Popup(): preact.JSX.Element {
   const never = hostname
     ? config.neverTranslateSites.includes(hostname)
     : false;
-  const legacyClones = new Set([
-    "deepseek",
-    "openrouter",
-    "groq",
-    "ollama",
-    "custom-http",
-  ]);
-  const services = Object.entries(config.services)
-    .filter(([id, svc]) => {
-      if (!legacyClones.has(id)) return true;
-      return Boolean(
-        svc.enabled ||
-          svc.apiKey?.trim() ||
-          svc.baseUrl?.trim() ||
-          config.service === id,
-      );
-    })
-    .map(([id, svc]) => ({
-      value: id,
-      label: (svc as { name?: string }).name || serviceName(id),
-    }));
+  const services = getSelectableServiceEntries(config.services, [
+    config.service,
+  ]).map(([id, svc]) => ({
+    value: id,
+    label: (svc as { name?: string }).name || serviceName(id),
+  }));
 
   const togglePage = async (): Promise<void> => {
     if (activeTab.id === undefined) {
@@ -722,31 +708,45 @@ export function Popup(): preact.JSX.Element {
             options={services}
             onChange={(nextService) => {
               const svc = config.services[nextService];
+              const keyFreeKinds = new Set([
+                "google",
+                "bing",
+                "ollama",
+                "yandex-free",
+                "transmart",
+                "deeplx",
+                "custom-http",
+                "mock",
+              ]);
+              const appSecretKinds = new Set([
+                "volc",
+                "tencent",
+                "baidu",
+                "youdao",
+                "aliyun",
+                "papago",
+              ]);
+              const kind = svc?.kind ?? nextService;
               const keyFree =
-                nextService === "google" ||
-                nextService === "bing" ||
-                nextService === "ollama" ||
-                svc?.kind === "google" ||
-                svc?.kind === "bing";
-              const hasKey = Boolean(svc?.apiKey?.trim());
-              if (svc && svc.enabled === false) {
-                if (keyFree || hasKey) {
-                  setServiceHint(undefined);
-                  void updateConfig((current) => ({
-                    service: nextService,
-                    services: {
-                      ...current.services,
-                      [nextService]: {
-                        ...current.services[nextService]!,
-                        enabled: true,
-                      },
-                    },
-                  })).catch(console.error);
-                } else {
-                  setServiceHint(t("popup.apiKeyRequired"));
-                  if (serviceSelectRef.current) {
-                    serviceSelectRef.current.value = config.service;
-                  }
+                keyFreeKinds.has(nextService) || keyFreeKinds.has(kind);
+              const needsAppSecret =
+                appSecretKinds.has(nextService) || appSecretKinds.has(kind);
+              const hasCustomHeaders = Boolean(
+                svc?.headers && Object.keys(svc.headers).length > 0,
+              );
+              const hasCredentials = needsAppSecret
+                ? Boolean(svc?.appId?.trim() && svc?.secret?.trim())
+                : Boolean(svc?.apiKey?.trim()) || hasCustomHeaders;
+              const isLocalEndpoint = Boolean(
+                svc?.baseUrl &&
+                  /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[^/]+\.local)(?::\d+)?(\/|$)/i.test(
+                    svc.baseUrl.trim(),
+                  ),
+              );
+              if (svc && !keyFree && !hasCredentials && !isLocalEndpoint) {
+                setServiceHint(t("popup.apiKeyRequired"));
+                if (serviceSelectRef.current) {
+                  serviceSelectRef.current.value = config.service;
                 }
                 return;
               }

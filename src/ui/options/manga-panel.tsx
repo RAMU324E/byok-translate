@@ -24,14 +24,6 @@ const AI_VISION_KINDS = new Set([
   "gemini",
 ]);
 
-const LEGACY_PRESET_CLONES = new Set([
-  "deepseek",
-  "openrouter",
-  "groq",
-  "ollama",
-  "custom-http",
-]);
-
 export function MangaPanel({
   config,
   onPatch,
@@ -155,16 +147,7 @@ export function MangaPanel({
     ...Object.entries(config.services)
       .filter(([id, svc]) => {
         if (!AI_VISION_KINDS.has(svc.kind || id)) return false;
-        if (
-          LEGACY_PRESET_CLONES.has(id) &&
-          !svc.enabled &&
-          !svc.apiKey?.trim() &&
-          !svc.baseUrl?.trim() &&
-          config.manga.visionService !== id
-        ) {
-          return false;
-        }
-        return true;
+        return svc.enabled === true || config.manga.visionService === id;
       })
       .map(([id, svc]) => ({
         value: id,

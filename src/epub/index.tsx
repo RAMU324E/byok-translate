@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { LANGUAGE_CODES } from "../shared/lang";
 import type { Config, LangCode } from "../shared/types";
 import { currentUiLocale, setUiLocaleOverride } from "../ui/shared/i18n";
+import { getSelectableServiceEntries } from "../ui/shared/service-options";
 import { applyUiTheme, type UiTheme } from "../ui/shared/theme";
 import { useConfig } from "../ui/shared/use-config";
 import { buildTranslatedEpub, translatedEpubFilename } from "./builder";
@@ -24,14 +25,6 @@ import {
   type EpubTranslationMode,
 } from "./types";
 import "./epub.css";
-
-const LEGACY_CLONES = new Set([
-  "deepseek",
-  "openrouter",
-  "groq",
-  "ollama",
-  "custom-http",
-]);
 
 const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 
@@ -153,21 +146,13 @@ export function EpubTranslatorPage(): preact.JSX.Element {
 
   const serviceOptions = useMemo(() => {
     if (!config) return [];
-    return Object.entries(config.services)
-      .filter(([id, svc]) => {
-        if (!LEGACY_CLONES.has(id)) return true;
-        return Boolean(
-          svc.enabled ||
-            svc.apiKey?.trim() ||
-            svc.baseUrl?.trim() ||
-            id === selectedService ||
-            id === config.service,
-        );
-      })
-      .map(([id, svc]) => ({
-        id,
-        label: svc.name || epubServiceName(id, locale),
-      }));
+    return getSelectableServiceEntries(config.services, [
+      selectedService,
+      config.service,
+    ]).map(([id, svc]) => ({
+      id,
+      label: svc.name || epubServiceName(id, locale),
+    }));
   }, [config, locale, selectedService]);
 
   const clearBookTranslations = (): void => {

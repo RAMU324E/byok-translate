@@ -252,12 +252,39 @@ describe("Popup", () => {
     });
   });
 
-  it("handles disabled services, sidePanel.enabled=false, and unified 30m cache clear", async () => {
+  it("hides disabled services even with credentials, guards enabled keyless services, and clears 30m cache", async () => {
     stored.sidePanel = { ...stored.sidePanel, enabled: false };
+    stored.services["openai-compatible"] = {
+      kind: "openai-compatible",
+      enabled: true,
+    };
     stored.services.claude = {
       kind: "claude",
-      enabled: false,
+      enabled: true,
       apiKey: "sk-ant-valid",
+    };
+    stored.services.gemini = {
+      kind: "gemini",
+      enabled: false,
+      apiKey: "AIza-disabled-key",
+    };
+    stored.services["custom-imported-1"] = {
+      kind: "openai-compatible",
+      name: "Imported Disabled Relay",
+      enabled: false,
+      apiKey: "sk-imported",
+      baseUrl: "https://relay.example.com/v1",
+    };
+    stored.services.baidu = {
+      kind: "baidu",
+      enabled: true,
+      appId: "baidu-app",
+      secret: "baidu-secret",
+    };
+    stored.services.deeplx = {
+      kind: "deeplx",
+      enabled: true,
+      baseUrl: "https://deeplx.example.com/translate",
     };
     browserMock.runtime.sendMessage.mockImplementation(
       async (message: { type?: string; maxAgeMs?: number }) => {
@@ -273,12 +300,34 @@ describe("Popup", () => {
     expect(screen.queryByRole("button", { name: "文本" })).toBeNull();
 
     const serviceSelect = screen.getByLabelText("翻译服务") as HTMLSelectElement;
+    const optionValues = Array.from(serviceSelect.options).map((o) => o.value);
+    expect(optionValues).toContain("google");
+    expect(optionValues).toContain("bing");
+    expect(optionValues).toContain("openai-compatible");
+    expect(optionValues).toContain("claude");
+    expect(optionValues).not.toContain("gemini");
+    expect(optionValues).not.toContain("custom-imported-1");
+
     fireEvent.change(serviceSelect, {
       target: { value: "openai-compatible" },
     });
     await screen.findByText("需先在设置中填写 API Key");
     expect(stored.service).toBe("google");
     expect(serviceSelect.value).toBe("google");
+
+    fireEvent.change(screen.getByLabelText("翻译服务"), {
+      target: { value: "baidu" },
+    });
+    await waitFor(() => {
+      expect(stored.service).toBe("baidu");
+    });
+
+    fireEvent.change(screen.getByLabelText("翻译服务"), {
+      target: { value: "deeplx" },
+    });
+    await waitFor(() => {
+      expect(stored.service).toBe("deeplx");
+    });
 
     fireEvent.change(screen.getByLabelText("翻译服务"), {
       target: { value: "claude" },

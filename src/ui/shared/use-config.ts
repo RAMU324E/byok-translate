@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
-import { loadConfig, onConfigChange, saveConfig } from "../../shared/config";
+import {
+  loadConfig,
+  onConfigChange,
+  resetConfig as resetStoredConfig,
+  saveConfig,
+} from "../../shared/config";
 import type { Config, ConfigPatch } from "../../shared/types";
 
 type PatchFactory = (config: Config) => ConfigPatch;
@@ -9,6 +14,7 @@ interface ConfigState {
   config?: Config;
   error?: Error;
   updateConfig: (patch: ConfigPatch | PatchFactory) => Promise<Config>;
+  resetConfig: () => Promise<Config>;
 }
 
 /** Load configuration once, subscribe to external changes, and persist patches. */
@@ -17,6 +23,7 @@ export function useConfig(): ConfigState {
   const [error, setError] = useState<Error>();
   const configRef = useRef<Config>();
   const saveQueue = useRef(Promise.resolve());
+  const resetVersionRef = useRef(0);
 
   const applyConfig = useCallback((next: Config) => {
     configRef.current = next;
@@ -63,10 +70,20 @@ export function useConfig(): ConfigState {
         rejectResult = reject;
       });
 
+      const capturedResetVersion = resetVersionRef.current;
       saveQueue.current = saveQueue.current.then(async () => {
+        if (resetVersionRef.current !== capturedResetVersion) {
+          resolveResult(configRef.current ?? optimistic);
+          return;
+        }
         try {
           const saved = await saveConfig(patch);
-          if (configRef.current === optimistic) applyConfig(saved);
+          if (
+            resetVersionRef.current === capturedResetVersion &&
+            configRef.current === optimistic
+          ) {
+            applyConfig(saved);
+          }
           resolveResult(saved);
         } catch (cause) {
           const nextError = asError(cause);
@@ -80,7 +97,33 @@ export function useConfig(): ConfigState {
     [applyConfig],
   );
 
-  return { config, error, updateConfig };
+  const resetConfig = useCallback(async (): Promise<Config> => {
+    const targetResetVersion = ++resetVersionRef.current;
+    let resolveResult: (value: Config) => void;
+    let rejectResult: (reason: Error) => void;
+    const result = new Promise<Config>((resolve, reject) => {
+      resolveResult = resolve;
+      rejectResult = reject;
+    });
+
+    saveQueue.current = saveQueue.current.then(async () => {
+      try {
+        const fresh = await resetStoredConfig();
+        if (resetVersionRef.current === targetResetVersion) {
+          applyConfig(fresh);
+        }
+        resolveResult(fresh);
+      } catch (cause) {
+        const nextError = asError(cause);
+        setError(nextError);
+        rejectResult(nextError);
+      }
+    });
+
+    return result;
+  }, [applyConfig]);
+
+  return { config, error, updateConfig, resetConfig };
 }
 
 function asError(value: unknown): Error {

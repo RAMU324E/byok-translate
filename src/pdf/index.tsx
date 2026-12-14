@@ -19,6 +19,7 @@ import { loadConfig, onConfigChange } from "../shared/config";
 import { resolvePromptPreset } from "../shared/prompt-presets";
 import type { Config, LangCode, TranslationMode } from "../shared/types";
 import { setUiLocaleOverride } from "../ui/shared/i18n";
+import { getSelectableServiceEntries } from "../ui/shared/service-options";
 import { applyUiTheme, type UiTheme } from "../ui/shared/theme";
 import { readPdfConfig } from "./config";
 import { fetchPdfFile, isPdfFile, readPdfFile } from "./file";
@@ -48,14 +49,6 @@ interface TranslationSettings {
   service: string;
   target: LangCode;
 }
-
-const LEGACY_CLONES = new Set([
-  "deepseek",
-  "openrouter",
-  "groq",
-  "ollama",
-  "custom-http",
-]);
 
 export function PdfReader(): preact.JSX.Element {
   const [config, setConfig] = useState<Config>();
@@ -257,21 +250,13 @@ export function PdfReader(): preact.JSX.Element {
 
   const serviceOptions = useMemo(() => {
     if (!config) return [];
-    return Object.entries(config.services)
-      .filter(([id, svc]) => {
-        if (!LEGACY_CLONES.has(id)) return true;
-        return Boolean(
-          svc.enabled ||
-            svc.apiKey?.trim() ||
-            svc.baseUrl?.trim() ||
-            id === service ||
-            id === config.service,
-        );
-      })
-      .map(([id, svc]) => ({
-        id,
-        label: svc.name || pdfServiceName(id, locale),
-      }));
+    return getSelectableServiceEntries(config.services, [
+      service,
+      config.service,
+    ]).map(([id, svc]) => ({
+      id,
+      label: svc.name || pdfServiceName(id, locale),
+    }));
   }, [config, locale, service]);
 
   const totalParagraphs = Array.from(pageParagraphs.values()).reduce(

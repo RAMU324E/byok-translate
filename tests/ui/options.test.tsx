@@ -1030,4 +1030,71 @@ describe("Options", () => {
       expect(assertCompactTogglesVisible()).toBeGreaterThan(0);
     }
   });
+
+  it("falls back active service when disabling it in Services tab and resets all settings to defaults in Data tab", async () => {
+    stored.service = "claude";
+    stored.services.claude = {
+      kind: "claude",
+      enabled: true,
+      apiKey: "sk-ant-secret",
+    };
+    stored.services["custom-relay-1"] = {
+      kind: "openai-compatible",
+      name: "Imported Relay",
+      enabled: true,
+      apiKey: "sk-relay",
+    };
+    stored.sidePanel = { ...stored.sidePanel, service: "claude" };
+    stored.manga = { ...stored.manga, visionService: "claude" };
+    stored.alwaysTranslateSites = ["example.com"];
+    stored.glossaries = [{ k: "LLM", v: "大语言模型" }];
+
+    render(<Options />);
+    await screen.findByRole("heading", { name: "基本", level: 2 });
+
+    // 1. Disabling active Claude service auto-falls back to enabled Google and clears sidePanel/manga refs
+    fireEvent.click(screen.getByRole("tab", { name: "翻译服务" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Claude/ }));
+    const claudeEnableToggle = (await screen.findByRole("checkbox", {
+      name: /Claude/,
+    })) as HTMLInputElement;
+    expect(claudeEnableToggle.checked).toBe(true);
+    fireEvent.click(claudeEnableToggle);
+    await waitFor(() => {
+      expect(stored.services.claude?.enabled).toBe(false);
+      expect(stored.service).toBe("google");
+      expect(stored.sidePanel.service).toBeUndefined();
+      expect(stored.manga.visionService).toBe("");
+    });
+
+    // 2. Reset all settings in Data tab (cancel first, then confirm — including clearing stale invalid cacheMaxAge draft)
+    fireEvent.click(screen.getByRole("tab", { name: "缓存 / 导入导出" }));
+    const cacheMaxAgeInput = (await screen.findByLabelText(
+      "缓存保留天数",
+    )) as HTMLInputElement;
+    fireEvent.focus(cacheMaxAgeInput);
+    fireEvent.input(cacheMaxAgeInput, { target: { value: "0" } });
+    fireEvent.blur(cacheMaxAgeInput);
+    expect(cacheMaxAgeInput.value).toBe("0");
+
+    const resetBtn = await screen.findByRole("button", { name: "恢复默认设置" });
+
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    fireEvent.click(resetBtn);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(stored.services["custom-relay-1"]).toBeDefined();
+    expect(stored.alwaysTranslateSites).toEqual(["example.com"]);
+
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(resetBtn);
+    await screen.findByText("已恢复所有默认设置");
+    expect(stored.service).toBe("google");
+    expect(stored.services["custom-relay-1"]).toBeUndefined();
+    expect(stored.services.claude?.apiKey).toBeUndefined();
+    expect(stored.services.claude?.enabled).toBe(false);
+    expect(stored.alwaysTranslateSites).toEqual([]);
+    expect(stored.glossaries).toEqual([]);
+    expect(cacheMaxAgeInput.value).toBe(String(DEFAULT_CONFIG.cache.maxAgeDays));
+    expect(stored.services.google).not.toBe(DEFAULT_CONFIG.services.google);
+  });
 });

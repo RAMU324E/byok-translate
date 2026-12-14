@@ -50,6 +50,7 @@ import {
   type I18nKey,
 } from "../shared/i18n";
 import { useKConfig, type KConfigUpdater } from "../shared/k-config";
+import { pickFallbackEnabledService } from "../shared/service-options";
 import {
   clearCache,
   getBrowserCommandBindings,
@@ -198,7 +199,7 @@ function TabIcon({ id }: { id: TabId }): preact.JSX.Element {
 
 export function Options(): preact.JSX.Element {
   const [activeTab, setActiveTab] = useState<TabId>(tabFromHash);
-  const { config, error, updateConfig } = useKConfig();
+  const { config, error, updateConfig, resetConfig } = useKConfig();
 
   useEffect(() => {
     const updateFromHash = (): void => setActiveTab(tabFromHash());
@@ -383,7 +384,11 @@ export function Options(): preact.JSX.Element {
           )}
           {activeTab === "shortcuts" && <ShortcutsPanel />}
           {activeTab === "data" && (
-            <DataPanel config={config} onPatch={updateConfig} />
+            <DataPanel
+              config={config}
+              onPatch={updateConfig}
+              onReset={resetConfig}
+            />
           )}
         </div>
       </div>
@@ -1406,14 +1411,26 @@ function ServicesPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
     save(onPatch, (current) => {
       const next = { ...current.services };
       delete next[id];
-      fallbackService =
-        next.google && next.google.enabled !== false
-          ? "google"
-          : (Object.entries(next).find(([, svc]) => svc.enabled)?.[0] ??
-              "google");
+      fallbackService = pickFallbackEnabledService(next, id) ?? "google";
       return {
         services: next,
         service: current.service === id ? fallbackService : current.service,
+        ...(current.sidePanel.service === id
+          ? {
+              sidePanel: {
+                ...current.sidePanel,
+                service: undefined,
+              },
+            }
+          : {}),
+        ...(current.aiWriting.service === id
+          ? {
+              aiWriting: {
+                ...current.aiWriting,
+                service: undefined,
+              },
+            }
+          : {}),
         manga:
           current.manga.visionService === id
             ? { ...current.manga, visionService: "" }
@@ -1450,7 +1467,7 @@ function ServicesPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
             const svc = config.services[id]!;
             const label =
               (svc as { name?: string }).name || serviceName(id);
-            const hasConfig = Boolean(svc.enabled || svc.apiKey);
+            const hasConfig = Boolean(svc.enabled);
             return (
               <button
                 key={id}
@@ -1603,7 +1620,54 @@ function ServiceCard({
             checked={service.enabled ?? false}
             label={t("common.enabled")}
             ariaLabel={t("services.enableService", { name: displayName })}
-            onChange={(enabled) => updateService({ enabled })}
+            onChange={(enabled) => {
+              if (enabled) {
+                updateService({ enabled: true });
+                return;
+              }
+              save(onPatch, (current) => {
+                const existing = current.services[serviceId];
+                if (!existing) return {};
+                const nextServices = {
+                  ...current.services,
+                  [serviceId]: { ...existing, enabled: false },
+                };
+                const fallback = pickFallbackEnabledService(
+                  nextServices,
+                  serviceId,
+                );
+                return {
+                  services: nextServices,
+                  ...(current.service === serviceId && fallback
+                    ? { service: fallback }
+                    : {}),
+                  ...(current.sidePanel.service === serviceId
+                    ? {
+                        sidePanel: {
+                          ...current.sidePanel,
+                          service: undefined,
+                        },
+                      }
+                    : {}),
+                  ...(current.aiWriting.service === serviceId
+                    ? {
+                        aiWriting: {
+                          ...current.aiWriting,
+                          service: undefined,
+                        },
+                      }
+                    : {}),
+                  ...(current.manga.visionService === serviceId
+                    ? {
+                        manga: {
+                          ...current.manga,
+                          visionService: "",
+                        },
+                      }
+                    : {}),
+                };
+              });
+            }}
           />
           {isCustom && (
             <Button variant="danger" onClick={onDelete}>
@@ -2803,7 +2867,15 @@ function ShortcutsPanel(): preact.JSX.Element {
   );
 }
 
-function DataPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
+interface DataPanelProps extends PanelProps {
+  onReset: () => Promise<KConfig>;
+}
+
+function DataPanel({
+  config,
+  onPatch,
+  onReset,
+}: DataPanelProps): preact.JSX.Element {
   const [cacheCount, setCacheCount] = useState<number>();
   const [cacheStatus, setCacheStatus] = useState<string>();
   const [redactApiKeys, setRedactApiKeys] = useState(true);
@@ -2811,6 +2883,11 @@ function DataPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
     ok: boolean;
     message: string;
   }>();
+  const [resetStatus, setResetStatus] = useState<{
+    ok: boolean;
+    message: string;
+  }>();
+  const [resetting, setResetting] = useState(false);
 
   const cacheMaxAgeField = useDebouncedField(
     String(config.cache.maxAgeDays),
@@ -2902,6 +2979,24 @@ function DataPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
       });
     } catch {
       setImportStatus({ ok: false, message: t("common.saveFailed") });
+    }
+  };
+
+  const resetAllSettings = async (): Promise<void> => {
+    if (resetting) return;
+    if (!window.confirm(t("data.resetConfirm"))) return;
+    setResetting(true);
+    setResetStatus(undefined);
+    try {
+      const fresh = await onReset();
+      setUiLocaleOverride(fresh.uiLanguage);
+      cacheMaxAgeField.reset(String(fresh.cache.maxAgeDays));
+      setImportStatus(undefined);
+      setResetStatus({ ok: true, message: t("data.resetDone") });
+    } catch {
+      setResetStatus({ ok: false, message: t("data.resetFailed") });
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -3016,6 +3111,30 @@ function DataPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
             </p>
           )}
           <p class="ui-status">{t("data.about")}</p>
+        </div>
+      </Card>
+
+      <Card title={t("data.reset")} subtitle={t("data.resetDesc")}>
+        <div class="form-stack">
+          <div>
+            <Button
+              variant="danger"
+              disabled={resetting}
+              onClick={() => void resetAllSettings()}
+            >
+              {t("data.resetButton")}
+            </Button>
+          </div>
+          {resetStatus && (
+            <p
+              role={resetStatus.ok ? "status" : "alert"}
+              class={`ui-status ${
+                resetStatus.ok ? "ui-status-success" : "ui-status-error"
+              }`}
+            >
+              {resetStatus.message}
+            </p>
+          )}
         </div>
       </Card>
     </div>
