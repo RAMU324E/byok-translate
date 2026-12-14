@@ -10,9 +10,133 @@ import { languageName, setUiLocaleOverride, t } from "../../ui/shared/i18n";
 import type { FeatureContext } from "./context";
 import { withKDefaults } from "../../shared/k-types";
 
-interface SelectionPosition {
+export interface SelectionAnchor {
   left: number;
   top: number;
+  right: number;
+  bottom: number;
+  triggerLeft: number;
+  triggerTop: number;
+  pointerX?: number;
+}
+
+export interface PanelPlacement {
+  left: number;
+  top: number;
+  side: "below" | "above";
+  maxHeight: number;
+}
+
+const VIEWPORT_MARGIN = 10;
+const PANEL_ANCHOR_GAP = 8;
+const PANEL_MAX_WIDTH = 360;
+const PANEL_MAX_HEIGHT = 420;
+
+/**
+ * Compute viewport-safe panel coordinates around a selection anchor.
+ * Automatically flips above the selection when near the bottom of the viewport,
+ * keeps the chosen side stable while streaming grows height, and strictly clamps
+ * both axes inside the visible viewport.
+ */
+export function computePanelPosition(
+  anchor: SelectionAnchor,
+  panelWidth: number,
+  panelHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  preferredSide?: "below" | "above",
+): PanelPlacement {
+  const safeViewportW = Math.max(200, viewportWidth || 1024);
+  const safeViewportH = Math.max(200, viewportHeight || 768);
+  const maxHeight = Math.max(
+    120,
+    Math.min(
+      PANEL_MAX_HEIGHT,
+      Math.round(safeViewportH * 0.6),
+      safeViewportH - VIEWPORT_MARGIN * 2,
+    ),
+  );
+  const clampedW = Math.min(
+    Math.max(160, panelWidth || PANEL_MAX_WIDTH),
+    Math.max(160, safeViewportW - VIEWPORT_MARGIN * 2),
+  );
+  const measuredH = Math.min(Math.max(panelHeight || 0, 80), maxHeight);
+  const estimateH = Math.min(Math.max(measuredH, 160), maxHeight);
+
+  const anchorTop = Math.max(0, Math.min(safeViewportH, anchor.top));
+  const anchorBottom = Math.max(anchorTop, Math.min(safeViewportH, anchor.bottom));
+  const anchorLeft = Math.max(0, Math.min(safeViewportW, anchor.left));
+  const anchorRight = Math.max(anchorLeft, Math.min(safeViewportW, anchor.right));
+
+  const spaceBelow = Math.max(
+    0,
+    safeViewportH - anchorBottom - PANEL_ANCHOR_GAP - VIEWPORT_MARGIN,
+  );
+  const spaceAbove = Math.max(
+    0,
+    anchorTop - PANEL_ANCHOR_GAP - VIEWPORT_MARGIN,
+  );
+  const minComfortableBelow = Math.min(220, Math.round(safeViewportH * 0.35));
+
+  let side: "below" | "above";
+  if (preferredSide === "above") {
+    side = spaceAbove < 100 && spaceBelow > spaceAbove ? "below" : "above";
+  } else if (preferredSide === "below") {
+    side =
+      measuredH <= spaceBelow || spaceAbove <= spaceBelow ? "below" : "above";
+  } else if (
+    estimateH <= spaceBelow &&
+    spaceBelow >= minComfortableBelow
+  ) {
+    side = "below";
+  } else if (estimateH <= spaceAbove) {
+    side = "above";
+  } else {
+    side = spaceAbove > spaceBelow ? "above" : "below";
+  }
+
+  const chosenSpace = side === "above" ? spaceAbove : spaceBelow;
+  const effectiveMaxHeight =
+    chosenSpace >= 220 ? Math.min(maxHeight, Math.floor(chosenSpace)) : maxHeight;
+  const clampedMeasuredH = Math.min(measuredH, effectiveMaxHeight);
+
+  const rawTop =
+    side === "above"
+      ? anchorTop - PANEL_ANCHOR_GAP - clampedMeasuredH
+      : anchorBottom + PANEL_ANCHOR_GAP;
+  const maxTop = Math.max(
+    VIEWPORT_MARGIN,
+    safeViewportH - VIEWPORT_MARGIN - clampedMeasuredH,
+  );
+  const top = Math.round(
+    Math.max(VIEWPORT_MARGIN, Math.min(rawTop, maxTop)),
+  );
+
+  const selectionWidth = anchorRight - anchorLeft;
+  let rawLeft: number;
+  if (selectionWidth <= clampedW) {
+    rawLeft = anchorLeft + selectionWidth / 2 - clampedW / 2;
+  } else if (
+    typeof anchor.pointerX === "number" &&
+    Number.isFinite(anchor.pointerX)
+  ) {
+    const clampedToSelection = Math.max(
+      anchorLeft,
+      Math.min(anchor.pointerX - clampedW / 2, anchorRight - clampedW),
+    );
+    rawLeft = clampedToSelection;
+  } else {
+    rawLeft = anchorLeft;
+  }
+  const maxLeft = Math.max(
+    VIEWPORT_MARGIN,
+    safeViewportW - VIEWPORT_MARGIN - clampedW,
+  );
+  const left = Math.round(
+    Math.max(VIEWPORT_MARGIN, Math.min(rawLeft, maxLeft)),
+  );
+
+  return { left, top, side, maxHeight: effectiveMaxHeight };
 }
 
 export interface DictionaryPart {
@@ -189,16 +313,73 @@ function isEditable(node: Node | null): boolean {
   );
 }
 
-function selectionPosition(
-  selection: Selection,
-  event: MouseEvent,
-): SelectionPosition {
-  const rect = selection.getRangeAt(0).getBoundingClientRect();
-  const left = rect.width || rect.height ? rect.right : event.clientX;
-  const top = rect.width || rect.height ? rect.bottom : event.clientY;
+function normalizeRect(
+  rect: Pick<DOMRect, "right" | "bottom" | "width" | "height"> &
+    Partial<Pick<DOMRect, "left" | "top">>,
+): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
+  const width = Number.isFinite(rect.width) ? rect.width : 0;
+  const height = Number.isFinite(rect.height) ? rect.height : 0;
+  const right = Number.isFinite(rect.right) ? rect.right : 0;
+  const bottom = Number.isFinite(rect.bottom) ? rect.bottom : 0;
+  const left =
+    typeof rect.left === "number" && Number.isFinite(rect.left)
+      ? rect.left
+      : right - width;
+  const top =
+    typeof rect.top === "number" && Number.isFinite(rect.top)
+      ? rect.top
+      : bottom - height;
+  return { left, top, right, bottom, width, height };
+}
+
+function viewportSize(): { width: number; height: number } {
+  const docEl = document.documentElement;
   return {
-    left: Math.max(8, Math.min(window.innerWidth - 40, left + 6)),
-    top: Math.max(8, Math.min(window.innerHeight - 40, top + 6)),
+    width: docEl?.clientWidth || window.innerWidth,
+    height: docEl?.clientHeight || window.innerHeight,
+  };
+}
+
+function getLastLineRect(range: Range): ReturnType<typeof normalizeRect> | undefined {
+  if (typeof range.getClientRects !== "function") return undefined;
+  const rects = Array.from(range.getClientRects());
+  const nonCollapsed = rects.filter((r) => r.width > 0 && r.height > 0);
+  const list =
+    nonCollapsed.length > 0
+      ? nonCollapsed
+      : rects.filter((r) => r.width > 0 || r.height > 0);
+  if (list.length === 0) return undefined;
+  return normalizeRect(list[list.length - 1]!);
+}
+
+function selectionAnchor(
+  selection: Selection,
+  event?: MouseEvent,
+  touchOffsetY = 6,
+): SelectionAnchor {
+  const { width: vw, height: vh } = viewportSize();
+  const range = selection.getRangeAt(0);
+  const bounding = normalizeRect(range.getBoundingClientRect());
+  const hasRect = bounding.width > 0 || bounding.height > 0;
+  const lastLine = hasRect ? getLastLineRect(range) : undefined;
+  const triggerAnchor = lastLine ?? bounding;
+
+  const hasPointer = Boolean(
+    event && (event.clientX !== 0 || event.clientY !== 0),
+  );
+  const fallbackX = hasPointer ? event!.clientX : Math.max(8, vw - 40);
+  const fallbackY = hasPointer ? event!.clientY : Math.max(8, vh - 40);
+  const rawTriggerLeft = hasRect ? triggerAnchor.right : fallbackX;
+  const rawTriggerTop = hasRect ? triggerAnchor.bottom : fallbackY;
+
+  return {
+    left: hasRect ? bounding.left : fallbackX,
+    top: hasRect ? bounding.top : fallbackY,
+    right: hasRect ? bounding.right : fallbackX,
+    bottom: hasRect ? bounding.bottom : fallbackY,
+    triggerLeft: Math.max(8, Math.min(vw - 40, rawTriggerLeft + 6)),
+    triggerTop: Math.max(8, Math.min(vh - 40, rawTriggerTop + touchOffsetY)),
+    pointerX: hasPointer ? event!.clientX : undefined,
   };
 }
 
@@ -284,6 +465,7 @@ export function init(
   const speech = options.speech ?? globalThis.speechSynthesis;
 
   let host: HTMLDivElement | null = null;
+  let cleanupHostListeners: (() => void) | undefined;
   let requestNumber = 0;
   let cancelActiveStream: (() => void) | undefined;
   let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -302,6 +484,8 @@ export function init(
     requestNumber += 1;
     cancelActiveStream?.();
     cancelActiveStream = undefined;
+    cleanupHostListeners?.();
+    cleanupHostListeners = undefined;
     clearTouchSelectionTimer();
     selectionDirty = false;
     if (copyResetTimer !== undefined) {
@@ -314,7 +498,7 @@ export function init(
 
   const showIcon = (
     text: string,
-    position: SelectionPosition,
+    anchor: SelectionAnchor,
     openImmediately = false,
   ): void => {
     close();
@@ -325,8 +509,8 @@ export function init(
     }
     selectionHost.style.cssText = [
       "position:fixed",
-      `left:${position.left}px`,
-      `top:${position.top}px`,
+      `left:${anchor.triggerLeft}px`,
+      `top:${anchor.triggerTop}px`,
       "z-index:2147483647",
     ].join(";");
 
@@ -388,9 +572,12 @@ export function init(
         }
         .trigger:hover { background: var(--sel-accent-hover); }
         .panel {
-          width: min(320px, calc(100vw - 24px));
-          max-height: min(60vh, 420px);
-          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          box-sizing: border-box;
+          width: min(360px, calc(100vw - 20px));
+          max-height: min(60vh, 420px, calc(100vh - 20px));
+          overflow: hidden;
           border: 1px solid var(--sel-border);
           border-radius: 10px;
           padding: 12px;
@@ -401,7 +588,14 @@ export function init(
           line-height: 1.5;
         }
         .panel[hidden], .trigger[hidden], button[hidden] { display: none; }
-        .result { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .result {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          margin: 0 0 10px;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
         .result.is-loading { display: inline-flex; align-items: center; gap: 7px; opacity: 0.85; }
         .result.is-error { color: #d95f43; }
         .sel-spin {
@@ -415,7 +609,7 @@ export function init(
           flex-shrink: 0;
         }
         @keyframes sel-spin { to { transform: rotate(360deg); } }
-        .actions { display: flex; justify-content: flex-end; gap: 6px; }
+        .actions { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 6px; }
         .actions button {
           border: 1px solid var(--sel-border);
           border-radius: 6px;
@@ -465,6 +659,74 @@ export function init(
     host = selectionHost;
     document.documentElement.append(selectionHost);
 
+    let lockedSide: "below" | "above" | undefined;
+    let pendingRepositionRaf: number | undefined;
+    const repositionPanel = (): void => {
+      if (host !== selectionHost || panel.hidden) return;
+      const { width: vw, height: vh } = viewportSize();
+      const rect = panel.getBoundingClientRect();
+      const measuredW =
+        rect.width > 0
+          ? rect.width
+          : panel.offsetWidth > 0
+            ? panel.offsetWidth
+            : Math.min(PANEL_MAX_WIDTH, Math.max(200, vw - 20));
+      const measuredH =
+        rect.height > 0
+          ? rect.height
+          : panel.offsetHeight > 0
+            ? panel.offsetHeight
+            : 120;
+      const placement = computePanelPosition(
+        anchor,
+        measuredW,
+        measuredH,
+        vw,
+        vh,
+        lockedSide,
+      );
+      lockedSide = placement.side;
+      panel.dataset.side = placement.side;
+      const nextMaxHeight = `${placement.maxHeight}px`;
+      if (panel.style.maxHeight !== nextMaxHeight) {
+        panel.style.maxHeight = nextMaxHeight;
+      }
+      selectionHost.style.left = `${placement.left}px`;
+      selectionHost.style.top = `${placement.top}px`;
+    };
+
+    const scheduleReposition = (): void => {
+      if (pendingRepositionRaf !== undefined) return;
+      if (typeof requestAnimationFrame === "function") {
+        pendingRepositionRaf = requestAnimationFrame(() => {
+          pendingRepositionRaf = undefined;
+          repositionPanel();
+        });
+      } else {
+        repositionPanel();
+      }
+    };
+
+    const onWindowResize = (): void => scheduleReposition();
+    window.addEventListener("resize", onWindowResize);
+    let resizeObserver: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(() => scheduleReposition());
+      resizeObserver.observe(panel);
+    }
+    cleanupHostListeners = () => {
+      if (
+        pendingRepositionRaf !== undefined &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(pendingRepositionRaf);
+      }
+      pendingRepositionRaf = undefined;
+      window.removeEventListener("resize", onWindowResize);
+      resizeObserver?.disconnect();
+      resizeObserver = undefined;
+    };
+
     const setLoadingUi = (): void => {
       result.classList.remove("is-error");
       result.classList.add("is-loading");
@@ -474,6 +736,7 @@ export function init(
       spinner.className = "sel-spin";
       spinner.setAttribute("aria-hidden", "true");
       result.append(spinner, document.createTextNode(t("selection.translating")));
+      repositionPanel();
     };
 
     const setErrorUi = (message: string): void => {
@@ -481,6 +744,7 @@ export function init(
       result.classList.add("is-error");
       result.textContent = message;
       retryBtn.hidden = false;
+      repositionPanel();
     };
 
     trigger.addEventListener("pointerdown", (event) => event.preventDefault());
@@ -488,18 +752,6 @@ export function init(
       if (!panel.hidden && !forceRetry) return;
       trigger.hidden = true;
       panel.hidden = false;
-      // Keep the expanded panel inside narrow mobile/tablet viewports
-      const panelWidth = Math.min(320, Math.max(200, window.innerWidth - 24));
-      const clampedLeft = Math.max(
-        8,
-        Math.min(position.left, window.innerWidth - panelWidth - 12),
-      );
-      const clampedTop = Math.max(
-        8,
-        Math.min(position.top, window.innerHeight - 160),
-      );
-      selectionHost.style.left = `${clampedLeft}px`;
-      selectionHost.style.top = `${clampedTop}px`;
       if (isExtensionContextInvalidated()) {
         setErrorUi(t("selection.contextInvalidated"));
         return;
@@ -533,6 +785,7 @@ export function init(
         if (!trimmed) return;
         result.classList.remove("is-loading", "is-error");
         result.textContent = partial;
+        repositionPanel();
       };
 
       const shouldNotFallback = (err: unknown): boolean =>
@@ -617,6 +870,7 @@ export function init(
                 : undefined;
             if (dictionary) renderDictionary(result, dictionary);
             else result.textContent = translation;
+            repositionPanel();
             if (config.selection.autoRead) {
               speakText(
                 text,
@@ -703,7 +957,7 @@ export function init(
       return;
     }
 
-    showIcon(text, selectionPosition(selection, event));
+    showIcon(text, selectionAnchor(selection, event));
   };
 
   const onPointerDown = (event: PointerEvent): void => {
@@ -720,11 +974,26 @@ export function init(
     const text = typeof detail?.text === "string" ? detail.text.trim() : "";
     if (!text) return;
     event.preventDefault();
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const rect = normalizeRect(sel.getRangeAt(0).getBoundingClientRect());
+      if (rect.width > 0 || rect.height > 0) {
+        showIcon(text, selectionAnchor(sel), true);
+        return;
+      }
+    }
+    const { width: vw, height: vh } = viewportSize();
+    const fallbackLeft = Math.max(VIEWPORT_MARGIN, vw - 372);
+    const fallbackTop = Math.max(VIEWPORT_MARGIN, vh - 240);
     showIcon(
       text,
       {
-        left: Math.max(8, window.innerWidth - 352),
-        top: Math.max(8, window.innerHeight - 220),
+        left: fallbackLeft,
+        top: fallbackTop,
+        right: fallbackLeft,
+        bottom: fallbackTop,
+        triggerLeft: fallbackLeft,
+        triggerTop: fallbackTop,
       },
       true,
     );
@@ -752,14 +1021,11 @@ export function init(
         selectionDirty = false;
         return;
       }
-      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      const rect = normalizeRect(selection.getRangeAt(0).getBoundingClientRect());
       selectionDirty = false;
       if (!rect.width && !rect.height) return;
       // Place slightly below the selection handles on touch devices so OS toolbar doesn't collide
-      showIcon(text, {
-        left: Math.max(8, Math.min(window.innerWidth - 44, rect.right + 4)),
-        top: Math.max(8, Math.min(window.innerHeight - 48, rect.bottom + 12)),
-      });
+      showIcon(text, selectionAnchor(selection, undefined, 12));
     }, 260);
   };
 

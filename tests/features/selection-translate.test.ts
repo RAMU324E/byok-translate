@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { FeatureContext } from "../../src/content/features/context";
 import {
+  computePanelPosition,
   DICTIONARY_PROMPT,
   init,
   isSingleWord,
@@ -674,5 +675,202 @@ describe("selection translation", () => {
     expect(css).toContain("@media print");
     expect(css).toContain("display: none !important");
     dispose();
+  });
+
+  it("flips panel above near-bottom long selections, tracks streaming height growth, and anchors trigger to the last line", async () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+
+    try {
+      // 1) Pure placement checks: near-bottom multi-line selection flips above and grows upward cleanly
+      const anchor = {
+        left: 200,
+        top: 560,
+        right: 900,
+        bottom: 740,
+        triggerLeft: 486,
+        triggerTop: 746,
+        pointerX: 480,
+      };
+      const initial = computePanelPosition(anchor, 360, 84, 1280, 800);
+      expect(initial.side).toBe("above");
+      expect(initial.top).toBe(560 - 8 - 84);
+      expect(initial.left).toBe(480 - 180);
+
+      const grown = computePanelPosition(anchor, 360, 340, 1280, 800, initial.side);
+      expect(grown.side).toBe("above");
+      expect(grown.top).toBe(560 - 8 - 340);
+      expect(grown.top + 340).toBeLessThanOrEqual(800 - 10);
+
+      // 2) Full-viewport tall selection strictly clamps inside [10, viewportH - 10 - panelH]
+      const hugeAnchor = {
+        left: 100,
+        top: 30,
+        right: 900,
+        bottom: 780,
+        triggerLeft: 500,
+        triggerTop: 760,
+      };
+      const clamped = computePanelPosition(hugeAnchor, 360, 380, 1280, 800);
+      expect(clamped.top).toBeGreaterThanOrEqual(10);
+      expect(clamped.top + 380).toBeLessThanOrEqual(800 - 10);
+
+      // 3) Out-of-bounds pointerX clamps horizontally to the selection span, and mobile 375x667 stays in bounds
+      const marginPointer = computePanelPosition(
+        {
+          left: 300,
+          top: 120,
+          right: 980,
+          bottom: 240,
+          triggerLeft: 980,
+          triggerTop: 246,
+          pointerX: 1240,
+        },
+        360,
+        180,
+        1280,
+        800,
+      );
+      expect(marginPointer.left).toBe(980 - 360);
+
+      const mobileNearBottom = computePanelPosition(
+        {
+          left: 20,
+          top: 480,
+          right: 350,
+          bottom: 610,
+          triggerLeft: 335,
+          triggerTop: 622,
+        },
+        355,
+        240,
+        375,
+        667,
+      );
+      expect(mobileNearBottom.side).toBe("above");
+      expect(mobileNearBottom.left).toBe(10);
+      expect(mobileNearBottom.top).toBeGreaterThanOrEqual(10);
+      expect(mobileNearBottom.top + 240).toBeLessThanOrEqual(480 - 8);
+
+      // 4) Live DOM integration: ignores trailing 0-width newline rect, ignores synthetic (0,0) mouse coordinates,
+      // repositions when streaming grows height, and disconnects ResizeObserver on close
+      const disconnectSpy = vi.fn();
+      const observeSpy = vi.fn();
+      const origRO = globalThis.ResizeObserver;
+      globalThis.ResizeObserver = class {
+        observe = observeSpy;
+        unobserve = vi.fn();
+        disconnect = disconnectSpy;
+      } as unknown as typeof ResizeObserver;
+
+      const paragraph = document.createElement("p");
+      paragraph.textContent = "A very long multi-line paragraph near the bottom of the screen.";
+      document.body.append(paragraph);
+      const range = {
+        getBoundingClientRect: () => ({
+          left: 200,
+          top: 580,
+          right: 920,
+          bottom: 750,
+          width: 720,
+          height: 170,
+        }),
+        getClientRects: () => [
+          { left: 200, top: 580, right: 920, bottom: 605, width: 720, height: 25 },
+          { left: 200, top: 725, right: 440, bottom: 750, width: 240, height: 25 },
+          { left: 200, top: 750, right: 200, bottom: 774, width: 0, height: 24 },
+        ],
+      } as unknown as Range;
+      vi.spyOn(window, "getSelection").mockReturnValue({
+        anchorNode: paragraph.firstChild,
+        focusNode: paragraph.firstChild,
+        rangeCount: 1,
+        getRangeAt: () => range,
+        toString: () => paragraph.textContent!,
+      } as unknown as Selection);
+
+      let emitPartial: ((text: string) => void) | undefined;
+      let finishStream: ((text: string) => void) | undefined;
+      const dispose = init(
+        {
+          config: {
+            sourceLanguage: "en",
+            targetLanguage: "zh-CN",
+            service: "openai-compatible",
+            selection: { enabled: true, dictionary: false, triggerMode: "icon-click" },
+          } as unknown as FeatureContext["config"],
+          rule: { matches: ["<all_urls>"] },
+          translateText: vi.fn(),
+          translateParagraph: vi.fn(),
+          toggleTranslate: vi.fn(),
+          isTranslated: vi.fn(),
+        },
+        {
+          assistant: {
+            complete: vi.fn(),
+            supportsStreaming: vi.fn().mockResolvedValue(true),
+            stream: vi.fn((_req, onPartial) => {
+              emitPartial = onPartial;
+              return new Promise<string>((resolve) => {
+                finishStream = resolve;
+              });
+            }),
+          },
+        },
+      );
+
+      try {
+        // Synthetic (0, 0) MouseEvent must not pin the panel to x=10; should align to selection left (200)
+        paragraph.dispatchEvent(
+          new MouseEvent("mouseup", { bubbles: true, clientX: 0, clientY: 0 }),
+        );
+        const host = document.querySelector<HTMLElement>('[data-imt="selection"]')!;
+        // Trigger ignores trailing 0-width rect and sits near the last real line (440 + 6 = 446)
+        expect(host.style.left).toBe("446px");
+
+        const panel = host.shadowRoot!.querySelector<HTMLElement>(".panel")!;
+        let currentHeight = 90;
+        vi.spyOn(panel, "getBoundingClientRect").mockImplementation(
+          () =>
+            ({
+              left: 0,
+              top: 0,
+              right: 360,
+              bottom: currentHeight,
+              width: 360,
+              height: currentHeight,
+            }) as DOMRect,
+        );
+
+        host.shadowRoot!.querySelector<HTMLButtonElement>(".trigger")!.click();
+        await vi.waitFor(() => expect(emitPartial).toBeDefined());
+        expect(observeSpy).toHaveBeenCalledWith(panel);
+        expect(panel.dataset.side).toBe("above");
+        expect(Number.parseInt(host.style.left, 10)).toBe(200);
+        expect(Number.parseInt(host.style.top, 10)).toBe(580 - 8 - 90);
+
+        // Simulate streaming growing panel height to 320px
+        currentHeight = 320;
+        emitPartial!("第一段流式译文\n第二段流式译文\n第三段流式译文");
+        expect(panel.dataset.side).toBe("above");
+        expect(Number.parseInt(host.style.top, 10)).toBe(580 - 8 - 320);
+
+        finishStream!("完整译文");
+        await vi.waitFor(() =>
+          expect(host.shadowRoot!.querySelector(".result")!.textContent).toBe("完整译文"),
+        );
+
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        expect(disconnectSpy).toHaveBeenCalledTimes(1);
+        dispose();
+      } finally {
+        globalThis.ResizeObserver = origRO;
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origW });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
+    }
   });
 });
