@@ -345,6 +345,50 @@ describe("EPUB parser", () => {
 });
 
 describe("EPUB XHTML rewriter & translator", () => {
+  it("round-trips footnotes, return targets and inline fractions without flattening math into prose", async () => {
+    const chapter1Xml = `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+      <head><title>Notes</title></head><body>
+        <p id="ratio">The ratio is <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>a</mi><mi>b</mi></mfrac></math> here.<a id="ref" epub:type="noteref" href="#note"><sup>[1]</sup></a></p>
+        <aside id="note" epub:type="footnote"><p>See source. <a href="#ref">Back</a></p></aside>
+        <p>Next paragraph.</p>
+      </body></html>`;
+    const input = await parseEpubBuffer(await buildSyntheticEpubBuffer({ chapter1Xml }));
+    const mock = createMockTranslatePort((req, emit) => {
+      emit({
+        type: "translateResult",
+        requestId: req.requestId,
+        results: req.paragraphs.map(({ id, text }) => ({
+          id,
+          text: text.replace("The ratio is", "比率为").replace("here.", "所示。")
+            .replace("See source.", "参见来源。").replace("Back", "返回")
+            .replace("Next paragraph.", "下一段。"),
+        })),
+        done: true,
+      });
+    });
+    const book = await translateEpubBook(input, makeTestConfig(), { openPort: () => mock.port });
+    for (const mode of ["translation", "dual"] as const) {
+      const zipped = await blobToUint8Array(buildTranslatedEpub(book, mode, "zh-CN"));
+      const entries = await readZipEntries(zipped);
+      const xml = decoder.decode(entries.get("OEBPS/Text/Chapter 1.xhtml"));
+      const doc = new DOMParser().parseFromString(xml, "application/xhtml+xml");
+      expect(hasXmlParserError(doc)).toBe(false);
+      expect(doc.querySelectorAll('[id="ref"]')).toHaveLength(1);
+      expect(doc.getElementById("ref")?.getAttribute("href")).toBe("#note");
+      expect(doc.querySelector("#ref sup")?.textContent).toBe("[1]");
+      expect(doc.querySelector('#note a[href="#ref"]')?.textContent).toBe(mode === "dual" ? "Back" : "返回");
+      expect(doc.querySelector("#ratio math mfrac")?.children).toHaveLength(2);
+      expect(doc.body.textContent).toContain("下一段。");
+      if (mode === "dual") {
+        expect(doc.querySelector("#ratio + .byok-epub-trans math mfrac")?.children).toHaveLength(2);
+        expect(doc.querySelector("#ratio + .byok-epub-trans")?.textContent?.replace(/\s/g, "")).toBe("比率为ab所示。[1]");
+      } else {
+        expect(doc.body.textContent?.replace(/\s/g, "")).toBe("比率为ab所示。[1]参见来源。返回下一段。");
+      }
+    }
+    expect(mock.requests[0]!.paragraphs.some(({ text }) => text.includes("ab"))).toBe(false);
+  });
+
   it("rewrites dual and translation-only XHTML with zero parsererror, unique IDs, and vertical-rl CSS", async () => {
     const buf = await buildSyntheticEpubBuffer();
     const book = await parseEpubBuffer(buf, "starlight.epub");

@@ -515,6 +515,15 @@ function fieldValue(field: EditableField): string {
   return field.textContent ?? "";
 }
 
+export function getActiveInputSnapshot(): { field: EditableField; text: string } | null {
+  const field = findEditable(getDeepActiveElement());
+  if (!field) return null;
+  if (isInputElement(field) || isTextAreaElement(field)) {
+    if (field.disabled || field.readOnly) return null;
+  }
+  return { field, text: fieldValue(field) };
+}
+
 function isCaretAtEnd(field: EditableField): boolean {
   if (isInputElement(field) || isTextAreaElement(field)) {
     const start = field.selectionStart;

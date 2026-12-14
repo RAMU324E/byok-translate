@@ -315,7 +315,10 @@
     return visionDbPromise;
   }
 
-  async function getCachedVisionResult(key) {
+  const isConfidentBubble = (box) =>
+    box.label === 1 && (box.probability ?? box.score ?? 0) >= 0.8;
+
+  async function getCachedVisionResult(key, boxes) {
     if (!key) return null;
     const db = await openVisionCacheDb();
     if (!db) return null;
@@ -333,6 +336,10 @@
         getReq.onsuccess = () => {
           const rec = getReq.result;
           if (rec && (Array.isArray(rec.items) || Array.isArray(rec.extras))) {
+            // 旧缓存未区分漏答与 NONE。只淘汰可能漏掉高置信气泡的页，保留完整译文。
+            if (!rec.checkedBubbles && boxes.some((box, i) =>
+              isConfidentBubble(box) && (!rec.items?.[i] || rec.items[i]._untranslatedFallback)
+            )) return done(null);
             rec.ts = Date.now();
             try {
               const putReq = store.put(rec);
@@ -370,7 +377,7 @@
       try {
         const tx = db.transaction(IDB_STORE, "readwrite");
         const store = tx.objectStore(IDB_STORE);
-        store.put({ key, ts: Date.now(), items: items || [], extras: extras || [] });
+        store.put({ key, ts: Date.now(), items: items || [], extras: extras || [], checkedBubbles: true });
         const countReq = store.count();
         countReq.onsuccess = () => {
           const excess = (countReq.result || 0) - IDB_MAX_ENTRIES;
@@ -593,11 +600,10 @@
    * - fullDataUrl：严格保持原图宽高比的纯原图 + 当前批次红框编号（确保 @EXTRA 0~1000 坐标零漂移）
    * - cropDataUrl：独立的 2 列高倍放大特写网格（小字最高放大至 3.2x，避免多框拼大图被服务端压糊）
    */
-  function composeVisionImages(ctx, batchOrdered, allBoxes = []) {
+  function composeVisionImages(ctx, batchOrdered, allBoxes = [], maxFullDim = 1200) {
     const cw = ctx.canvas.width;
     const ch = ctx.canvas.height;
 
-    const maxFullDim = 1200;
     const fullScale = Math.min(1, maxFullDim / Math.max(cw, ch, 1));
     const fw = Math.round(cw * fullScale);
     const fh = Math.round(ch * fullScale);
@@ -851,11 +857,15 @@
     allRegionBoxes,
     { key, apiUrl, providerKind, visionModel, targetLang, effort, glossaryHint, meta },
     overlapCheck,
-    allowExtra
+    allowExtra,
+    repairOptions = null
   ) {
     const cw = regionCtx.canvas.width;
     const ch = regionCtx.canvas.height;
-    const { fullDataUrl, cropDataUrl } = composeVisionImages(regionCtx, batchOrdered, allRegionBoxes);
+    const isRepair = Boolean(repairOptions);
+    const { fullDataUrl, cropDataUrl } = composeVisionImages(
+      regionCtx, batchOrdered, allRegionBoxes, isRepair ? 640 : 1200
+    );
     const injectedMemoryPages = batchOrdered.length ? getRecentMemoryPages(meta) : [];
     const initialMsgs = batchOrdered.length
       ? buildMangaVisionMessages(
@@ -1268,23 +1278,23 @@
           : isReasoningCapableModel(visionModel));
 
     let curParts = contentParts;
-    let curEffort = effort;
-    let curMaxTok = reasoningEnabledForInitial ? REASONING_MAX_TOKENS : DEFAULT_MAX_TOKENS;
+    let curEffort = isRepair ? repairOptions.effort : effort;
+    let curMaxTok = repairOptions?.maxTokens ?? (reasoningEnabledForInitial ? REASONING_MAX_TOKENS : DEFAULT_MAX_TOKENS);
     let curAllowExtra = allowExtra;
-    let usePlainSystemFallback = false;
+    let usePlainSystemFallback = repairOptions?.plain ?? false;
 
     let dRes = await callDirect(curParts, curEffort, curMaxTok, usePlainSystemFallback);
-    if (!dRes.ok && dRes.status === 400 && providerKind !== "claude" && curMaxTok > DEFAULT_MAX_TOKENS) {
+    if (!isRepair && !dRes.ok && dRes.status === 400 && providerKind !== "claude" && curMaxTok > DEFAULT_MAX_TOKENS) {
       curMaxTok = DEFAULT_MAX_TOKENS;
       dRes = await callDirect(curParts, curEffort, curMaxTok, usePlainSystemFallback);
     }
-    if (!dRes.ok && dRes.status === 400) {
+    if (!isRepair && !dRes.ok && dRes.status === 400) {
       curEffort = null;
       curMaxTok = 0;
       usePlainSystemFallback = true;
       dRes = await callDirect(curParts, curEffort, curMaxTok, usePlainSystemFallback);
     }
-    for (let attempt = 0; attempt < 2 && isTransientFailure(dRes) && Date.now() - batchStartAt < 125000; attempt++) {
+    for (let attempt = 0; !isRepair && attempt < 2 && isTransientFailure(dRes) && Date.now() - batchStartAt < 125000; attempt++) {
       const baseDelay = attempt === 0 ? 650 : 1600;
       const jitter = Math.floor(Math.random() * 450);
       const waitMs = Math.max(dRes.retryAfterMs || 0, baseDelay + jitter);
@@ -1356,9 +1366,16 @@
       return "";
     };
 
+    const answered = new Set();
     for (const rawLine of content.split(/\r?\n/)) {
-      const line = rawLine.replace(/^[\s>*\-•]+|\*\*+/g, "").trim();
+      // 仅剥掉行首 Markdown 包装，保留 #1 的编号锚点，避免从说明文字中提取示例。
+      const line = rawLine.replace(/^[\s>*`•-]+|\*\*+|`+\s*$/g, "")
+        .replace(/^#{1,6}\s+[\s`*]*/, "").trim();
       if (!line) continue;
+      if (batchOrdered.length === 1 && NO_TEXT_REGEX.test(line)) {
+        answered.add(batchOrdered[0].idx);
+        continue;
+      }
 
       const ex = line.match(
         /^@?EXTRA\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\](?:\s*[\[(]?\s*([HV]|horizontal|vertical)\s*[\])]?)?\s*[:：.]?\s*(.+)$/i
@@ -1391,23 +1408,31 @@
       }
 
       const m = line.match(
-        /^(\[?#?)(\d+)\]?(?:\s*[\[(]\s*([HV]|horizontal|vertical)\s*[\])])?\s*([:：.])\s*(.+)$/i
+        /^(\[?#?)(\d+)\]?`*(?:\s*[\[(]\s*([HV]|horizontal|vertical)\s*[\])])?`*\s*([:：.])\s*(.+)$/i
       );
       if (m) {
         const prefix = m[1] || "";
         const seq = parseInt(m[2], 10) - 1;
         const orient = parseOrientTag(m[3]);
         const sepChar = m[4] || "";
-        const payload = m[5].trim();
+        const payload = m[5].trim().replace(/^`+/, "");
         if (seq >= 0 && seq < batchOrdered.length) {
+          const idx = batchOrdered[seq].idx;
+          if (NO_TEXT_REGEX.test(payload)) {
+            answered.add(idx);
+            continue;
+          }
           const splitPair = splitOrigAndTranslation(payload);
           if (splitPair) {
             const [tOrig, tZh] = splitPair;
             if (!NO_TEXT_REGEX.test(tOrig) && !NO_TEXT_REGEX.test(tZh)) {
+              answered.add(idx);
               batchOut.push({
-                idx: batchOrdered[seq].idx,
+                idx,
                 val: { text: tOrig, zh: tZh, ...(orient ? { orientation: orient } : {}) },
               });
+            } else if (NO_TEXT_REGEX.test(tOrig) && NO_TEXT_REGEX.test(tZh)) {
+              answered.add(idx);
             }
             continue;
           }
@@ -1419,10 +1444,10 @@
           if (
             (hasExplicitBoxTag || sepChar !== ".") &&
             !isProsePreamble &&
-            !NO_TEXT_REGEX.test(payload)
+            !isConfidentBubble(batchOrdered[seq].d)
           ) {
             batchOut.push({
-              idx: batchOrdered[seq].idx,
+              idx,
               val: {
                 text: payload,
                 zh: payload,
@@ -1436,7 +1461,11 @@
       }
     }
 
-    return { batchOut, batchExtras, failed: false, error: "", usage: batchUsage };
+    const missing = batchOrdered.filter(({ d, idx }) => isConfidentBubble(d) && !answered.has(idx));
+    return {
+      batchOut, batchExtras, missing, failed: false, error: "", usage: batchUsage,
+      options: { effort: curEffort, maxTokens: curMaxTok, plain: usePlainSystemFallback },
+    };
   }
 
   async function recognizeSingleRegion(regionCtx, regionBoxes, reqCtx, overlapCheck, isWebtoonSlice = false) {
@@ -1507,6 +1536,20 @@
     let hadFailedBatch = false;
     let failedCount = 0;
     let lastError = "";
+    // 各批共享一次补检机会。保留原 idx，特写和提示词只给漏答的气泡重新编号。
+    const partial = batchResults.filter((r) => r?.missing?.length);
+    const missing = partial.flatMap((r) => r.missing);
+    for (let i = 0; i < missing.length; i += MAX_BOXES_PER_BATCH) {
+      const repair = await requestVisionBatch(
+        regionCtx, missing.slice(i, i + MAX_BOXES_PER_BATCH), regionBoxes, reqCtx, overlapCheck,
+        false, partial[0].options
+      );
+      if (repair.failed || repair.missing.length) {
+        hadFailedBatch = true;
+        lastError = repair.error || "Vision API omitted a speech bubble";
+      }
+      if (!repair.failed) batchResults.push(repair);
+    }
     const sumUsage = { requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
     for (const r of batchResults) {
       if (!r) {
@@ -1579,7 +1622,7 @@
       // 优先查持久化缓存，命中直接返回零消耗（强制重翻 bypassCache 时跳过读取，成功后覆写）
       const bypassCache = Boolean(meta?.bypassCache);
       const cacheKey = computeCanvasCacheKey(ctx, boxList, visionModel, targetLang, effort, glossaryRaw);
-      const cached = bypassCache ? null : await getCachedVisionResult(cacheKey);
+      const cached = bypassCache ? null : await getCachedVisionResult(cacheKey, boxList);
       if (cached) {
         pushPageMemory((cached.items || []).filter(Boolean), meta);
         return { ...cached, fromCache: true };
@@ -1798,12 +1841,17 @@
           hasKey: true,
           items: cacheItems,
           extras,
+          incomplete: true,
           error: lastError || "Vision API request failed",
           ...(usageOut ? { usage: usageOut } : {}),
         };
       }
 
-      return { hasKey: true, items: cacheItems, extras, ...(usageOut ? { usage: usageOut } : {}) };
+      return {
+        hasKey: true, items: cacheItems, extras,
+        ...(hadFailedBatch ? { incomplete: true } : {}),
+        ...(usageOut ? { usage: usageOut } : {}),
+      };
     } catch (err) {
       return {
         hasKey: true,
@@ -1885,6 +1933,7 @@
       ...(visionRes && visionRes.error ? { error: visionRes.error } : {}),
       ...(visionRes && visionRes.usage ? { usage: visionRes.usage } : {}),
       ...(visionRes && visionRes.fromCache ? { fromCache: true } : {}),
+      ...(visionRes?.incomplete ? { incomplete: true } : {}),
     };
   }
 

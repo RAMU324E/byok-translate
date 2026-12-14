@@ -71,6 +71,18 @@ describe("manga-service background cache & in-flight deduplication", () => {
       listener(msg, sender, (res) => resolve(res as Record<string, unknown>));
     });
 
+  it("returns partially translated pages without reusing them for later requests", async () => {
+    const msg = {
+      type: "byok_translate_manga_image", imageUrl: "https://cdn.test/partial.jpg",
+      imageDataUrl: "data:image/png;base64,AAA", pageUrl: "https://cdn.test/1",
+    };
+    offscreenSendMock
+      .mockResolvedValueOnce({ ok: true, dataUrl: "partial", translatedCount: 11, incomplete: true })
+      .mockResolvedValueOnce({ ok: true, dataUrl: "complete", translatedCount: 12 });
+    expect((await dispatch(msg)).dataUrl).toBe("partial");
+    expect((await dispatch(msg)).dataUrl).toBe("complete");
+  });
+
   it("deduplicates concurrent in-flight translations, serves cached results, bypasses cache in Incognito, and respects purge", async () => {
     let resolveFirst!: (val: unknown) => void;
     offscreenSendMock.mockImplementationOnce(

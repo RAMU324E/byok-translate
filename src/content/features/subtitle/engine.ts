@@ -98,7 +98,19 @@ export function batchCueSentences(
     chars = 0;
   };
 
-  for (const cue of cues) {
+  // Simultaneous captions (e.g. a sign and dialogue) need independent display
+  // intervals. A long caption can overlap several shorter ones, not just its neighbor.
+  let latestEnd = -Infinity;
+  for (const [index, cue] of cues.entries()) {
+    const next = cues[index + 1];
+    const overlaps = cue.start < latestEnd || (next && next.start < cue.end);
+    latestEnd = Math.max(latestEnd, cue.end);
+    if (overlaps) {
+      flush();
+      batches.push(cue);
+      continue;
+    }
+
     const trimmed = cue.text.trim();
     const prevText = current.length ? current[current.length - 1]!.text.trim() : "";
     const sepLen =
@@ -211,10 +223,12 @@ export class SubtitleEngine {
   async appendCues(input: readonly SubtitleCue[]): Promise<void> {
     if (!input.length) return;
     const generation = this.generation;
-    const incoming = batchCueSentences(input);
-    if (!incoming.length) return;
-
     const existingKeys = new Set(this.cues.map(cueDedupeKey));
+    // HLS segments can repeat the last cue. Remove it before it can become
+    // part of a new sentence, and still check the merged sentences below.
+    const incoming = batchCueSentences(
+      input.filter((cue) => !existingKeys.has(cueDedupeKey(cue))),
+    );
     const added: BilingualSubtitleCue[] = [];
     for (const cue of incoming) {
       const key = cueDedupeKey(cue);

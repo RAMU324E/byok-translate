@@ -68,6 +68,8 @@ const SKIP_ANCESTOR_TAGS = new Set([
 ]);
 
 const SKIP_TEXT_DESCENDANT_TAGS = new Set([
+  "math",
+  "svg",
   "rt",
   "rp",
   "script",
@@ -310,6 +312,26 @@ export function extractCleanBlockText(el: Element): string {
   const parts: string[] = [];
   extractTextWithFilter(el, false, parts);
   return parts.join("").replace(/\s+/g, " ").trim();
+}
+
+/** Keep anchor IDs and MathML local, translating only prose and link labels. */
+export function inlineTextRuns(el: Element): Text[] {
+  if (!el.firstElementChild || !el.querySelector("a, math, [id]")) return [];
+  const runs: Text[] = [];
+  const visit = (node: Element): void => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        if (LETTER_RE.test(child.nodeValue ?? "")) runs.push(child as Text);
+      } else if (child.nodeType === 1) {
+        const tag = (child as Element).localName.toLowerCase();
+        if (!SKIP_TEXT_DESCENDANT_TAGS.has(tag) && tag !== "code") {
+          visit(child as Element);
+        }
+      }
+    }
+  };
+  visit(el);
+  return runs;
 }
 
 function isCodeOnlyBlock(el: Element): boolean {
@@ -659,12 +681,22 @@ export async function parseEpubBuffer(
     const blockEls = extractTranslatableBlocks(doc);
     const isVertical = detectVerticalWriting(doc, item.path, entries);
     const chapterIndex = chapters.length;
-    const paragraphs: EpubParagraph[] = blockEls.map((el, idx) => ({
-      id: `${chapterIndex}:${idx}`,
-      index: idx,
-      tagName: el.localName.toLowerCase(),
-      text: extractCleanBlockText(el),
-    }));
+    const paragraphs: EpubParagraph[] = [];
+    for (const el of blockEls) {
+      const runs = inlineTextRuns(el);
+      const texts = runs.length
+        ? runs.map((run) => run.data.trim())
+        : [extractCleanBlockText(el)];
+      for (const text of texts) {
+        const index = paragraphs.length;
+        paragraphs.push({
+          id: `${chapterIndex}:${index}`,
+          index,
+          tagName: el.localName.toLowerCase(),
+          text,
+        });
+      }
+    }
     totalParagraphs += paragraphs.length;
 
     chapters.push({

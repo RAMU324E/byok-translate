@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("webextension-polyfill", () => ({ default: {} }));
 
@@ -347,6 +347,7 @@ describe("manga pipeline P0/P1 fixes", () => {
     document.body.append(img);
 
     const dispose = initManga(createMangaContext());
+    onTestFinished(dispose);
     window.dispatchEvent(new CustomEvent("byok:translate-manga"));
 
     await vi.waitFor(() => {
@@ -358,9 +359,10 @@ describe("manga pipeline P0/P1 fixes", () => {
       order: 0,
     });
 
-    // Reverting to origSrc (as in Alt-peek or restore) must NOT trigger spurious re-translation
+    // A framework writing back the original must get the cached translation, without a request.
     img.src = "https://eh-example.test/pages/page-1.jpg";
     await new Promise((r) => setTimeout(r, 450));
+    expect(img.src).toBe("data:image/webp;base64,SPA_PAGE_1");
     expect(calls).toHaveLength(1);
 
     // Site swaps the SAME <img> element to page 2 -> must auto-translate with incremented pageOrder
@@ -376,8 +378,6 @@ describe("manga pipeline P0/P1 fixes", () => {
       url: "https://eh-example.test/pages/page-2.jpg",
       order: 1,
     });
-
-    dispose();
   });
 
   it("auto-follows across full-page reloads via per-tab sessionStorage until user turns M off", async () => {
@@ -444,6 +444,187 @@ describe("manga pipeline P0/P1 fixes", () => {
     await new Promise((r) => setTimeout(r, 450));
     expect(calls).toHaveLength(2);
     dispose3();
+  });
+
+  function startPendingPage(name: string, lazy = false) {
+    const url = `https://race.test/${name}.jpg`;
+    const makeImage = () => {
+      const img = document.createElement("img");
+      img.src = url;
+      Object.defineProperties(img, {
+        complete: { value: true },
+        naturalWidth: { value: 900 },
+        naturalHeight: { value: 1300 },
+      });
+      mockRect(img, { left: 100, top: 20, width: 900, height: 1300 });
+      return img;
+    };
+    const img = makeImage();
+    if (lazy) {
+      img.src = "https://race.test/loading.gif";
+      img.dataset.src = url;
+    }
+    document.body.append(img);
+    const replies: Array<(incomplete?: boolean) => void> = [];
+    const sendMessage = vi.fn((msg: { imageUrl: string }) =>
+      new Promise((resolve) => {
+        const n = replies.length;
+        replies.push((incomplete = false) => resolve({
+          ok: true, dataUrl: `data:image/webp;base64,RESULT_${n}`, translatedCount: 1, incomplete,
+        }));
+      }),
+    );
+    const addListener = vi.fn();
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { sendMessage, onMessage: { addListener, removeListener: vi.fn() } },
+    };
+    const state = () => {
+      const receive = vi.fn();
+      addListener.mock.calls.at(-1)![0]({ type: "byok_manga_get_state" }, {}, receive);
+      return receive.mock.calls[0]![0];
+    };
+    const toggle = () => window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+    const dispose = initManga(createMangaContext());
+    toggle();
+    return { img, url, makeImage, replies, sendMessage, state, toggle, dispose };
+  }
+
+  it.each([0, 450])("hands off to a remounted page after %i ms without another request or progress slot", async (delay) => {
+    const { img, url, makeImage, replies, sendMessage, state, toggle, dispose } = startPendingPage(`remount-${delay}`);
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      const replacement = makeImage();
+      img.replaceWith(replacement);
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      replies[0]!();
+      await Promise.resolve();
+      expect(replacement.src).toContain("RESULT_0");
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1, exportCount: 1 });
+      toggle();
+      expect(replacement.src).toBe(url);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("reapplies a translation when the framework restores an excluded lazy placeholder", async () => {
+    const { img, replies, sendMessage, state, dispose } = startPendingPage("placeholder-reset", true);
+    try {
+      const placeholder = img.src;
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      replies[0]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
+      img.src = placeholder;
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("accepts a lazy URL promoted to src while currentSrc still points to the placeholder", async () => {
+    const { img, url, replies, sendMessage, state, dispose } = startPendingPage("lazy", true);
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      expect(sendMessage.mock.calls[0]![0].imageUrl).toBe(url);
+      Object.defineProperty(img, "currentSrc", { value: img.src, configurable: true });
+      img.src = url;
+      delete img.dataset.src;
+      replies[0]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(["lazy", "picture"])("keeps a reused %s node separate from its remounted page while currentSrc is stale", async (kind) => {
+    const { img, url, makeImage, replies, sendMessage, state, dispose } = startPendingPage(`swap-${kind}`);
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      const next = url + "?page=2";
+      Object.defineProperty(img, "currentSrc", { value: url, configurable: true });
+      if (kind === "lazy") {
+        img.src = "https://race.test/loading.gif";
+        img.dataset.src = next;
+      } else {
+        const picture = document.createElement("picture");
+        img.replaceWith(picture);
+        picture.append(img);
+        img.src = next;
+      }
+      const first = makeImage();
+      mockRect(first, { left: 100, top: 1400, width: 900, height: 1300 });
+      document.body.append(first);
+      replies[0]!();
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      expect(first.src).toContain("RESULT_0");
+      expect(img.src).not.toContain("RESULT_0");
+      expect(sendMessage.mock.calls[1]![0].imageUrl).toBe(next);
+      replies[1]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_1"));
+      expect(state()).toMatchObject({ chapterDone: 2, chapterTotal: 2 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("queues a remounted page at the new upscale tier if its first response is stale", async () => {
+    const { img, makeImage, replies, state, dispose } = startPendingPage("tier");
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      const replacement = makeImage();
+      img.replaceWith(replacement);
+      await new Promise((resolve) => setTimeout(resolve, 420));
+      window.dispatchEvent(new CustomEvent("byok:manga-upscale-select", {
+        detail: { model: "artcnn-c4f32" }, cancelable: true,
+      }));
+      replies[0]!();
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      expect(replacement.src).not.toContain("RESULT_0");
+      replies[1]!();
+      await vi.waitFor(() => expect(replacement.src).toContain("RESULT_1"));
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("does not report a detached page as done and reuses the response on later mount", async () => {
+    const { img, makeImage, replies, sendMessage, state, dispose } = startPendingPage("detached");
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      img.remove();
+      replies[0]!();
+      await Promise.resolve();
+      expect(state().chapterDone).toBe(0);
+      const next = makeImage();
+      document.body.append(next);
+      await vi.waitFor(() => expect(next.src).toContain("RESULT_0"));
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({ chapterDone: 1, chapterTotal: 1 });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("displays partial results but retries on the next chapter run", async () => {
+    const { img, replies, toggle, dispose } = startPendingPage("partial");
+    try {
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      replies[0]!(true);
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_0"));
+      toggle();
+      toggle();
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      replies[1]!();
+      await vi.waitFor(() => expect(img.src).toContain("RESULT_1"));
+    } finally {
+      dispose();
+    }
   });
 
   it("never overwrites a newly swapped page with a stale in-flight translation and automatically translates the new page", async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { computeSlidingWindowTiles } from "./detector";
 import { analyzeBoxColors } from "../offscreen/index";
 import "./manga-vision.js";
@@ -24,13 +24,16 @@ interface MangaVisionApi {
   ): void;
   recognizeWithVisionLLM(
     ctx: CanvasRenderingContext2D,
-    boxes: Array<{ bounding: [number, number, number, number]; label?: number }>,
+    boxes: Array<{ bounding: [number, number, number, number]; label?: number; probability?: number }>,
     iouFn?: unknown,
     meta?: Record<string, unknown> | null,
   ): Promise<{
     hasKey: boolean;
     items: Array<{ text: string; zh: string; orientation?: string } | null>;
     extras: Array<{ text: string; zh: string; bounding: number[] }>;
+    usage?: { requests: number; inputTokens: number };
+    incomplete?: boolean;
+    fromCache?: boolean;
     error?: string;
   } | null>;
   runMangaOcrPipeline(
@@ -47,6 +50,9 @@ interface MangaVisionApi {
 }
 
 interface MangaRendererApi {
+  eraseSolidBubbleContourAware(
+    ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, primary: string,
+  ): boolean;
   breakTextIntoVerticalColumns(text: string, maxRows: number): string[][];
   isTateChuYokoToken(tk: string): boolean;
   isSidewaysVerticalToken(tk: string): boolean;
@@ -318,19 +324,7 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
   });
 
   it("manga-vision omits reasoning_effort on gpt-4o, keeps deepseek-chat intact, parses array content, ignores prose preamble, and fails fast on Gemini safety block", async () => {
-    const origCreate = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
-      if (tag === "canvas") {
-        const mem = createMemoryCanvasCtx(64, 64);
-        return {
-          width: 64,
-          height: 64,
-          getContext: () => mem.ctx,
-          toDataURL: () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
-        } as unknown as HTMLCanvasElement;
-      }
-      return origCreate(tag);
-    }) as typeof document.createElement);
+    mockVisionCanvas();
 
     const { ctx } = createMemoryCanvasCtx(800, 1000);
     const seenBodies: Array<Record<string, unknown>> = [];
@@ -468,6 +462,31 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     expect(firstTextIdx).toBeGreaterThan(lastEraseIdx);
   });
 
+  it("erases outlined lettering connected to a white ray even near the edge of a dark free-text box", () => {
+    const { ctx, fillRectPixels } = createMemoryCanvasCtx(130, 180, [18, 18, 18, 255]);
+    const white: [number, number, number, number] = [255, 255, 255, 255];
+    fillRectPixels(0, 32, 50, 2, white);
+    fillRectPixels(39, 30, 22, 116, white);
+    fillRectPixels(43, 34, 14, 108, [18, 18, 18, 255]);
+    const box = { bounding: [26, 25, 78, 130], originalText: "雨か？", translatedText: "下雨了？", label: 2 };
+    renderer.renderPageBoxes(ctx, [box], () => ({ primary: "rgb(18,18,18)", secondary: "#fff" }));
+    // Text drawing is mocked, so this samples the erased background including the outer shell.
+    const erased = ctx.getImageData(39, 30, 22, 116).data;
+    expect(erased.some((v, i) => i % 4 === 0 && v > 180)).toBe(false);
+    expect(ctx.getImageData(16, 32, 1, 1).data[0]).toBe(255);
+  });
+
+  it("keeps a dark bubble's white border but cuts off a connected white stroke in its interior", () => {
+    const { ctx, fillRectPixels } = createMemoryCanvasCtx(100, 120, [0, 0, 0, 255]);
+    const white: [number, number, number, number] = [255, 255, 255, 255];
+    fillRectPixels(10, 5, 3, 110, white);
+    fillRectPixels(12, 60, 44, 2, white);
+    fillRectPixels(52, 38, 4, 50, white);
+    expect(renderer.eraseSolidBubbleContourAware(ctx, 10, 10, 80, 100, "rgb(0,0,0)")).toBe(true);
+    expect(ctx.getImageData(11, 60, 1, 1).data[0]).toBe(255);
+    expect(ctx.getImageData(53, 60, 1, 1).data[0]).toBe(0);
+  });
+
   it("bilinear inpaint weights top/bottom over far right edge when availL === 0", () => {
     // Top & bottom borders are pure white (255), right border is pure black (0), box touches left edge (x = 0)
     const { ctx, pixels, fillRectPixels } = createMemoryCanvasCtx(80, 80, [255, 255, 255, 255]);
@@ -529,7 +548,23 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     expect(helper.discoverMangaImagesSmart(null, { strictChapter: true })).toHaveLength(5);
   });
 
-  it("bypasses IndexedDB vision cache when meta.bypassCache is true, calls VLM fresh, and overwrites the cached entry", async () => {
+  function mockVisionCanvas() {
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      if (tag === "canvas") {
+        const mem = createMemoryCanvasCtx(64, 64);
+        return {
+          width: 64,
+          height: 64,
+          getContext: () => mem.ctx,
+          toDataURL: () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+        } as unknown as HTMLCanvasElement;
+      }
+      return origCreate(tag);
+    }) as typeof document.createElement);
+  }
+
+  function mockVisionCache() {
     const idbRecords = new Map<string, Record<string, unknown>>();
     const makeReq = <T,>(getVal: () => T) => {
       const req: {
@@ -594,88 +629,173 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
         return req;
       },
     };
-
-    const origCreate = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
-      if (tag === "canvas") {
-        const mem = createMemoryCanvasCtx(64, 64);
-        return {
-          width: 64,
-          height: 64,
-          getContext: () => mem.ctx,
-          toDataURL: () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
-        } as unknown as HTMLCanvasElement;
-      }
-      return origCreate(tag);
-    }) as typeof document.createElement);
-
-    try {
-      const { ctx } = createMemoryCanvasCtx(800, 1000);
-      const boxes: Array<{ bounding: [number, number, number, number]; label: number }> = [
-        { bounding: [60, 80, 140, 200], label: 1 },
-      ];
-      const visionCfg = {
-        providerKind: "openai-compatible",
-        apiUrl: "https://api.example.test/v1/chat/completions",
-        key: "sk-cache-test",
-        model: "gpt-4o-mini",
-        targetLang: "zh-CN",
-        reasoningEffort: "medium",
-        mangaGlossary: "",
-      };
-
-      let callNum = 0;
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-        callNum += 1;
-        const zhText = callNum === 1 ? "旧版译文" : "全新重翻译文";
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [
-              {
-                message: {
-                  content: `#1 [V]: 行くぞ ||| ${zhText}`,
-                },
-              },
-            ],
-          }),
-        } as unknown as Response;
-      });
-
-      // 1. First run populates IDB cache
-      const first = await vision.runMangaOcrPipeline(ctx, boxes, null, {
-        visionCfg,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(first.boxesWithText[0]?.translatedText).toBe("旧版译文");
-      expect(idbRecords.size).toBe(1);
-
-      // 2. Second normal run hits IDB without calling VLM
-      const second = await vision.runMangaOcrPipeline(ctx, boxes, null, {
-        visionCfg,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(second.boxesWithText[0]?.translatedText).toBe("旧版译文");
-
-      // 3. bypassCache: true skips IDB, calls VLM fresh, and overwrites IDB
-      const forced = await vision.runMangaOcrPipeline(ctx, boxes, null, {
-        visionCfg,
-        bypassCache: true,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-      expect(forced.boxesWithText[0]?.translatedText).toBe("全新重翻译文");
-
-      // 4. Subsequent normal run hits the freshly overwritten IDB entry
-      const afterForce = await vision.runMangaOcrPipeline(ctx, boxes, null, {
-        visionCfg,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-      expect(afterForce.boxesWithText[0]?.translatedText).toBe("全新重翻译文");
-    } finally {
+    mockVisionCanvas();
+    onTestFinished(async () => {
       await vision.purgeVisionCache(0);
       (fakeDb as { onclose?: () => void }).onclose?.();
       (globalThis as { indexedDB?: unknown }).indexedDB = origIndexedDb;
-    }
+    });
+    return idbRecords;
+  }
+
+  function mockBubblePage(count: number, replies: (string | number)[]) {
+    const records = mockVisionCache();
+    const { ctx } = createMemoryCanvasCtx(800, 1000);
+    const boxes = Array.from({ length: count }, (_, i) => ({
+      bounding: [300, 10 + i * 80, 50, 65] as [number, number, number, number],
+      label: 1, probability: 0.953,
+    }));
+    const prompts: string[] = [];
+    const tokenLimits: (number | undefined)[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      const content = replies[prompts.length] ?? "unparseable";
+      prompts.push(body.messages.at(-1).content[0].text);
+      tokenLimits.push(body.max_tokens);
+      if (typeof content === "number") return Response.json({ error: "unsupported" }, { status: content });
+      return Response.json({
+        choices: [{ message: { content } }],
+        usage: { prompt_tokens: 10, completion_tokens: 3 },
+      });
+    });
+    const run = () => vision.recognizeWithVisionLLM(ctx, boxes, null, {
+      visionCfg: { model: "gpt-4o-mini", apiUrl: "https://vision.test/chat/completions" },
+    });
+    return { records, boxes, prompts, tokenLimits, run };
+  }
+
+  it("recovers only missing #1 of the second six-box batch, preserving original indices and usage", async () => {
+    const lines = Array.from({ length: 6 }, (_, i) => `#${i + 1} [V]: 原${i} ||| 译${i}`);
+    const { boxes, run, prompts } = mockBubblePage(12, [
+      lines.join("\n"), lines.slice(1).join("\n"), "#1 [V]: 今日は ||| 今天是授职仪式！",
+    ]);
+    boxes.reverse(); // Detection order is not reading order.
+    const page = await run();
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain("1 个编号框");
+    expect(prompts[2]).toContain("不要输出 @EXTRA");
+    expect(page?.items[5]?.zh).toBe("今天是授职仪式！");
+    expect(page?.items[4]?.zh).toBe("译1");
+    expect(page?.items.filter(Boolean)).toHaveLength(12);
+    expect(page?.usage).toMatchObject({ requests: 3, inputTokens: 30 });
+    expect((await run())?.fromCache).toBe(true);
+    expect(prompts).toHaveLength(3);
+  });
+
+  it("handles Markdown-wrapped indices, ignores prose and only skips explicit NONE or non-bubble/weak detections", async () => {
+    const { boxes, run, prompts } = mockBubblePage(6, [
+      "### `#1 [V]: はい ||| 好的`\n```#2 [H]: 行く ||| 出发```\n**#3 [H]: NONE ||| NONE**\n### 4. 以下是译文：\n#99: 甲 ||| 乙",
+      "#1: NONE",
+    ]);
+    boxes[4]!.label = 2;
+    boxes[5]!.probability = 0.41;
+    const page = await run();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("1 个编号框");
+    expect(page?.items.map((i) => i?.zh ?? null)).toEqual(["好的", "出发", null, null, null, null]);
+    expect(page?.items[0]?.orientation).toBe("vertical");
+    expect(page?.incomplete).toBeFalsy();
+  });
+
+  it("reuses compatible gateway options and drops a source-only fallback when repair confirms NONE", async () => {
+    const { run, tokenLimits } = mockBubblePage(2, [
+      400, "#1 [V]: 原文のみ\n### `#2` [H]: はい ||| 好的", "#1 [V]: NONE ||| NONE",
+    ]);
+    const page = await run();
+    expect(tokenLimits).toEqual([8192, undefined, undefined]);
+    expect(page?.items[0]).toBeNull();
+    expect(page?.items[1]?.zh).toBe("好的");
+    expect((await run())?.fromCache).toBe(true);
+  });
+
+  it("does not retry a failed repair or lose the other bubbles", async () => {
+    const { run, prompts, records } = mockBubblePage(2, ["#2: 二 ||| 贰", 503]);
+    const page = await run();
+    expect(prompts).toHaveLength(2);
+    expect(page?.incomplete).toBe(true);
+    expect(page?.items[1]?.zh).toBe("贰");
+    expect(records.size).toBe(0);
+  });
+
+  it("does not persist an unresolved high-confidence omission or reuse a legacy partial entry", async () => {
+    const { records, run, prompts } = mockBubblePage(2, [
+      "#2: 二 ||| 贰", "### Translation", "#1: 一 ||| 壹\n#2: 二 ||| 贰", "#1: 一 ||| 新\n#2: 二 ||| 贰",
+    ]);
+    const partial = await run();
+    expect(partial?.items[1]?.zh).toBe("贰");
+    expect(prompts).toHaveLength(2);
+    expect(partial?.incomplete).toBe(true);
+    expect(records.size).toBe(0);
+    expect((await run())?.items[0]?.zh).toBe("壹");
+    const [key] = [...records.keys()];
+    records.set(key!, { key, items: partial?.items, extras: [], ts: Date.now() });
+    expect((await run())?.items[0]?.zh).toBe("新");
+    expect(prompts).toHaveLength(4);
+  });
+
+  it("bypasses IndexedDB vision cache when meta.bypassCache is true, calls VLM fresh, and overwrites the cached entry", async () => {
+    const idbRecords = mockVisionCache();
+    const { ctx } = createMemoryCanvasCtx(800, 1000);
+    const boxes: Array<{ bounding: [number, number, number, number]; label: number }> = [
+      { bounding: [60, 80, 140, 200], label: 1 },
+    ];
+    const visionCfg = {
+      providerKind: "openai-compatible",
+      apiUrl: "https://api.example.test/v1/chat/completions",
+      key: "sk-cache-test",
+      model: "gpt-4o-mini",
+      targetLang: "zh-CN",
+      reasoningEffort: "medium",
+      mangaGlossary: "",
+    };
+
+    let callNum = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      callNum += 1;
+      const zhText = callNum === 1 ? "旧版译文" : "全新重翻译文";
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: `#1 [V]: 行くぞ ||| ${zhText}`,
+              },
+            },
+          ],
+        }),
+      } as unknown as Response;
+    });
+
+    // 1. First run populates IDB cache
+    const first = await vision.runMangaOcrPipeline(ctx, boxes, null, {
+      visionCfg,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(first.boxesWithText[0]?.translatedText).toBe("旧版译文");
+    expect(idbRecords.size).toBe(1);
+
+    // 2. Second normal run hits IDB without calling VLM
+    const second = await vision.runMangaOcrPipeline(ctx, boxes, null, {
+      visionCfg,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(second.boxesWithText[0]?.translatedText).toBe("旧版译文");
+
+    // 3. bypassCache: true skips IDB, calls VLM fresh, and overwrites IDB
+    const forced = await vision.runMangaOcrPipeline(ctx, boxes, null, {
+      visionCfg,
+      bypassCache: true,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(forced.boxesWithText[0]?.translatedText).toBe("全新重翻译文");
+
+    // 4. Subsequent normal run hits the freshly overwritten IDB entry
+    const afterForce = await vision.runMangaOcrPipeline(ctx, boxes, null, {
+      visionCfg,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(afterForce.boxesWithText[0]?.translatedText).toBe("全新重翻译文");
   });
 });

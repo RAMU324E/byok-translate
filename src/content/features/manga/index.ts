@@ -591,7 +591,7 @@ function getRealImageUrlInfo(img: HTMLImageElement): {
   } else if (lazy?.src) {
     return { url: lazy.src, fromLazyAttr: Boolean(lazy.fromLazyAttr) };
   }
-  return { url: img.currentSrc || img.src || "", fromLazyAttr: false };
+  return { url: img.src || img.currentSrc || "", fromLazyAttr: false };
 }
 
 function getRealImageUrl(img: HTMLImageElement): string {
@@ -1005,6 +1005,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   let sameLangCountedImgs = new WeakSet<HTMLImageElement>();
   let foreignCountedImgs = new WeakSet<HTMLImageElement>();
   const inFlightImgs = new WeakSet<HTMLImageElement>();
+  const pendingChapterSources = new Map<string, HTMLImageElement>();
   const activeChapterSpinners = new Set<() => void>();
   let chapterObserver: IntersectionObserver | null = null;
   let chapterDomObserver: MutationObserver | null = null;
@@ -1564,6 +1565,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
 
     const runId = chapterRunId;
     const reqGen = cacheGeneration;
+    let target = img;
 
     const handleSameLanguagePage = (
       targetUrl: string,
@@ -1576,8 +1578,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         rememberSameLanguageUrl(targetUrl);
       }
       if (!isPriority && chapterActive && activeRunId === chapterRunId) {
-        if (!sameLangCountedImgs.has(img)) {
-          sameLangCountedImgs.add(img);
+        if (!sameLangCountedImgs.has(target)) {
+          sameLangCountedImgs.add(target);
           sameLangCount++;
         }
         const shouldTrip =
@@ -1678,6 +1680,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     let releaseSlot: (() => void) | null = null;
     let unmountSpinner: (() => void) | null = null;
     let handledSameLanguage = false;
+    let completed = false;
 
     try {
       const spinnerLabel = forceRedraw ? t("manga.redrawing") : undefined;
@@ -1749,6 +1752,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         return false;
       }
 
+      if (isChapterTask) pendingChapterSources.set(realUrl, img);
       const res = (await chrome.runtime.sendMessage({
         type: "byok_translate_manga_image",
         imageUrl: realUrl,
@@ -1766,6 +1770,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             dataUrl?: string;
             error?: string;
             translatedCount?: number;
+            incomplete?: boolean;
             sameLanguage?: boolean;
             upscaled?: boolean;
             upscaleDowngradedFrom?: string;
@@ -1776,6 +1781,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
 
       if (
         res?.ok &&
+        !res.incomplete &&
         res.dataUrl &&
         res.translatedCount &&
         res.translatedCount > 0 &&
@@ -1789,7 +1795,17 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       }
 
       if (!isTargetStillValid()) {
-        return false;
+        if (!isChapterTask || !res?.ok) return false;
+        // Only search on a stale response. Use chapter discovery (including Comic Looms),
+        // and never overwrite a page already claimed by another task.
+        const replacement = discoverChapterImages().images.find(
+          (candidate) =>
+            candidate !== img && !trackedSet.has(candidate) &&
+            !inFlightImgs.has(candidate) && getRealImageUrl(candidate) === realUrl,
+        );
+        if (!replacement) return false;
+        target = replacement;
+        trackChapterImage(target, realUrl, options.pageOrder);
       }
 
       if (res?.ok && res.sameLanguage) {
@@ -1837,20 +1853,21 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           isChapterTask &&
           chapterActive &&
           runId === chapterRunId &&
-          !foreignCountedImgs.has(img)
+          !foreignCountedImgs.has(target)
         ) {
-          foreignCountedImgs.add(img);
+          foreignCountedImgs.add(target);
           foreignTranslatedCount++;
         }
-        applyTranslatedImage(img, res.dataUrl, realUrl, reqGen);
-        recordExportableTranslation(img, res.dataUrl, realUrl, {
-          cacheGen: reqGen,
-        });
+        // A partial render may be shown now, but must not seed the next run's image or export cache.
+        applyTranslatedImage(target, res.dataUrl, realUrl, res.incomplete ? -1 : reqGen);
+        if (!res.incomplete) {
+          recordExportableTranslation(target, res.dataUrl, realUrl, { cacheGen: reqGen });
+        }
       } else if (res.upscaled) {
         const isWordlessChapter =
           isChapterTask && chapterActive && runId === chapterRunId;
-        applyTranslatedImage(img, res.dataUrl, realUrl, reqGen, true);
-        recordExportableTranslation(img, res.dataUrl, realUrl, {
+        applyTranslatedImage(target, res.dataUrl, realUrl, reqGen, true);
+        recordExportableTranslation(target, res.dataUrl, realUrl, {
           ...(isWordlessChapter ? { wordless: true } : {}),
           cacheGen: reqGen,
         });
@@ -1858,13 +1875,14 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         showToast(t("mangaPage.noTextFound"));
       } else if (chapterActive && runId === chapterRunId) {
         if (forceRedraw && wasActiveTranslated) {
-          restoreOriginalImage(img);
+          restoreOriginalImage(target);
         }
-        recordExportableTranslation(img, res.dataUrl, realUrl, {
+        recordExportableTranslation(target, res.dataUrl, realUrl, {
           wordless: true,
           cacheGen: reqGen,
         });
       }
+      completed = true;
       return true;
     } catch (err) {
       if (!isChapterTask) {
@@ -1890,35 +1908,45 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         }
       }
       inFlightImgs.delete(img);
+      if (pendingChapterSources.get(realUrl) === img) {
+        pendingChapterSources.delete(realUrl);
+      }
       activeCount = Math.max(0, activeCount - 1);
       const canFollowUp =
         isChapterTask &&
         !disposed &&
         chapterActive &&
-        runId === chapterRunId &&
-        img.isConnected;
-      const swappedAfterFlight = canFollowUp && hasImageSwappedToNewSource(img);
+        runId === chapterRunId;
+      const swappedAfterFlight = canFollowUp && img.isConnected && hasImageSwappedToNewSource(img);
       const shouldRequeueForNewGen =
         canFollowUp &&
-        !swappedAfterFlight &&
         !handledSameLanguage &&
         reqGen !== cacheGeneration &&
-        isTargetStillValid();
+        (target !== img || (!swappedAfterFlight && isTargetStillValid()));
       if (
         isChapterTask &&
         chapterActive &&
         runId === chapterRunId &&
         !shouldRequeueForNewGen
       ) {
-        doneCount = Math.min(totalCount, doneCount + 1);
+        if (completed || handledSameLanguage) {
+          doneCount = Math.min(totalCount, doneCount + 1);
+        } else if (!isTargetStillValid()) {
+          totalCount = Math.max(doneCount, totalCount - 1);
+        }
+        if (!img.isConnected) {
+          trackedSet.delete(img);
+          trackedImages = trackedImages.filter((item) => item !== img);
+        }
       }
       updateButtonUi();
       if (swappedAfterFlight) {
         enqueueSwappedImages([img], chapterScope);
-      } else if (shouldRequeueForNewGen) {
-        void translateSingleImage(img, {
+      }
+      if (shouldRequeueForNewGen) {
+        void translateSingleImage(target, {
           pageOrder: options.pageOrder,
-          isPriority: isImageInViewport(img),
+          isPriority: isImageInViewport(target),
           forceRedraw: true,
         });
       }
@@ -1979,6 +2007,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       }
     }
     activeChapterSpinners.clear();
+    pendingChapterSources.clear();
     if (restoreImages) {
       for (const img of trackedImages) {
         restoreOriginalImage(img);
@@ -2163,20 +2192,27 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     return Boolean(prevOrig && currentUrl !== prevOrig);
   };
 
+  const trackChapterImage = (img: HTMLImageElement, url: string, order: number): void => {
+    trackedSet.add(img);
+    trackedOrigUrlMap.set(img, url);
+    chapterOrderMap.set(img, order);
+    trackedImages.push(img);
+    if (trackedImages.length > 64) {
+      trackedImages = trackedImages.filter((item) => item.isConnected);
+    }
+  };
+
   const enqueueChapterImages = (
     newImages: HTMLImageElement[],
     scope: string,
   ): void => {
     for (const img of newImages) {
       if (trackedSet.has(img)) continue;
-      trackedSet.add(img);
-      trackedOrigUrlMap.set(img, getRealImageUrl(img));
+      const url = getRealImageUrl(img);
+      const pending = pendingChapterSources.get(url);
+      if (pending && (!pending.isConnected || getRealImageUrl(pending) !== url)) continue;
       const idx = nextPageOrder++;
-      trackedImages.push(img);
-      if (trackedImages.length > 64) {
-        trackedImages = trackedImages.filter((item) => item.isConnected);
-      }
-      chapterOrderMap.set(img, idx);
+      trackChapterImage(img, url, idx);
       totalCount += 1;
       if (scope === "all") {
         void translateSingleImage(img, { pageOrder: idx, isPriority: false });
@@ -2289,7 +2325,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             upscaleInFlightImgs.has(target) ||
             peekingImg === target ||
             (target.dataset.byokTranslated === "1" &&
-              (target.getAttribute("src") || "").startsWith("data:image/"))
+              target.getAttribute("src") === imageRecords.get(target)?.translatedUrl)
           ) {
             continue;
           }
@@ -2381,12 +2417,13 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             ok?: boolean;
             dataUrl?: string;
             translatedCount?: number;
+            incomplete?: boolean;
             sameLanguage?: boolean;
             upscaled?: boolean;
             upscaleDowngradedFrom?: string;
           }
         | undefined;
-      if (!res?.ok) {
+      if (!res?.ok || res.incomplete) {
         prefetchedImageUrls.delete(imageUrl);
         return "skip";
       }
@@ -3415,6 +3452,22 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         attachComicLoomsObserver(scheduleChapterRescan);
         if (getHelper()?.isComicLoomsOpen?.()) {
           cancelSinglePageLookahead();
+        }
+        // A reader can restore the original placeholder, which discovery intentionally skips.
+        // Reapply once per debounced scan, before filtering unloaded images.
+        for (const img of trackedImages) {
+          if (!img.isConnected || img === peekingImg || inFlightImgs.has(img)) continue;
+          const rec = imageRecords.get(img);
+          if (!rec?.active || !rec.translatedUrl) continue;
+          const src = img.getAttribute("src");
+          if (src === rec.translatedUrl) continue;
+          const url = getRealImageUrl(img);
+          if (
+            url === rec.realOrigSrc || url === rec.origSrc ||
+            (src === rec.origSrc && img.src === url)
+          ) {
+            applyTranslatedImage(img, rec.translatedUrl, rec.realOrigSrc, rec.cacheGen, rec.wordless, rec);
+          }
         }
         const { images: latest, skippedCoverGrid } = discoverChapterImages();
         const clOpen = Boolean(getHelper()?.isComicLoomsOpen?.());

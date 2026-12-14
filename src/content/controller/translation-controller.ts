@@ -46,6 +46,7 @@ import {
   type ExtractParagraphsOptions,
 } from "../extract/scanner";
 import {
+  getActiveInputSnapshot,
   resolveInputTargetLanguage,
   writeTranslatedTextToField,
 } from "../features/input-translate";
@@ -236,6 +237,7 @@ export class TranslationController implements PageControllerActions {
   private runtimeMode?: TranslationMode;
   private destroyed = false;
   private sequence = 0;
+  private inputRequestId = 0;
   private generation = 0;
   private readonly framePrefix = Math.random().toString(36).slice(2, 8);
   private pageLanguage = detectPageLanguage(document);
@@ -651,18 +653,10 @@ export class TranslationController implements PageControllerActions {
   }
 
   translateActiveInput(): void {
-    const field = document.activeElement;
-    if (!(
-      field instanceof HTMLInputElement ||
-      field instanceof HTMLTextAreaElement ||
-      (field instanceof HTMLElement && field.isContentEditable)
-    ))
-      return;
-    const text =
-      field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
-        ? field.value
-        : (field.textContent ?? "");
-    if (!text.trim()) return;
+    const input = getActiveInputSnapshot();
+    if (!input?.text.trim()) return;
+    const { field, text } = input;
+    const requestId = ++this.inputRequestId;
     const targetLanguage = resolveInputTargetLanguage(
       field,
       text,
@@ -671,6 +665,9 @@ export class TranslationController implements PageControllerActions {
     );
     void this.translateText(text, this.config.sourceLanguage, targetLanguage)
       .then((translation) => {
+        if (this.destroyed || requestId !== this.inputRequestId) return;
+        const current = getActiveInputSnapshot();
+        if (current?.field !== field || current.text !== text) return;
         writeTranslatedTextToField(field, translation, {
           mode: this.config.input.mode,
           originalText: text,

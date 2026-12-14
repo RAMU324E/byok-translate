@@ -1445,7 +1445,10 @@
       return true;
     };
     const rawSrcAttr = (imgEl.getAttribute("src") || "").trim();
-    const cur = imgEl.currentSrc || imgEl.src || "";
+    // 切页和懒加载落位时，currentSrc 可能仍是上一页。仅响应式图片需要浏览器选源。
+    const responsive = imgEl.srcset ||
+      (imgEl.parentElement?.tagName === "PICTURE" && imgEl.parentElement.querySelector("source[srcset]"));
+    const cur = (responsive && imgEl.currentSrc) || imgEl.src || imgEl.currentSrc || "";
     const tinyLoadedPlaceholder =
       !!imgEl.complete &&
       imgEl.naturalWidth > 0 &&

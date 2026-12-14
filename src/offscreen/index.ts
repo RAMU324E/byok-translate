@@ -94,6 +94,7 @@ interface MangaVisionGlobal {
       outputTokens: number;
     };
     fromCache?: boolean;
+    incomplete?: boolean;
   }>;
   purgeVisionCache(maxAgeMs?: number): Promise<{ ok: boolean; removed: number }>;
 }
@@ -513,6 +514,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
 
     if (
       req.skipSameLanguage &&
+      !ocrRes.incomplete &&
       !req.includeEditableData &&
       boxesWithText.length > 0 &&
       isPageAlreadyTargetLanguage(
@@ -648,6 +650,7 @@ async function handleTranslateManga(req: TranslateMangaRequest) {
         : {}),
       ...(upscaledBaseDataUrl ? { upscaledBaseDataUrl } : {}),
       ...(editableBoxes ? { editableBoxes } : {}),
+      ...(ocrRes.incomplete ? { incomplete: true } : {}),
       ...(ocrRes.usage ? { usage: ocrRes.usage } : {}),
       ...(ocrRes.fromCache ? { fromCache: true } : {}),
     };

@@ -1523,6 +1523,58 @@ describe("TranslationController", () => {
     }
   });
 
+  it("never sends password or other excluded controls through the input shortcut", () => {
+    const controller = new TranslationController(config(), generalRule);
+    try {
+      for (const type of ["password", "email", "number"]) {
+        const input = document.createElement("input");
+        input.type = type;
+        input.value = "1234";
+        document.body.append(input);
+        input.focus();
+        controller.translateActiveInput();
+      }
+      expect(portPosts).toHaveLength(0);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it.each(["edit", "focus", "newer request"])(
+    "discards a stale input shortcut response after %s",
+    async (change) => {
+      const field = document.createElement("textarea");
+      const other = document.createElement("input");
+      document.body.append(field, other);
+      field.value = "First draft";
+      field.focus();
+      const controller = new TranslationController(config(), generalRule);
+      try {
+        controller.translateActiveInput();
+        const request = portPosts[0] as {
+          requestId: string;
+          paragraphs: Array<{ id: string }>;
+        };
+        if (change === "edit") field.value = "Updated draft";
+        if (change === "focus") other.focus();
+        if (change === "newer request") controller.translateActiveInput();
+        const draft = field.value;
+        const focused = document.activeElement;
+        portListeners[0]!({
+          type: "translateResult",
+          requestId: request.requestId,
+          results: [{ id: request.paragraphs[0]!.id, text: "过期译文" }],
+          done: true,
+        });
+        await Promise.resolve();
+        expect(document.activeElement).toBe(focused);
+        expect(field.value).toBe(draft);
+      } finally {
+        controller.destroy();
+      }
+    },
+  );
+
   it("writes translated active input via writeTranslatedTextToField supporting dual mode", async () => {
     vi.useFakeTimers();
     const input = document.createElement("textarea");

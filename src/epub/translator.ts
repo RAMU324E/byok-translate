@@ -8,6 +8,7 @@ import {
   extractTranslatableBlocks,
   getDocumentBody,
   hasXmlParserError,
+  inlineTextRuns,
   parseXhtmlDocument,
 } from "./parser";
 import type {
@@ -336,14 +337,45 @@ export function rewriteChapterXhtml(
   const blocks = extractTranslatableBlocks(doc);
   const safeLang =
     targetLang && targetLang !== "auto" ? targetLang.trim() : "";
+  // The parser splits only blocks whose inline structure must survive. Consume
+  // even untranslated runs so partial exports never shift later paragraphs.
+  let index = 0;
+  const nextTranslation = () =>
+    chapter.paragraphs[index++]?.translation?.trim().replace(XML_ILLEGAL_CTRL_RE, "");
+  const translateBlock = (el: Element) => {
+    const runs = inlineTextRuns(el);
+    if (!runs.length) return nextTranslation();
+    const values = runs.map(nextTranslation);
+    if (!values.some(Boolean)) return;
+    const target = mode === "dual" ? (el.cloneNode(true) as Element) : el;
+    const targetRuns = target === el ? runs : inlineTextRuns(target);
+    for (const [i, run] of targetRuns.entries()) {
+      const text = values[i];
+      if (text) run.data = run.data.replace(run.data.trim(), () => text);
+    }
+    if (target === el) {
+      if (safeLang) el.setAttribute("lang", safeLang);
+      return;
+    }
+    // The original keeps all navigation targets. Do not duplicate media or ruby readings.
+    for (const node of target.querySelectorAll("img, svg, rt, rp, script, style, template, noscript")) {
+      node.remove();
+    }
+    for (const node of target.querySelectorAll("[id], a[name]")) {
+      node.removeAttribute("id");
+      node.removeAttribute("name");
+    }
+    const fragment = doc.createDocumentFragment();
+    fragment.append(...Array.from(target.childNodes));
+    return fragment;
+  };
 
   if (mode === "dual") {
     let insertedAny = false;
     for (let i = 0; i < blocks.length; i += 1) {
       const el = blocks[i]!;
-      const rawTranslation = chapter.paragraphs[i]?.translation?.trim();
-      if (!rawTranslation) continue;
-      const translation = rawTranslation.replace(XML_ILLEGAL_CTRL_RE, "");
+      const translation = translateBlock(el);
+      if (!translation) continue;
 
       const tag = el.localName.toLowerCase();
       insertedAny = true;
@@ -353,7 +385,7 @@ export function rewriteChapterXhtml(
         const span = createXhtmlElement(doc, "span");
         span.setAttribute("class", "byok-epub-trans byok-epub-trans-block");
         if (safeLang) span.setAttribute("lang", safeLang);
-        span.textContent = translation;
+        span.append(translation);
         el.appendChild(span);
         continue;
       }
@@ -372,7 +404,7 @@ export function rewriteChapterXhtml(
       const sibling = createXhtmlElement(doc, siblingTag);
       sibling.setAttribute("class", siblingClass);
       if (safeLang) sibling.setAttribute("lang", safeLang);
-      sibling.textContent = translation;
+      sibling.append(translation);
       // Never copy `id` from original element so IDs remain unique in XHTML.
       el.parentNode?.insertBefore(sibling, el.nextSibling);
     }
@@ -383,9 +415,8 @@ export function rewriteChapterXhtml(
     removeDualStyle(doc);
     for (let i = 0; i < blocks.length; i += 1) {
       const el = blocks[i]!;
-      const rawTranslation = chapter.paragraphs[i]?.translation?.trim();
-      if (!rawTranslation) continue;
-      const translation = rawTranslation.replace(XML_ILLEGAL_CTRL_RE, "");
+      const translation = translateBlock(el);
+      if (!translation || typeof translation !== "string") continue;
       // Preserve structural attributes (id, class, style, etc.) and inline media.
       replaceTextPreservingInlineMedia(el, doc, translation);
       if (safeLang) el.setAttribute("lang", safeLang);

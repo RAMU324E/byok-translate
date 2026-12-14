@@ -295,7 +295,7 @@
     const total = rw * rh;
 
     const isBg = new Uint8Array(total);
-    const isDarkInk = new Uint8Array(total);
+    const isInk = new Uint8Array(total);
     const bgLum = rgbLuminance(pr, pg, pb);
     for (let p = 0; p < total; p++) {
       const o = p * 4;
@@ -305,10 +305,11 @@
       const diff = Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb);
       if (diff <= 95) {
         isBg[p] = 1;
-      } else if (bgLum >= 150) {
+      } else {
         const sat = Math.max(r, g, b) - Math.min(r, g, b);
         const lum = rgbLuminance(r, g, b);
-        if (sat < 35 && lum < 135) isDarkInk[p] = 1;
+        // 白底黑字和黑底白字（含白描边）都要截断从外框连进来的笔画。
+        if (sat < 35 && (bgLum >= 150 ? lum < 135 : lum > 120)) isInk[p] = 1;
       }
     }
 
@@ -317,13 +318,13 @@
     const clippedGlyphMask = new Uint8Array(total);
     const queue = new Int32Array(total);
     const compBuf = new Int32Array(total);
-    const darkDepth = new Uint8Array(total);
+    const inkDepth = new Uint8Array(total);
 
     const isPerimeter = (px, py) => px === 0 || py === 0 || px === rw - 1 || py === rh - 1;
     const halfW = Math.max(1, rw / 2);
     const halfH = Math.max(1, rh / 2);
 
-    const isSolidDarkCore = (idx) => {
+    const isSolidCore = (idx) => {
       const x0 = idx % rw;
       const y0 = (idx - x0) / rw;
       if (x0 <= 0 || x0 >= rw - 1 || y0 <= 0 || y0 >= rh - 1) return true;
@@ -344,7 +345,7 @@
       let tail = 0;
       let compLen = 0;
       let perimHits = 0;
-      let darkCount = 0;
+      let inkCount = 0;
       let neutralCount = 0;
       let edgesMask = 0;
       let minX = rw;
@@ -352,7 +353,7 @@
       let minY = rh;
       let maxY = 0;
       visited[startIdx] = 1;
-      darkDepth[startIdx] = isDarkInk[startIdx] && !isSolidDarkCore(startIdx) ? 1 : 0;
+      inkDepth[startIdx] = isInk[startIdx] && !isSolidCore(startIdx) ? 1 : 0;
       queue[tail++] = startIdx;
 
       while (head < tail) {
@@ -360,13 +361,13 @@
         compBuf[compLen++] = cur;
         const cx = cur % rw;
         const cy = (cur - cx) / rw;
-        const curD = darkDepth[cur];
+        const curD = inkDepth[cur];
         if (cx < minX) minX = cx;
         if (cx > maxX) maxX = cx;
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
-        if (isDarkInk[cur]) {
-          darkCount++;
+        if (isInk[cur]) {
+          inkCount++;
           neutralCount++;
         } else {
           const co = cur * 4;
@@ -385,23 +386,22 @@
 
         const tryPush = (n) => {
           if (visited[n] || isBg[n]) return;
-          if (isDarkInk[n]) {
+          if (isInk[n]) {
             const nx = n % rw;
             const ny = (n - nx) / rw;
             const dx = (nx - halfW) / halfW;
             const dy = (ny - halfH) / halfH;
             const r2 = dx * dx + dy * dy;
-            // Outer shell (r2 >= 0.75, covering curved oval borders & solid dark corners outside the ellipse)
-            // and thick solid dark regions (3x3 non-bg core) flood-fill freely; only interior strokes (r2 < 0.75) are strictly depth-capped so text is always erased.
-            if (r2 >= 0.75 || (r2 >= 0.55 && isSolidDarkCore(n))) {
-              darkDepth[n] = 0;
+            // 外圈的弧形边框与实心角可连通，向内延伸的笔画只保护一层。
+            if (r2 >= 0.75 || (r2 >= 0.55 && isSolidCore(n))) {
+              inkDepth[n] = 0;
             } else {
               const nextD = curD + 1;
               if (nextD > 1) return;
-              darkDepth[n] = nextD;
+              inkDepth[n] = nextD;
             }
           } else {
-            darkDepth[n] = 0;
+            inkDepth[n] = 0;
           }
           visited[n] = 1;
           queue[tail++] = n;
@@ -420,11 +420,11 @@
         (edgesMask & 8 ? 1 : 0);
       const compW = maxX - minX + 1;
       const compH = maxY - minY + 1;
-      // Small achromatic dark-ink character glyphs clipped by a tight text box edge (touching only 1 edge)
+      // Small achromatic character glyphs clipped by a tight text box edge (touching only 1 edge)
       // must NOT be protected as speech-bubble contours; otherwise stray kanji survive un-erased.
       const isClippedTextGlyph =
         edgeCount === 1 &&
-        darkCount >= 4 &&
+        inkCount >= 4 &&
         neutralCount >= compLen * 0.75 &&
         compW <= Math.min(72, Math.round(rw * 0.18)) &&
         compH <= Math.min(72, Math.round(rh * 0.18));
@@ -1151,7 +1151,10 @@
       return { avgPerimLum };
     }
     // 2. 无框自由文本 (label === 2) 落在网点/线稿/头发等非纯色背景上（排除纯白/纯黑单色底与高饱和彩底横幅）
-    if (box.label === 2 && avgPerimSat < 42 && perimUniformRatio < 0.72) {
+    // 黑底集中线只占外环极少数像素，仍可连到白描边；无框字用框外纹理重建整个框内。
+    const darkWithRays = bgLum < 100 && bgSat < 35 && avgPerimLum < 70 &&
+      lumBuckets.some((count, i) => i >= 4 && count > 0);
+    if (box.label === 2 && avgPerimSat < 42 && (perimUniformRatio < 0.72 || darkWithRays)) {
       return { avgPerimLum };
     }
     // 3. 复杂灰度背景框（如无边框网点/斜线底纹），避免退化成生硬纯灰贴片

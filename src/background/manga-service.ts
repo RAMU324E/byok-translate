@@ -45,6 +45,7 @@ const dynamicDnrIdToHost = new Map<number, string>();
 
 interface BgMangaTranslateResult {
   ok?: boolean;
+  incomplete?: boolean;
   dataUrl?: string;
   sameLanguage?: boolean;
   error?: string;
@@ -272,6 +273,7 @@ function setBgMangaCachedResult(
   if (!key || gen !== bgMangaCacheGen) return;
   if (
     !result.ok ||
+    result.incomplete ||
     result.sameLanguage ||
     !result.dataUrl ||
     !(

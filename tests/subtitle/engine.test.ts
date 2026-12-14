@@ -9,6 +9,9 @@ import {
   SubtitleEngine,
 } from "../../src/content/features/subtitle/engine";
 import type { FeatureContext } from "../../src/content/features/context";
+import { parseCapturedSubtitle } from "../../src/content/features/subtitle/parsers";
+import { SubtitleRenderer } from "../../src/content/features/subtitle/renderer";
+import { DEFAULT_SUBTITLE_CONFIG } from "../../src/shared/subtitle-types";
 
 function context(translateText = vi.fn(async (text: string) => `译:${text}`)) {
   return {
@@ -51,6 +54,63 @@ describe("SubtitleEngine", () => {
     expect(
       batchCueSentences([{ start: 0, end: 1, text: "a".repeat(4001) }]),
     ).toHaveLength(2);
+  });
+
+  it("keeps nested WebVTT captions visible only during their own intervals", async () => {
+    const cues = parseCapturedSubtitle(
+      "webvtt",
+      "WEBVTT\n\n00:00:00.000 --> 00:00:08.000 line:10%\nExit closed\n\n" +
+        "00:00:02.000 --> 00:00:03.000 line:90%\nWait!\n",
+    );
+    const engine = new SubtitleEngine(context());
+    const renderer = new SubtitleRenderer(
+      document.createElement("video"),
+      DEFAULT_SUBTITLE_CONFIG,
+    );
+    try {
+      engine.subscribe((items) => renderer.setCues(items));
+      await engine.load(cues);
+      const root = renderer.host.shadowRoot!;
+      for (const [time, expected] of [
+        [1, ["Exit closed"]],
+        [2, ["Exit closed", "Wait!"]],
+        [3, ["Exit closed"]],
+        [5, ["Exit closed"]],
+      ] as const) {
+        renderer.renderAt(time);
+        expect(root.querySelector(".source")?.textContent).toBe(expected.join("\n"));
+        expect(root.querySelector(".translation")?.textContent).toBe(
+          expected.map((text) => `译:${text}`).join("\n"),
+        );
+        expect(root.querySelector<HTMLElement>(".caption")?.hidden).toBe(false);
+      }
+      renderer.renderAt(8);
+      expect(root.querySelector<HTMLElement>(".caption")?.hidden).toBe(true);
+    } finally {
+      renderer.dispose();
+      engine.dispose();
+    }
+  });
+
+  it("isolates simultaneous speakers from adjacent text and deduplicates repeated live segments", async () => {
+    const engine = new SubtitleEngine(context());
+    const speakers = [
+      { start: 1, end: 3, text: "Speaker A" },
+      { start: 1, end: 4, text: "Speaker B" },
+    ];
+    await engine.load([{ start: 0, end: 1, text: "Intro" }, ...speakers]);
+    await engine.appendCues([
+      speakers[1],
+      { start: 4, end: 5, text: "Next" },
+      { start: 5, end: 6, text: "sentence." },
+    ]);
+    expect(engine.bilingualCues.map(({ start, end, text }) => [start, end, text])).toEqual([
+      [0, 1, "Intro"],
+      [1, 3, "Speaker A"],
+      [1, 4, "Speaker B"],
+      [4, 6, "Next sentence."],
+    ]);
+    engine.dispose();
   });
 
   it("caps translation concurrency and cancels remaining batches on dispose()", async () => {
