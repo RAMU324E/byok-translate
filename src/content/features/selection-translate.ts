@@ -6,6 +6,7 @@ import {
 } from "../../shared/k-assistant";
 import { detectLang } from "../../shared/lang";
 import type { LangCode } from "../../shared/types";
+import { createStyleEl, h, svgEl } from "../render/dom-builder";
 import { languageName, setUiLocaleOverride, t } from "../../ui/shared/i18n";
 import type { FeatureContext } from "./context";
 import { withKDefaults } from "../../shared/k-types";
@@ -515,8 +516,7 @@ export function init(
     ].join(";");
 
     const shadow = selectionHost.attachShadow({ mode: "open" });
-    shadow.innerHTML = `
-      <style>
+    const selectionCss = `
         :host {
           color-scheme: light dark;
           font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -648,24 +648,57 @@ export function init(
             display: none !important;
           }
         }
-      </style>
-      <button class="trigger" type="button" title="${t("selection.translate")}" aria-label="${t("selection.translate")}">
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none"
-             stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M1 4.5h10.4M6.2 2v2.5M9.3 4.5C8.5 8 6.4 10.4 2.1 13M3.5 6.7Q5 9.5 8.1 11.4"/>
-          <path stroke="var(--sel-trigger-accent)" d="M9.2 16.1l3.6-9 3.8 9M10.6 13.3h4.6"/>
-        </svg>
-      </button>
-      <section class="panel" aria-live="polite" hidden>
-        <div class="result"></div>
-        <div class="actions">
-          <button type="button" data-action="retry" hidden>${t("selection.retry")}</button>
-          <button type="button" data-action="read">${t("selection.read")}</button>
-          <button type="button" data-action="copy">${t("common.copy")}</button>
-          <button type="button" data-action="close">${t("common.close")}</button>
-        </div>
-      </section>
-    `;
+      `;
+    shadow.append(
+      createStyleEl(selectionCss),
+      h(
+        "button",
+        {
+          class: "trigger",
+          type: "button",
+          title: t("selection.translate"),
+          "aria-label": t("selection.translate"),
+        },
+        svgEl(
+          "svg",
+          {
+            "aria-hidden": "true",
+            width: 18,
+            height: 18,
+            viewBox: "0 0 18 18",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "1.5",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          },
+          svgEl("path", {
+            d: "M1 4.5h10.4M6.2 2v2.5M9.3 4.5C8.5 8 6.4 10.4 2.1 13M3.5 6.7Q5 9.5 8.1 11.4",
+          }),
+          svgEl("path", {
+            stroke: "var(--sel-trigger-accent)",
+            d: "M9.2 16.1l3.6-9 3.8 9M10.6 13.3h4.6",
+          }),
+        ),
+      ),
+      h(
+        "section",
+        { class: "panel", "aria-live": "polite", hidden: true },
+        h("div", { class: "result" }),
+        h(
+          "div",
+          { class: "actions" },
+          h(
+            "button",
+            { type: "button", "data-action": "retry", hidden: true },
+            t("selection.retry"),
+          ),
+          h("button", { type: "button", "data-action": "read" }, t("selection.read")),
+          h("button", { type: "button", "data-action": "copy" }, t("common.copy")),
+          h("button", { type: "button", "data-action": "close" }, t("common.close")),
+        ),
+      ),
+    );
 
     const trigger = shadow.querySelector<HTMLButtonElement>(".trigger")!;
     const panel = shadow.querySelector<HTMLElement>(".panel")!;

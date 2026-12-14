@@ -84,6 +84,18 @@ export async function getDetectorSession(): Promise<ort.InferenceSession> {
   return sessionPromise;
 }
 
+export async function releaseDetectorSession(): Promise<void> {
+  const pending = sessionPromise;
+  sessionPromise = null;
+  if (!pending) return;
+  try {
+    const session = await pending;
+    await (session as unknown as { release?: () => Promise<void> }).release?.();
+  } catch {
+    // ignore release errors
+  }
+}
+
 export function calcIoU(
   boxA: readonly [number, number, number, number],
   boxB: readonly [number, number, number, number],

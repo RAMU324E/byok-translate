@@ -2,6 +2,7 @@ import browser from "webextension-polyfill";
 
 import { sendToBackground } from "../../shared/messages";
 import type { MangaUpscaleModel, TranslationMode } from "../../shared/types";
+import { createStyleEl, h, svgEl } from "../render/dom-builder";
 import { setUiLocaleOverride, t } from "../../ui/shared/i18n";
 import type { FeatureContext } from "./context";
 
@@ -362,8 +363,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
   ].join(";");
 
   const shadow = host.attachShadow({ mode: "open" });
-  shadow.innerHTML = `
-    <style>
+  const floatBallCss = `
       :host {
         color-scheme: light dark;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
@@ -863,61 +863,243 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
         50% { box-shadow: 0 0 0 3.5px transparent; }
       }
       @media print { :host { display: none !important; } }
-    </style>
-    <div class="wrap">
-      <div class="dock" data-active="false">
-        <div class="slot">
-          <button class="ball" type="button" title="${t("floatBall.toggleTitle")}" aria-label="${t("floatBall.toggleAria")}" aria-haspopup="menu" aria-expanded="false">
-            <svg class="icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-              <rect x="3" y="4" width="11" height="9" rx="2.5" fill="#d95f43"/>
-              <rect x="10" y="11" width="11" height="9" rx="2.5" fill="currentColor"/>
-            </svg>
-          </button>
-          <span class="status-dot" aria-hidden="true"></span>
-        </div>
-        <div class="slot-divider" hidden aria-hidden="true"></div>
-        <div class="slot manga-slot" hidden>
-          <button class="m-btn" type="button" title="${t("floatBall.mangaTitle")}" aria-label="${t("floatBall.mangaAria")}" aria-pressed="false" data-busy="0">
-            <span class="m-label" aria-hidden="true">M</span>
-          </button>
-          <span class="m-dot" aria-hidden="true"></span>
-          <span class="m-badge" hidden></span>
-        </div>
-        <button class="upscale-badge" type="button" hidden data-active="0" data-busy="0" aria-label="${t("floatBall.upscaleLabel")}">2×</button>
-        <div class="menu-divider" hidden aria-hidden="true"></div>
-        <button class="menu-btn" type="button" hidden title="${t("floatBall.openMenu")}" aria-label="${t("floatBall.openMenu")}" aria-haspopup="menu" aria-expanded="false">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <circle cx="3.5" cy="8" r="1.4" fill="currentColor"/>
-            <circle cx="8" cy="8" r="1.4" fill="currentColor"/>
-            <circle cx="12.5" cy="8" r="1.4" fill="currentColor"/>
-          </svg>
-        </button>
-      </div>
-      <div class="menu" role="menu" hidden>
-        <button type="button" role="menuitem" data-action="toggle-mode">${t("floatBall.switchToTranslationOnly")}</button>
-        <button type="button" role="menuitem" data-action="retry-failed" hidden></button>
-        <button type="button" role="menuitem" data-action="translate-manga">${t("floatBall.translateManga")}</button>
-        <button type="button" role="menuitem" data-action="pick-image">${t("floatBall.pickImage")}</button>
-        <button type="button" role="menuitem" data-action="export-manga-pdf" hidden></button>
-        <button type="button" role="menuitem" data-action="export-manga-zip" hidden></button>
-        <div class="upscale-row" role="group" aria-label="${t("floatBall.upscaleLabel")}" hidden>
-          <div class="upscale-label">${t("floatBall.upscaleLabel")}</div>
-          <div class="upscale-seg">
-            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="off" aria-pressed="true">${t("floatBall.upscaleOff")}</button>
-            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="artcnn-c4f32" aria-pressed="false">${t("floatBall.upscaleArtcnn")}</button>
-            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="waifu2x-upconv7" aria-pressed="false">${t("floatBall.upscaleWaifu2x")}</button>
-            <button type="button" class="upscale-btn" data-action="set-upscale" data-upscale="span-ludvae" aria-pressed="false">${t("floatBall.upscaleSpan")}</button>
-          </div>
-        </div>
-        <div class="divider" role="separator"></div>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" data-action="always-site">${t("floatBall.alwaysSite")}</button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" data-action="never-site">${t("floatBall.neverSite")}</button>
-        <div class="divider" role="separator"></div>
-        <button type="button" role="menuitem" data-action="hide-page">${t("floatBall.hidePage")}</button>
-        <button type="button" role="menuitem" data-action="settings">${t("floatBall.openSettings")}</button>
-      </div>
-    </div>
-  `;
+    `;
+  shadow.append(
+    createStyleEl(floatBallCss),
+    h(
+      "div",
+      { class: "wrap" },
+      h(
+        "div",
+        { class: "dock", "data-active": "false" },
+        h(
+          "div",
+          { class: "slot" },
+          h(
+            "button",
+            {
+              class: "ball",
+              type: "button",
+              title: t("floatBall.toggleTitle"),
+              "aria-label": t("floatBall.toggleAria"),
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+            },
+            svgEl(
+              "svg",
+              {
+                class: "icon",
+                viewBox: "0 0 24 24",
+                width: 18,
+                height: 18,
+                "aria-hidden": "true",
+              },
+              svgEl("rect", {
+                x: 3,
+                y: 4,
+                width: 11,
+                height: 9,
+                rx: 2.5,
+                fill: "#d95f43",
+              }),
+              svgEl("rect", {
+                x: 10,
+                y: 11,
+                width: 11,
+                height: 9,
+                rx: 2.5,
+                fill: "currentColor",
+              }),
+            ),
+          ),
+          h("span", { class: "status-dot", "aria-hidden": "true" }),
+        ),
+        h("div", { class: "slot-divider", hidden: true, "aria-hidden": "true" }),
+        h(
+          "div",
+          { class: "slot manga-slot", hidden: true },
+          h(
+            "button",
+            {
+              class: "m-btn",
+              type: "button",
+              title: t("floatBall.mangaTitle"),
+              "aria-label": t("floatBall.mangaAria"),
+              "aria-pressed": "false",
+              "data-busy": "0",
+            },
+            h("span", { class: "m-label", "aria-hidden": "true" }, "M"),
+          ),
+          h("span", { class: "m-dot", "aria-hidden": "true" }),
+          h("span", { class: "m-badge", hidden: true }),
+        ),
+        h(
+          "button",
+          {
+            class: "upscale-badge",
+            type: "button",
+            hidden: true,
+            "data-active": "0",
+            "data-busy": "0",
+            "aria-label": t("floatBall.upscaleLabel"),
+          },
+          "2×",
+        ),
+        h("div", { class: "menu-divider", hidden: true, "aria-hidden": "true" }),
+        h(
+          "button",
+          {
+            class: "menu-btn",
+            type: "button",
+            hidden: true,
+            title: t("floatBall.openMenu"),
+            "aria-label": t("floatBall.openMenu"),
+            "aria-haspopup": "menu",
+            "aria-expanded": "false",
+          },
+          svgEl(
+            "svg",
+            {
+              viewBox: "0 0 16 16",
+              width: 14,
+              height: 14,
+              "aria-hidden": "true",
+            },
+            svgEl("circle", { cx: 3.5, cy: 8, r: 1.4, fill: "currentColor" }),
+            svgEl("circle", { cx: 8, cy: 8, r: 1.4, fill: "currentColor" }),
+            svgEl("circle", { cx: 12.5, cy: 8, r: 1.4, fill: "currentColor" }),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "menu", role: "menu", hidden: true },
+        h(
+          "button",
+          { type: "button", role: "menuitem", "data-action": "toggle-mode" },
+          t("floatBall.switchToTranslationOnly"),
+        ),
+        h("button", {
+          type: "button",
+          role: "menuitem",
+          "data-action": "retry-failed",
+          hidden: true,
+        }),
+        h(
+          "button",
+          { type: "button", role: "menuitem", "data-action": "translate-manga" },
+          t("floatBall.translateManga"),
+        ),
+        h(
+          "button",
+          { type: "button", role: "menuitem", "data-action": "pick-image" },
+          t("floatBall.pickImage"),
+        ),
+        h("button", {
+          type: "button",
+          role: "menuitem",
+          "data-action": "export-manga-pdf",
+          hidden: true,
+        }),
+        h("button", {
+          type: "button",
+          role: "menuitem",
+          "data-action": "export-manga-zip",
+          hidden: true,
+        }),
+        h(
+          "div",
+          {
+            class: "upscale-row",
+            role: "group",
+            "aria-label": t("floatBall.upscaleLabel"),
+            hidden: true,
+          },
+          h("div", { class: "upscale-label" }, t("floatBall.upscaleLabel")),
+          h(
+            "div",
+            { class: "upscale-seg" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "upscale-btn",
+                "data-action": "set-upscale",
+                "data-upscale": "off",
+                "aria-pressed": "true",
+              },
+              t("floatBall.upscaleOff"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "upscale-btn",
+                "data-action": "set-upscale",
+                "data-upscale": "artcnn-c4f32",
+                "aria-pressed": "false",
+              },
+              t("floatBall.upscaleArtcnn"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "upscale-btn",
+                "data-action": "set-upscale",
+                "data-upscale": "waifu2x-upconv7",
+                "aria-pressed": "false",
+              },
+              t("floatBall.upscaleWaifu2x"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "upscale-btn",
+                "data-action": "set-upscale",
+                "data-upscale": "span-ludvae",
+                "aria-pressed": "false",
+              },
+              t("floatBall.upscaleSpan"),
+            ),
+          ),
+        ),
+        h("div", { class: "divider", role: "separator" }),
+        h(
+          "button",
+          {
+            type: "button",
+            role: "menuitemcheckbox",
+            "aria-checked": "false",
+            "data-action": "always-site",
+          },
+          t("floatBall.alwaysSite"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            role: "menuitemcheckbox",
+            "aria-checked": "false",
+            "data-action": "never-site",
+          },
+          t("floatBall.neverSite"),
+        ),
+        h("div", { class: "divider", role: "separator" }),
+        h(
+          "button",
+          { type: "button", role: "menuitem", "data-action": "hide-page" },
+          t("floatBall.hidePage"),
+        ),
+        h(
+          "button",
+          { type: "button", role: "menuitem", "data-action": "settings" },
+          t("floatBall.openSettings"),
+        ),
+      ),
+    ),
+  );
 
   const wrap = shadow.querySelector<HTMLElement>(".wrap")!;
   const dock = shadow.querySelector<HTMLElement>(".dock")!;

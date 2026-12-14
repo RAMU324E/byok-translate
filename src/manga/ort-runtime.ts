@@ -20,6 +20,10 @@ export function resolveMangaThreads(preference: MangaConfig["cpuThreads"]): 1 | 
 // these options only on first use. The background retires it between jobs
 // when the user's preference changes.
 let configured = false;
+export function resetMangaOrtConfig(): void {
+  configured = false;
+}
+
 export function configureMangaOrt(preference: MangaConfig["cpuThreads"] = 0): void {
   if (configured) return;
   if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  FIREFOX_ANDROID_MIN_VERSION,
   FIREFOX_EXTENSION_ID,
+  FIREFOX_MIN_VERSION,
   getSidePanelPath,
   transformFirefoxManifest,
 } from "../../vite.firefox.config";
@@ -30,8 +32,14 @@ describe("Firefox manifest transform", () => {
       persistent: false,
     });
     expect(transformed.browser_specific_settings.gecko.id).toBe(
-      FIREFOX_EXTENSION_ID,
+      "byok-translate@ramu324e.github.io",
     );
+    expect(transformed.browser_specific_settings.gecko.strict_min_version).toBe(
+      FIREFOX_MIN_VERSION,
+    );
+    expect(
+      transformed.browser_specific_settings.gecko_android,
+    ).toEqual({ strict_min_version: FIREFOX_ANDROID_MIN_VERSION });
     expect(
       transformed.browser_specific_settings.gecko.data_collection_permissions,
     ).toEqual({ required: ["websiteContent"] });

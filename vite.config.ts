@@ -22,6 +22,9 @@ function dedupeOrtWasmPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __TARGET_BROWSER__: JSON.stringify("chrome"),
+  },
   plugins: [crx({ manifest }), dedupeOrtWasmPlugin()],
   build: {
     rollupOptions: {

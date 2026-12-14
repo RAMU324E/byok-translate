@@ -13,8 +13,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "port:rules": "tsx scripts/port-rules.ts",
-    "build:firefox": "scripts/build-firefox.sh",
-    "lint:firefox": "pnpm build:firefox && scripts/lint-firefox.sh",
+    "build:firefox": "vite build --config vite.firefox.config.ts",
+    "lint:firefox": "vite build --config vite.firefox.config.ts && web-ext lint --source-dir dist-firefox",
+    "pack:firefox": "vite build --config vite.firefox.config.ts && node scripts/pack-firefox.mjs --with-source",
     "build:userscript": "scripts/build-userscript.sh"
   },
   "dependencies": {

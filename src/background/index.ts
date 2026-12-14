@@ -78,12 +78,28 @@ interface NativeSidePanelApi {
   setPanelBehavior(options: { openPanelOnActionClick: boolean }): Promise<void>;
 }
 
+interface NativeSidebarActionApi {
+  open(): Promise<void>;
+}
+
 function sidePanelApi(): NativeSidePanelApi | undefined {
   return (
     globalThis as unknown as {
       chrome?: { sidePanel?: NativeSidePanelApi };
     }
   ).chrome?.sidePanel;
+}
+
+function sidebarActionApi(): NativeSidebarActionApi | undefined {
+  const fromBrowser = (
+    browser as unknown as { sidebarAction?: NativeSidebarActionApi }
+  ).sidebarAction;
+  if (fromBrowser?.open) return fromBrowser;
+  return (
+    globalThis as unknown as {
+      browser?: { sidebarAction?: NativeSidebarActionApi };
+    }
+  ).browser?.sidebarAction;
 }
 
 function actionApi(): BadgeActionApi {
@@ -283,20 +299,43 @@ async function saveConfigForContent(patch: ConfigPatch): Promise<Config> {
   return redactConfigForContent(saved);
 }
 
+function getExtensionInitiatorDomain(): string | undefined {
+  const baseUrl = getExtensionBaseUrl();
+  if (baseUrl.startsWith("moz-extension://")) {
+    try {
+      return new URL(baseUrl).hostname || undefined;
+    } catch {
+      // Fall through to extension ID.
+    }
+  }
+  return getExtensionId();
+}
+
 function registerLocalLlmSessionRules(): void {
-  const extId = getExtensionId();
-  const dnr = (
-    globalThis as unknown as {
-      chrome?: {
+  const extId = getExtensionInitiatorDomain();
+  const dnr =
+    (
+      browser as unknown as {
         declarativeNetRequest?: {
           updateSessionRules?: (options: {
             removeRuleIds?: number[];
             addRules?: unknown[];
           }) => Promise<void> | void;
         };
-      };
-    }
-  ).chrome?.declarativeNetRequest;
+      }
+    ).declarativeNetRequest ??
+    (
+      globalThis as unknown as {
+        chrome?: {
+          declarativeNetRequest?: {
+            updateSessionRules?: (options: {
+              removeRuleIds?: number[];
+              addRules?: unknown[];
+            }) => Promise<void> | void;
+          };
+        };
+      }
+    ).chrome?.declarativeNetRequest;
   if (!extId || !dnr?.updateSessionRules) return;
 
   void Promise.resolve(
@@ -354,6 +393,11 @@ initPdfInterception();
 registerMangaBackgroundHandlers();
 registerAsrBackgroundHandlers();
 registerLocalLlmSessionRules();
+void loadConfig()
+  .then((cfg) => {
+    cachedSidePanelEnabled = cfg.sidePanel.enabled !== false;
+  })
+  .catch(() => undefined);
 const pageBadges = new PageBadgeController(actionApi());
 
 async function configuredRule(url: string): Promise<Rule> {
@@ -441,12 +485,44 @@ async function openSettingsTab(windowId?: number): Promise<{ opened: boolean }> 
   return { opened: true };
 }
 
-async function openConfiguredSidePanel(tabId: number): Promise<boolean> {
-  const config = await loadConfig();
-  if (config.sidePanel.enabled === false) return false;
+let cachedSidePanelEnabled: boolean | null = null;
+
+function tryOpenFirefoxSidebarSync(): boolean {
+  if (cachedSidePanelEnabled !== true) return false;
   const isMobileUa =
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  if (isMobileUa) return false;
+  const sidebar = sidebarActionApi();
+  if (!sidebar?.open) return false;
+  try {
+    void Promise.resolve(sidebar.open()).catch(() => {
+      void browser.tabs
+        .create({ url: browser.runtime.getURL("src/ui/sidepanel/index.html") })
+        .catch(() => undefined);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function openConfiguredSidePanel(tabId: number): Promise<boolean> {
+  const isMobileUa =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  const sidebar = !isMobileUa ? sidebarActionApi() : undefined;
+  const config = await loadConfig();
+  cachedSidePanelEnabled = config.sidePanel.enabled !== false;
+  if (!cachedSidePanelEnabled) return false;
+  if (sidebar?.open) {
+    try {
+      await sidebar.open();
+      return true;
+    } catch {
+      // Firefox requires a live user gesture for sidebarAction.open(); fall back to a tab.
+    }
+  }
   const api = sidePanelApi();
   if (!isMobileUa && api?.open) {
     try {
@@ -1151,7 +1227,10 @@ async function dispatchPageCommand(
   );
 }
 
-browser.commands.onCommand.addListener((command) => {
+browser.commands?.onCommand?.addListener((command) => {
+  if (command === "toggleSidePanel" && tryOpenFirefoxSidebarSync()) {
+    return;
+  }
   void routeExtensionCommand(command, {
     async getActiveTabId() {
       const [tab] = await browser.tabs.query({
@@ -1169,12 +1248,20 @@ browser.commands.onCommand.addListener((command) => {
       await openConfiguredSidePanel(tabId);
     },
     async isSidePanelEnabled() {
-      return (await loadConfig()).sidePanel.enabled !== false;
+      const enabled = (await loadConfig()).sidePanel.enabled !== false;
+      cachedSidePanelEnabled = enabled;
+      return enabled;
     },
   }).catch(() => undefined);
 });
 
-browser.contextMenus.onClicked.addListener((info, tab) => {
+browser.contextMenus?.onClicked?.addListener((info, tab) => {
+  if (
+    info.menuItemId === "imt-open-side-panel" &&
+    tryOpenFirefoxSidebarSync()
+  ) {
+    return;
+  }
   void routeContextMenuClick(info, tab, {
     sendControllerCommand: (tabId, command) =>
       dispatchPageCommand(command, tabId),
@@ -1201,15 +1288,18 @@ browser.runtime.onInstalled.addListener(() => {
       });
     }
     const config = await loadConfig();
+    cachedSidePanelEnabled = config.sidePanel.enabled !== false;
     await cleanupTranslationCache(config.cache.maxAgeDays);
     await sidePanelApi()?.setPanelBehavior({
       openPanelOnActionClick: false,
     });
-    await createContextMenus(
-      browser.contextMenus as unknown as Parameters<
-        typeof createContextMenus
-      >[0],
-    );
+    if (typeof browser.contextMenus?.create === "function") {
+      await createContextMenus(
+        browser.contextMenus as unknown as Parameters<
+          typeof createContextMenus
+        >[0],
+      );
+    }
     registerMangaContextMenu();
     registerLocalLlmSessionRules();
   })().catch((error: unknown) => {
@@ -1218,6 +1308,7 @@ browser.runtime.onInstalled.addListener(() => {
 });
 
 onConfigChange((config, previous) => {
+  cachedSidePanelEnabled = config.sidePanel.enabled !== false;
   if (config.manga.cpuThreads !== (previous?.manga.cpuThreads ?? 0)) {
     onMangaThreadsChanged(config.manga.cpuThreads);
   }

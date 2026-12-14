@@ -15,6 +15,7 @@ import {
 } from "../../../shared/manga-sites";
 import { sendToBackground } from "../../../shared/messages";
 import type { MangaUpscaleModel } from "../../../shared/types";
+import { createStyleEl, h, svgEl } from "../../render/dom-builder";
 import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
 import type { FeatureContext } from "../context";
 import {
@@ -646,10 +647,35 @@ function createImageSpinner(
     "pointer-events:none",
     "z-index:2147483645",
   ].join(";");
-  spinner.innerHTML =
-    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#d4846a" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.85s" repeatCount="indefinite"/></path></svg><span></span>';
-  const labelSpan = spinner.querySelector("span");
-  if (labelSpan) labelSpan.textContent = labelText || t("mangaPage.detecting");
+  const labelSpan = h("span", undefined, labelText || t("mangaPage.detecting"));
+  spinner.append(
+    svgEl(
+      "svg",
+      {
+        viewBox: "0 0 24 24",
+        width: 24,
+        height: 24,
+        fill: "none",
+        stroke: "#d4846a",
+        "stroke-width": "2.4",
+        "stroke-linecap": "round",
+      },
+      svgEl("circle", { cx: 12, cy: 12, r: 9, opacity: "0.25" }),
+      svgEl(
+        "path",
+        { d: "M21 12a9 9 0 0 0-9-9" },
+        svgEl("animateTransform", {
+          attributeName: "transform",
+          type: "rotate",
+          from: "0 12 12",
+          to: "360 12 12",
+          dur: "0.85s",
+          repeatCount: "indefinite",
+        }),
+      ),
+    ),
+    labelSpan,
+  );
   const mounted = helper.mountFixedImageSpinner(img, spinner, 92, 74);
   if (!mounted) {
     spinner.remove();
@@ -3724,8 +3750,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     ].join(";");
 
     const shadow = buttonHost.attachShadow({ mode: "open" });
-    shadow.innerHTML = `
-      <style>
+    const standaloneCss = `
         :host {
           color-scheme: light dark;
           font-family: system-ui, -apple-system, "PingFang SC", "Segoe UI", sans-serif;
@@ -3893,19 +3918,36 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           50% { box-shadow: 0 0 0 3.5px transparent; }
         }
         @media print { :host { display: none !important; } }
-      </style>
-      <div class="wrap">
-        <div class="dock" data-active="false">
-          <div class="slot">
-            <button class="m-btn" type="button" title="${t("floatBall.mangaTitle")}" aria-label="${t("floatBall.mangaAria")}" aria-pressed="false" data-busy="0">
-              <span class="m-label" aria-hidden="true">M</span>
-            </button>
-            <span class="m-dot" aria-hidden="true"></span>
-            <span class="m-badge" hidden></span>
-          </div>
-        </div>
-      </div>
-    `;
+      `;
+    shadow.append(
+      createStyleEl(standaloneCss),
+      h(
+        "div",
+        { class: "wrap" },
+        h(
+          "div",
+          { class: "dock", "data-active": "false" },
+          h(
+            "div",
+            { class: "slot" },
+            h(
+              "button",
+              {
+                class: "m-btn",
+                type: "button",
+                title: t("floatBall.mangaTitle"),
+                "aria-label": t("floatBall.mangaAria"),
+                "aria-pressed": "false",
+                "data-busy": "0",
+              },
+              h("span", { class: "m-label", "aria-hidden": "true" }, "M"),
+            ),
+            h("span", { class: "m-dot", "aria-hidden": "true" }),
+            h("span", { class: "m-badge", hidden: true }),
+          ),
+        ),
+      ),
+    );
 
     standaloneDockEl = shadow.querySelector<HTMLElement>(".dock");
     buttonEl = shadow.querySelector<HTMLButtonElement>(".m-btn");

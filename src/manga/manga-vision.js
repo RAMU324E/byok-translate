@@ -770,6 +770,10 @@
 
   function emitByokLog(level, tag, msg) {
     try {
+      if (typeof globalThis.__byokDirectLogSink === "function") {
+        globalThis.__byokDirectLogSink(level, tag, msg);
+        return;
+      }
       if (typeof chrome !== "undefined" && chrome?.runtime?.sendMessage) {
         const p = chrome.runtime.sendMessage({
           type: "byok_debug_log",

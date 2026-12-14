@@ -29,6 +29,7 @@ import type {
   TranslationMode,
 } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
+import { HostPermissionBanner } from "../shared/host-permissions";
 import { UsagePanel } from "./usage-panel";
 import {
   mergeGlossaryEntries,
@@ -355,6 +356,7 @@ export function Options(): preact.JSX.Element {
             </button>
           </div>
         </header>
+        <HostPermissionBanner />
         <div
           id={`panel-${activeTab}`}
           role="tabpanel"

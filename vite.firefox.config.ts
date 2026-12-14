@@ -1,6 +1,8 @@
 import { crx, type ManifestV3Export } from "@crxjs/vite-plugin";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type ConfigEnv, type Plugin } from "vite";
+import { build as viteBuild, defineConfig, type ConfigEnv, type Plugin } from "vite";
 
 import chromeManifest from "./src/manifest.ts";
 
@@ -21,7 +23,9 @@ function dedupeOrtWasmPlugin(): Plugin {
   };
 }
 
-export const FIREFOX_EXTENSION_ID = "bilingual-translator@local";
+export const FIREFOX_EXTENSION_ID = "byok-translate@ramu324e.github.io";
+export const FIREFOX_MIN_VERSION = "140.0";
+export const FIREFOX_ANDROID_MIN_VERSION = "142.0";
 
 interface ExtensionManifestLike {
   manifest_version: number;
@@ -125,6 +129,9 @@ export function transformFirefoxManifest(
   const currentGecko = isRecord(currentSettings.gecko)
     ? currentSettings.gecko
     : {};
+  const currentGeckoAndroid = isRecord(currentSettings.gecko_android)
+    ? currentSettings.gecko_android
+    : {};
   const sidePanelPath = getSidePanelPath(manifest);
   const convertedBackground = firefoxBackground(background);
 
@@ -134,11 +141,16 @@ export function transformFirefoxManifest(
     browser_specific_settings: {
       ...currentSettings,
       gecko: {
+        strict_min_version: FIREFOX_MIN_VERSION,
         ...currentGecko,
         id: FIREFOX_EXTENSION_ID,
         data_collection_permissions: {
           required: ["websiteContent"],
         },
+      },
+      gecko_android: {
+        strict_min_version: FIREFOX_ANDROID_MIN_VERSION,
+        ...currentGeckoAndroid,
       },
     },
     ...(sidePanelPath
@@ -161,22 +173,145 @@ async function resolveChromeManifest(
   return resolved as unknown as ExtensionManifestLike;
 }
 
+/**
+ * CRXJS emits an async dynamic `import(chrome.runtime.getURL(...))` loader for
+ * content scripts, which Firefox 162+ blocks on strict CSP / Trusted Types pages
+ * (e.g. YouTube). Build `src/content/index.ts` as a self-contained classic IIFE
+ * in `dist-firefox/content-script.js` and point the Firefox manifest directly at it.
+ */
+function firefoxStandaloneContentPlugin(): Plugin {
+  const rootDir = fileURLToPath(new URL(".", import.meta.url));
+  let outDir = path.join(rootDir, "dist-firefox");
+  const entryPath = path.join(rootDir, "src/content/index.ts");
+
+  return {
+    name: "firefox-standalone-content-iife",
+    configResolved(resolved) {
+      outDir = path.resolve(resolved.root, resolved.build.outDir);
+    },
+    async closeBundle() {
+      const manifestPath = path.join(outDir, "manifest.json");
+      if (!fs.existsSync(manifestPath)) return;
+
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+        content_scripts?: Array<{ js?: string[] }>;
+        web_accessible_resources?: Array<{ matches: string[]; resources: string[] }>;
+      };
+
+      const oldLoaderFiles = new Set<string>();
+      for (const cs of manifest.content_scripts ?? []) {
+        for (const jsFile of cs.js ?? []) {
+          if (jsFile.includes("index.ts-loader")) {
+            oldLoaderFiles.add(jsFile);
+          }
+        }
+      }
+
+      await viteBuild({
+        configFile: false,
+        root: rootDir,
+        logLevel: "warn",
+        define: {
+          __TARGET_BROWSER__: JSON.stringify("firefox"),
+        },
+        plugins: [
+          {
+            name: "resolve-main-world-script-path",
+            enforce: "pre",
+            resolveId(id) {
+              if (
+                id.endsWith("main-world?script&iife") ||
+                id.endsWith("main-world.ts?script&iife")
+              ) {
+                return "\0byok-main-world-path";
+              }
+              return null;
+            },
+            load(id) {
+              if (id === "\0byok-main-world-path") {
+                return 'export default "src/content/features/subtitle/main-world.js";';
+              }
+              return null;
+            },
+          },
+        ],
+        build: {
+          outDir,
+          emptyOutDir: false,
+          copyPublicDir: false,
+          minify: true,
+          lib: {
+            entry: entryPath,
+            formats: ["iife"],
+            name: "ByokContentScript",
+            fileName: () => "content-script.js",
+          },
+          rollupOptions: {
+            output: {
+              inlineDynamicImports: true,
+            },
+          },
+        },
+      });
+
+      for (const cs of manifest.content_scripts ?? []) {
+        if (cs.js?.some((f) => f.includes("index.ts-loader"))) {
+          cs.js = ["content-script.js"];
+        }
+      }
+
+      if (Array.isArray(manifest.web_accessible_resources)) {
+        const keepPatterns = new Set([
+          "src/pdf/index.html",
+          "icons/*",
+          "src/content/features/subtitle/main-world.js",
+        ]);
+        manifest.web_accessible_resources = manifest.web_accessible_resources
+          .map((entry) => ({
+            ...entry,
+            resources: entry.resources.filter((r) => keepPatterns.has(r)),
+          }))
+          .filter((entry) => entry.resources.length > 0);
+      }
+
+      fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+      for (const rel of oldLoaderFiles) {
+        const full = path.join(outDir, rel);
+        if (fs.existsSync(full)) fs.rmSync(full, { force: true });
+      }
+      const assetsDir = path.join(outDir, "assets");
+      if (fs.existsSync(assetsDir)) {
+        for (const name of fs.readdirSync(assetsDir)) {
+          if (/^index\.ts-[A-Za-z0-9_-]+\.js$/.test(name)) {
+            fs.rmSync(path.join(assetsDir, name), { force: true });
+          }
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig(async (env) => {
   const sourceManifest = await resolveChromeManifest(env);
   const sidePanelPath = getSidePanelPath(sourceManifest);
   const manifest = transformFirefoxManifest(sourceManifest);
 
   return {
+    define: {
+      __TARGET_BROWSER__: JSON.stringify("firefox"),
+    },
     plugins: [
       crx({
         browser: "firefox",
         manifest: manifest as unknown as ManifestV3Export,
       }),
       dedupeOrtWasmPlugin(),
+      firefoxStandaloneContentPlugin(),
     ],
     build: {
       outDir: "dist-firefox",
-      emptyOutDir: false,
+      emptyOutDir: true,
       rollupOptions: {
         input: {
           pdf: fileURLToPath(new URL("./src/pdf/index.html", import.meta.url)),

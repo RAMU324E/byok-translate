@@ -985,4 +985,20 @@ describe("Popup", () => {
     expect(await screen.findByText(/已超分\s*0\s*页/)).not.toBeNull();
     expect(screen.queryByText(/已超分\s*8\s*页/)).toBeNull();
   });
+
+  it("opens Firefox native sidebarAction synchronously when available", async () => {
+    const sidebarOpen = vi.fn(async () => undefined);
+    (browserMock as Record<string, unknown>).sidebarAction = { open: sidebarOpen };
+    try {
+      render(<Popup />);
+      const textBtn = await screen.findByRole("button", { name: "文本" });
+      fireEvent.click(textBtn);
+      await vi.waitFor(() => {
+        expect(sidebarOpen).toHaveBeenCalledTimes(1);
+      });
+      expect(browserMock.tabs.create).not.toHaveBeenCalled();
+    } finally {
+      delete (browserMock as Record<string, unknown>).sidebarAction;
+    }
+  });
 });

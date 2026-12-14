@@ -16,6 +16,7 @@ import type {
   TranslationMode,
 } from "../../shared/types";
 import { Button, Select, Toggle } from "../shared/components";
+import { HostPermissionBanner } from "../shared/host-permissions";
 import {
   currentUiLocale,
   languageName,
@@ -663,6 +664,16 @@ export function Popup(): preact.JSX.Element {
         </div>
       </header>
 
+      <HostPermissionBanner
+        compact
+        onGranted={() => {
+          setToggleError(false);
+          if (activeTab.id !== undefined) {
+            void refreshMangaState(activeTab.id);
+          }
+        }}
+      />
+
       <div class="popup-primary-actions">
         <Button
           variant="primary"
@@ -1180,6 +1191,26 @@ async function openSidePanel(tabId: number | undefined): Promise<void> {
   ) {
     await openExtensionPage(sidePanelFallbackPath(tabId));
     return;
+  }
+
+  const sidebarAction =
+    (
+      browser as unknown as {
+        sidebarAction?: { open?: () => Promise<void> };
+      }
+    ).sidebarAction ??
+    (
+      globalThis as unknown as {
+        browser?: { sidebarAction?: { open?: () => Promise<void> } };
+      }
+    ).browser?.sidebarAction;
+  if (typeof sidebarAction?.open === "function") {
+    try {
+      await sidebarAction.open();
+      return;
+    } catch {
+      // Fall through to opening as an extension tab.
+    }
   }
 
   const chromeApi = (

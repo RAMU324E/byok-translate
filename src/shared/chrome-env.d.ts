@@ -1,4 +1,6 @@
 /* Minimal ambient declarations for MV3 chrome.* APIs not covered by webextension-polyfill. */
+declare const __TARGET_BROWSER__: "chrome" | "firefox";
+
 declare namespace chrome {
   namespace runtime {
     const lastError: { message?: string } | undefined;

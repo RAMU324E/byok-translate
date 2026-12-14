@@ -336,6 +336,64 @@ export function purgeBgMangaMemoryCache(maxAgeMs = 0): void {
   }
 }
 
+interface InProcessMangaRuntime {
+  dispatchMangaRuntimeMessage(msg: unknown): Promise<unknown> | null;
+  retireInProcessMangaRuntime(): Promise<void>;
+}
+
+let inProcessRuntimePromise: Promise<InProcessMangaRuntime> | null = null;
+let inProcessRuntimeLoaderOverride: (() => Promise<InProcessMangaRuntime>) | null = null;
+
+export function __setInProcessMangaRuntimeForTest(
+  loader: (() => Promise<InProcessMangaRuntime>) | null,
+): void {
+  inProcessRuntimeLoaderOverride = loader;
+  inProcessRuntimePromise = null;
+}
+
+function installInProcessLogSink(): void {
+  (
+    globalThis as unknown as {
+      __byokDirectLogSink?: (level: string, tag: string, msg: string) => void;
+    }
+  ).__byokDirectLogSink = (level, tag, msg) => {
+    const normalizedLevel =
+      level === "warn" || level === "error" ? level : "info";
+    void appendByokLog(normalizedLevel, String(tag || "manga"), String(msg || ""));
+  };
+}
+
+function loadInProcessMangaRuntime(): Promise<InProcessMangaRuntime> {
+  if (inProcessRuntimeLoaderOverride) {
+    installInProcessLogSink();
+    if (!inProcessRuntimePromise) {
+      inProcessRuntimePromise = inProcessRuntimeLoaderOverride().catch((err) => {
+        inProcessRuntimePromise = null;
+        throw err;
+      });
+    }
+    return inProcessRuntimePromise;
+  }
+  if (__TARGET_BROWSER__ === "firefox") {
+    installInProcessLogSink();
+    if (!inProcessRuntimePromise) {
+      inProcessRuntimePromise = import("../offscreen/runtime").catch((err) => {
+        inProcessRuntimePromise = null;
+        throw err;
+      });
+    }
+    return inProcessRuntimePromise;
+  }
+  return Promise.reject(
+    new Error("In-process manga runtime is unavailable on this browser target"),
+  );
+}
+
+function useInProcessMangaRuntime(): boolean {
+  if (inProcessRuntimeLoaderOverride) return true;
+  return __TARGET_BROWSER__ === "firefox";
+}
+
 let offscreenCreating: Promise<void> | null = null;
 let offscreenClosing: Promise<void> | null = null;
 let offscreenJustCreated = false;
@@ -361,12 +419,26 @@ export function onMangaThreadsChanged(threads: Config["manga"]["cpuThreads"]): v
 function retireMangaRuntime(): void {
   clearOffscreenIdleTimer();
   retireWhenIdle = offscreenInFlightCount > 0 || Boolean(offscreenCreating);
-  if (retireWhenIdle || offscreenClosing || !chrome.offscreen?.closeDocument) return;
-  offscreenClosing = chrome.offscreen.closeDocument()
-    .catch(() => undefined)
-    .finally(() => {
-      offscreenClosing = null;
-    });
+  if (retireWhenIdle || offscreenClosing) return;
+  if (useInProcessMangaRuntime()) {
+    const runtimePromise = inProcessRuntimePromise;
+    if (!runtimePromise) return;
+    offscreenClosing = runtimePromise
+      .then((runtime) => runtime.retireInProcessMangaRuntime())
+      .catch(() => undefined)
+      .finally(() => {
+        offscreenClosing = null;
+      });
+    return;
+  }
+  if (__TARGET_BROWSER__ !== "firefox") {
+    if (!chrome.offscreen?.closeDocument) return;
+    offscreenClosing = chrome.offscreen.closeDocument()
+      .catch(() => undefined)
+      .finally(() => {
+        offscreenClosing = null;
+      });
+  }
 }
 
 function scheduleOffscreenIdleClose(): void {
@@ -383,6 +455,12 @@ export async function ensureOffscreenDocument(): Promise<void> {
   if (offscreenClosing) {
     await offscreenClosing;
   }
+  if (useInProcessMangaRuntime()) {
+    await loadInProcessMangaRuntime();
+    return;
+  }
+  if (__TARGET_BROWSER__ === "firefox") return;
+
   const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
   const runtimeAny = chrome.runtime as unknown as {
     getContexts?: (filter: {
@@ -435,6 +513,16 @@ async function sendOffscreenMessage<T>(
   offscreenInFlightCount++;
   clearOffscreenIdleTimer();
   try {
+    if (useInProcessMangaRuntime()) {
+      if (offscreenClosing) {
+        await offscreenClosing;
+      }
+      const runtime = await loadInProcessMangaRuntime();
+      const handled = runtime.dispatchMangaRuntimeMessage(payload);
+      if (!handled) return undefined;
+      return (await handled) as T | undefined;
+    }
+
     await ensureOffscreenDocument();
     const maxAttempts = offscreenJustCreated ? 3 : 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -678,7 +766,28 @@ async function installDynamicRefererRule(
       dynamicDnrHostMap.set(imgHost, ruleId);
       dynamicDnrIdToHost.set(ruleId, imgHost);
     }
-    const extId = (chrome.runtime as unknown as { id?: string } | undefined)?.id;
+    let initiatorHost: string | undefined;
+    try {
+      const originUrl =
+        chrome.runtime?.getURL?.("/") ?? browser.runtime?.getURL?.("/");
+      if (originUrl && originUrl.startsWith("moz-extension://")) {
+        initiatorHost = new URL(originUrl).hostname || undefined;
+      }
+    } catch {
+      initiatorHost = undefined;
+    }
+    if (!initiatorHost) {
+      initiatorHost = (chrome.runtime as unknown as { id?: string } | undefined)?.id;
+    }
+    if (!initiatorHost) {
+      try {
+        const originUrl =
+          chrome.runtime?.getURL?.("/") ?? browser.runtime?.getURL?.("/");
+        initiatorHost = originUrl ? new URL(originUrl).hostname || undefined : undefined;
+      } catch {
+        initiatorHost = undefined;
+      }
+    }
     await chrome.declarativeNetRequest.updateSessionRules({
       removeRuleIds: [ruleId],
       addRules: [
@@ -686,23 +795,19 @@ async function installDynamicRefererRule(
           id: ruleId,
           priority: 2,
           action: {
-            type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+            type: "modifyHeaders",
             requestHeaders: [
               {
                 header: "Referer",
-                operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+                operation: "set",
                 value: cleanReferer,
               },
             ],
           },
           condition: {
             urlFilter: `||${imgHost}/`,
-            ...(extId ? { initiatorDomains: [extId] } : {}),
-            resourceTypes: [
-              chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-              chrome.declarativeNetRequest.ResourceType.IMAGE,
-              chrome.declarativeNetRequest.ResourceType.OTHER,
-            ],
+            ...(initiatorHost ? { initiatorDomains: [initiatorHost] } : {}),
+            resourceTypes: ["xmlhttprequest", "image", "other"],
           },
         },
       ],

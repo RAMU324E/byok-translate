@@ -598,4 +598,203 @@ describe("manga-service background cache & in-flight deduplication", () => {
     const rNormal = await pNormal;
     expect(rNormal.dataUrl).toBe("data:image/webp;base64,NORMAL_DONE");
   });
+
+  it("runs manga translate, upscale, probe, purge, and deferred idle retirement via in-process runtime without chrome.offscreen", async () => {
+    const createDocument = vi.fn(async () => undefined);
+    (globalThis as unknown as { chrome: Record<string, unknown> }).chrome = {
+      ...(globalThis as unknown as { chrome: Record<string, unknown> }).chrome,
+      offscreen: undefined,
+    };
+
+    const mod = await import("./manga-service");
+    let resolveInFlight!: (res: unknown) => void;
+    const retireInProcessMangaRuntime = vi.fn(async () => undefined);
+    const dispatchMangaRuntimeMessage = vi.fn((msg: unknown) => {
+      const typed = msg as { type?: string };
+      if (typed.type === "byok_offscreen_translate_manga") {
+        return new Promise((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      if (typed.type === "byok_offscreen_probe_upscale") {
+        return Promise.resolve({ ok: true, webgpuAvailable: false, autoThreads: 2 });
+      }
+      if (typed.type === "byok_offscreen_upscale_manga") {
+        return Promise.resolve({
+          ok: true,
+          upscaled: true,
+          scale: 2,
+          dataUrl: "data:image/webp;base64,FF_UPSCALED",
+          effectiveModel: "artcnn-c4f32",
+          backend: "wasm",
+        });
+      }
+      if (typed.type === "byok_offscreen_purge_manga_cache") {
+        return Promise.resolve({ ok: true, removed: 4 });
+      }
+      return null;
+    });
+
+    mod.__setInProcessMangaRuntimeForTest(async () => ({
+      dispatchMangaRuntimeMessage,
+      retireInProcessMangaRuntime,
+    }));
+
+    try {
+      // 1. Translate runs in-process and defers thread-change retirement until idle
+      const pendingTranslate = dispatch({
+        type: "byok_translate_manga_image",
+        imageUrl: "https://ff.test/p1.jpg",
+        imageDataUrl: "data:image/png;base64,FF_ORIG",
+        pageUrl: "https://ff.test/ch1",
+        pageOrder: 1,
+      });
+      await vi.waitFor(() =>
+        expect(dispatchMangaRuntimeMessage).toHaveBeenCalledTimes(1),
+      );
+      mod.onMangaThreadsChanged(2);
+      expect(retireInProcessMangaRuntime).not.toHaveBeenCalled();
+
+      resolveInFlight({
+        ok: true,
+        dataUrl: "data:image/webp;base64,FF_DONE",
+        translatedCount: 3,
+      });
+      const trRes = await pendingTranslate;
+      expect(trRes).toMatchObject({
+        ok: true,
+        dataUrl: "data:image/webp;base64,FF_DONE",
+      });
+      await vi.waitFor(() =>
+        expect(retireInProcessMangaRuntime).toHaveBeenCalledTimes(1),
+      );
+
+      // 2. Probe, upscale, and purge all route through in-process runtime without chrome.offscreen
+      const extSender = {
+        url: "chrome-extension://test/options.html",
+      } as unknown as { tab?: { id?: number; url?: string; incognito?: boolean } };
+      const probeRes = await dispatch(
+        { type: "byok_probe_upscale_runtime" },
+        extSender,
+      );
+      expect(probeRes).toMatchObject({ ok: true, webgpuAvailable: false, autoThreads: 2 });
+
+      const upRes = await dispatch(
+        {
+          type: "byok_upscale_manga_image",
+          imageUrl: "https://ff.test/p2.jpg",
+          imageDataUrl: "data:image/png;base64,FF_ORIG2",
+          upscaleModel: "artcnn-c4f32",
+        },
+        extSender,
+      );
+      expect(upRes).toMatchObject({
+        ok: true,
+        upscaled: true,
+        dataUrl: "data:image/webp;base64,FF_UPSCALED",
+      });
+
+      const purgeRes = await dispatch({ type: "byok_purge_manga_cache", maxAgeMs: 0 });
+      expect(purgeRes).toMatchObject({ ok: true, removed: 4 });
+
+      expect(createDocument).not.toHaveBeenCalled();
+      expect(offscreenSendMock).not.toHaveBeenCalled();
+
+      // 3. Direct in-process log sink routes manga-vision logs to appendByokLog
+      const { appendByokLog } = await import("../shared/byok-debug");
+      vi.mocked(appendByokLog).mockClear();
+      const sink = (
+        globalThis as unknown as {
+          __byokDirectLogSink?: (level: string, tag: string, msg: string) => void;
+        }
+      ).__byokDirectLogSink;
+      expect(typeof sink).toBe("function");
+      sink?.("warn", "manga:vlm", "firefox in-process retry");
+      expect(appendByokLog).toHaveBeenCalledWith(
+        "warn",
+        "manga:vlm",
+        "firefox in-process retry",
+      );
+    } finally {
+      mod.__setInProcessMangaRuntimeForTest(null);
+      delete (globalThis as unknown as { __byokDirectLogSink?: unknown })
+        .__byokDirectLogSink;
+    }
+  });
+
+  it("uses Firefox moz-extension UUID hostname and string DNR literals without Chrome enum constants", async () => {
+    const updateSessionRules = vi.fn<
+      (opts: {
+        removeRuleIds?: number[];
+        addRules?: Array<{
+          action?: {
+            type?: string;
+            requestHeaders?: Array<{ header?: string; operation?: string; value?: string }>;
+          };
+          condition?: { initiatorDomains?: string[]; resourceTypes?: string[] };
+        }>;
+      }) => Promise<void>
+    >(async () => undefined);
+
+    (globalThis as unknown as { chrome: Record<string, unknown> }).chrome = {
+      ...(globalThis as unknown as { chrome: Record<string, unknown> }).chrome,
+      runtime: {
+        ...((globalThis as unknown as { chrome: { runtime: Record<string, unknown> } }).chrome
+          .runtime),
+        id: "byok-translate@ramu324e.github.io",
+        getURL: (p: string) =>
+          `moz-extension://12345678-aaaa-bbbb-cccc-1234567890ab/${p.replace(/^\/+/, "")}`,
+      },
+      // Firefox exposes updateSessionRules without Chrome's RuleActionType/HeaderOperation enum objects
+      declarativeNetRequest: {
+        updateSessionRules,
+      },
+    };
+
+    const mod = await import("./manga-service");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        headers: new Headers(),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/jpeg" }),
+        blob: async () =>
+          ({
+            type: "image/jpeg",
+            size: 3,
+            arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+          }) as unknown as Blob,
+      } as Response);
+
+    try {
+      const dataUrl = await mod.fetchImageWithAntiHotlink(
+        "https://hotlink-ff.test/page1.jpg",
+        "https://reader-ff.test/chapter/1",
+      );
+      expect(dataUrl).toMatch(/^data:image\/jpeg;base64,/);
+      expect(updateSessionRules).toHaveBeenCalledTimes(1);
+      const rule = updateSessionRules.mock.calls[0]?.[0]?.addRules?.[0];
+      expect(rule?.action?.type).toBe("modifyHeaders");
+      expect(rule?.action?.requestHeaders?.[0]).toEqual({
+        header: "Referer",
+        operation: "set",
+        value: "https://reader-ff.test/",
+      });
+      expect(rule?.condition?.initiatorDomains).toEqual([
+        "12345678-aaaa-bbbb-cccc-1234567890ab",
+      ]);
+      expect(rule?.condition?.resourceTypes).toEqual([
+        "xmlhttprequest",
+        "image",
+        "other",
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

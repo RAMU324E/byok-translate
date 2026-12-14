@@ -5,6 +5,7 @@ import {
   runAssistant,
   type AssistantClient,
 } from "../../../shared/k-assistant";
+import { createStyleEl, h } from "../../render/dom-builder";
 import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
 import type { FeatureContext } from "../context";
 import { withKDefaults } from "../../../shared/k-types";
@@ -68,30 +69,64 @@ export function openAiWritingModal(
   host.dataset.theme = config.uiTheme ?? "system";
   host.style.cssText = "position:fixed;inset:0;z-index:2147483647";
   const shadow = host.attachShadow({ mode: "open" });
-  shadow.innerHTML = `
-    <style>${modalStyles}</style>
-    <div class="backdrop">
-      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="imt-writing-title">
-        <header>
-          <h2 id="imt-writing-title"></h2>
-          <button class="close" type="button" data-command="close" aria-label="${t("common.close")}">×</button>
-        </header>
-        <label class="field"><span data-label="source"></span><textarea class="source"></textarea></label>
-        <div class="actions" role="tablist"></div>
-        <label class="field"><span data-label="prompt"></span><textarea class="prompt"></textarea></label>
-        <button class="run" type="button" data-command="run"></button>
-        <p class="status" role="status"></p>
-        <section class="result-wrap" hidden>
-          <h3></h3>
-          <div class="result" aria-live="polite"></div>
-          <footer>
-            <button type="button" data-command="copy"></button>
-            <button type="button" data-command="insert"></button>
-          </footer>
-        </section>
-      </section>
-    </div>
-  `;
+  shadow.append(
+    createStyleEl(modalStyles),
+    h(
+      "div",
+      { class: "backdrop" },
+      h(
+        "section",
+        {
+          class: "modal",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-labelledby": "imt-writing-title",
+        },
+        h(
+          "header",
+          undefined,
+          h("h2", { id: "imt-writing-title" }),
+          h(
+            "button",
+            {
+              class: "close",
+              type: "button",
+              "data-command": "close",
+              "aria-label": t("common.close"),
+            },
+            "×",
+          ),
+        ),
+        h(
+          "label",
+          { class: "field" },
+          h("span", { "data-label": "source" }),
+          h("textarea", { class: "source" }),
+        ),
+        h("div", { class: "actions", role: "tablist" }),
+        h(
+          "label",
+          { class: "field" },
+          h("span", { "data-label": "prompt" }),
+          h("textarea", { class: "prompt" }),
+        ),
+        h("button", { class: "run", type: "button", "data-command": "run" }),
+        h("p", { class: "status", role: "status" }),
+        h(
+          "section",
+          { class: "result-wrap", hidden: true },
+          h("h3"),
+          h("div", { class: "result", "aria-live": "polite" }),
+          h(
+            "footer",
+            undefined,
+            h("button", { type: "button", "data-command": "copy" }),
+            h("button", { type: "button", "data-command": "insert" }),
+          ),
+        ),
+      ),
+    ),
+  );
 
   const title = shadow.querySelector<HTMLHeadingElement>("h2")!;
   const source = shadow.querySelector<HTMLTextAreaElement>(".source")!;

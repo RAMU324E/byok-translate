@@ -10,4 +10,5 @@ native-asr/com.immersive.byok.asr.json
 native-asr/yt-asr-host.bat
 *.zip
 *.crx
+*.xpi
 .keys/
