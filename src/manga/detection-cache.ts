@@ -2,7 +2,7 @@ import { TranslationCache, type TranslationCacheKey } from "../background/cache"
 import type { DetectedBox } from "./detector";
 
 // Bump when the model, thresholds, sliding windows or NMS change.
-const DETECTOR_REVISION = "detector-v4-s-int8:0.35:tiles-v1";
+const DETECTOR_REVISION = "detector-v4-s-int8:0.35:tiles-v1:rows-v2";
 const cache = new TranslationCache({
   databaseName: "byok-manga-detection",
   maxEntries: 200,
@@ -23,8 +23,9 @@ async function detectionKey(imageDataUrl: string): Promise<TranslationCacheKey> 
 
 // Order purges after already-started writes without serializing inference.
 function enqueueWrite(write: () => Promise<void>): Promise<void> {
-  writes = writes.then(write).catch(() => undefined);
-  return writes;
+  const pending = writes.then(write);
+  writes = pending.catch(() => undefined);
+  return pending;
 }
 
 export async function detectWithCache(
@@ -54,7 +55,7 @@ export async function detectWithCache(
   if (boxes.length && startGeneration === generation) {
     await enqueueWrite(() =>
       cache.set(key, { text: JSON.stringify(boxes), ts: Date.now() }),
-    );
+    ).catch(() => undefined);
   }
   return boxes;
 }

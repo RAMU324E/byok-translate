@@ -15,6 +15,8 @@ export interface DetectedBox {
   probability: number;
   area: number;
   bounding: [number, number, number, number];
+  recoveredRow?: boolean;
+  rowAnchor?: number;
 }
 
 const INPUT_SIZE = 640;
@@ -126,6 +128,66 @@ export function nmsBoxes(
   return kept;
 }
 
+// Repeated headings and list rows can fall below the free-text threshold.
+// Use only original detections as anchors. Never let a weak box displace one.
+export function recoverAlignedRows(
+  kept: DetectedBox[],
+  candidates: DetectedBox[],
+  w: number,
+  h: number,
+  rgb: Float32Array,
+): DetectedBox[] {
+  if (!candidates.length || kept.length > 10) return kept;
+  const anchors = kept.filter(({ label, bounding: [, , bw, bh] }) =>
+    label === 2 && bw >= 0.3 * w && bw >= 4 * bh,
+  );
+  if (anchors.length < 2) return kept;
+
+  const plane = INPUT_SIZE * INPUT_SIZE;
+  const result = [...kept];
+  for (const row of candidates.sort((a, b) => b.probability - a.probability)) {
+    const [x, y, bw, bh] = row.bounding;
+    const aligned = anchors.find(({ bounding: [ax, ay, aw, ah] }) =>
+      Math.abs(ax - x) <= Math.min(aw, bw) * 0.05 &&
+      Math.min(aw, bw) >= Math.max(aw, bw) * 0.85 &&
+      Math.min(ah, bh) >= Math.max(ah, bh) * 0.7 &&
+      Math.abs(ay - y) <= Math.max(ah, bh) * 3,
+    );
+    if (!aligned || result.some((b) => calcIoU(b.bounding, row.bounding) > 0)) continue;
+
+    // Reuse the detector input. Require broken strokes across the row, not
+    // just blank paper, sparse grid lines or one isolated illustration.
+    const left = Math.round(x * INPUT_SIZE / w);
+    const right = Math.round((x + bw) * INPUT_SIZE / w);
+    const top = Math.round(y * INPUT_SIZE / h);
+    const bottom = Math.round((y + bh) * INPUT_SIZE / h);
+    if (bottom - top < 8) continue;
+    let textLines = 0;
+    for (let py = top; py < bottom; py++) {
+      let runs = 0;
+      let dark = false;
+      let first = right;
+      let last = left;
+      for (let px = left; px < right; px++) {
+        const i = py * INPUT_SIZE + px;
+        const ink = rgb[i]! + rgb[i + plane]! + rgb[i + 2 * plane]! < 1.5;
+        if (ink && !dark) {
+          if (runs === 0) first = px;
+          last = px;
+          runs++;
+        }
+        dark = ink;
+      }
+      if (runs >= (right - left) / 24 && last - first >= (right - left) * 0.6) textLines++;
+    }
+    // Uniform stripes or halftone fill the entire height, unlike separate glyphs.
+    if (textLines < (bottom - top) / 3 || textLines > (bottom - top) * 0.85) continue;
+    result.push({ ...row, recoveredRow: true, rowAnchor: kept.indexOf(aligned) });
+    if (result.length >= kept.length + 2) break;
+  }
+  return result;
+}
+
 export async function detectTextBoxes(
   sourceCanvas: HTMLCanvasElement,
   baseThreshold = 0.35,
@@ -151,6 +213,7 @@ export async function detectTextBoxes(
 
   const plane = INPUT_SIZE * INPUT_SIZE;
   const f32 = new Float32Array(3 * plane);
+  const rowCandidates: DetectedBox[] = [];
 
   const runTile = async (
     winY: number,
@@ -226,7 +289,13 @@ export async function detectTextBoxes(
         const freeThr = bw * bh >= 2000 || Math.max(bw, bh) >= 80 ? 0.36 : 0.48;
         const thr =
           lbl === 2 ? Math.max(baseThreshold, freeThr) : Math.max(baseThreshold, 0.35);
-        if (score < thr) continue;
+        if (score < thr) {
+          if (isTop && isBot && baseThreshold <= 0.35 && lbl === 2 && score >= 0.16 &&
+            bw >= 0.3 * w && bw >= 4 * bh) {
+            rowCandidates.push({ label: lbl, probability: score, area: bw * bh, bounding: [lx1, ly1, bw, bh] });
+          }
+          continue;
+        }
 
         const edgeClipped =
           (!isTop && ly1 <= 12) || (!isBot && ly2 >= winH - 12);
@@ -302,5 +371,5 @@ export async function detectTextBoxes(
     tileCanvas.width = 0;
     tileCanvas.height = 0;
   }
-  return nmsBoxes(collected, 0.35);
+  return recoverAlignedRows(nmsBoxes(collected, 0.35), rowCandidates, w, h, f32);
 }

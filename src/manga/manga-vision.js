@@ -415,25 +415,21 @@
     visionCacheGeneration++;
     chapterMemories.clear();
     const db = await openVisionCacheDb();
-    if (!db) return { ok: true, removed: 0 };
+    if (!db) return { ok: false, removed: 0, error: "Manga vision cache unavailable" };
     const cutoff = maxAgeMs > 0 ? Date.now() - maxAgeMs : 0;
     return new Promise((resolve) => {
-      let settled = false;
       let removed = 0;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve({ ok: true, removed });
-      };
+      const fail = () => resolve({ ok: false, removed: 0, error: "Manga vision cache purge failed" });
       try {
         const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.oncomplete = () => resolve({ ok: true, removed });
+        tx.onerror = fail;
+        tx.onabort = fail;
         const store = tx.objectStore(IDB_STORE);
         if (cutoff <= 0) {
           const countReq = store.count();
-          countReq.onsuccess = () => {
-            removed = countReq.result || 0;
-            store.clear();
-          };
+          countReq.onsuccess = () => { removed = countReq.result || 0; };
+          store.clear();
         } else {
           const curReq = store.openCursor();
           curReq.onsuccess = () => {
@@ -447,11 +443,8 @@
             cursor.continue();
           };
         }
-        tx.oncomplete = done;
-        tx.onerror = done;
-        tx.onabort = done;
       } catch (_) {
-        done();
+        fail();
       }
     });
   }
@@ -475,13 +468,13 @@
 1. 逐一核对图2各编号框内的真实文字，绝不臆造未出现的句子；若某框内仅为空白背景、建筑线条，或被刻意涂糊/马赛克/乱码笔触省略的不可辨认假字（如资料卡小字），必须输出 #编号 [H]: NONE ||| NONE，严禁编造省略号句子。
 2. 准确标注每框原文排版方向：竖排（从上到下、先右列后左列）标 [V]，横排（从左到右、从上到下，如手机短信/邮件/网页正文/新闻标题/招牌/英文/韩文）标 [H]。注意日语促音「ッ」在句尾表示语气停顿或呐喊（如「ッッ」），切勿误认成人名「ツ君」。
 3. 译文须达到专业汉化组嵌字水准：结合人物神态、身份关系与画面氛围（呐喊、低语、吐槽、调侃、内心独白、战吼），用自然精炼、口语鲜活的${targetLang}表达，贴合说话人语气并告别书面翻译腔。只输出唯一最契合语境的最终台词：【严禁】夹带括号注释、同义替换、原词标注或译者注（如严禁写“达令（亲爱的）”“（注：……）”）。普通对话、旁白与连续段落必须合并为连贯一句，【严禁】为模仿原图换行在句中插入“/”、“／”或“|”；仅当框内为相互独立的多条列表、直播弹幕、评论或聊天条目时，才用 <br> 隔开每一条。
-4. 当本页指令允许补充 @EXTRA 且图1完整画面中确有【未被任何红框标出的重要大字标题、徽章或无框台词】（不含纯装饰背景拟声词）时，才以 @EXTRA [x,y,w,h] [H或V]: 原文 ||| 译文 补充输出；x,y,w,h 须严格对应图1完整原图的千分比整数坐标(0~1000)，严禁重复输出红框内已有内容；若本页指令要求不要输出 @EXTRA，则严禁输出任何 @EXTRA 行。${glossaryHint}
+4. 当本页指令允许补充 @EXTRA 且图1完整画面中确有【未被任何红框标出的清晰标题、独立小标题、列表说明行、徽章或无框台词】（不含纯装饰背景拟声词）时，才以 @EXTRA [x,y,w,h] [H或V]: 原文 ||| 译文 补充输出；x,y,w,h 须严格对应图1完整原图的千分比整数坐标(0~1000)，严禁重复输出红框内已有内容；若本页指令要求不要输出 @EXTRA，则严禁输出任何 @EXTRA 行。${glossaryHint}
 5. 严格按以下格式逐行输出（不要输出多余解释或代码块）：
 #1 [V]: 原文 ||| 译文
 #2 [H]: 原文 ||| 译文
 @EXTRA [x,y,w,h] [H]: 原文 ||| 译文（仅当允许补充且图1确有漏框重要文字时输出）`;
 
-    const userPrompt = `本页共检测出 ${count} 个编号框（#1 ~ #${count}），请严格逐一对应图1与图2输出 #1 ~ #${count} 的识别与译文${allowExtra ? "（确有漏框重要大字时再补 @EXTRA）" : "（本次不要输出 @EXTRA）"}。${memoryHint}`;
+    const userPrompt = `本页共检测出 ${count} 个编号框（#1 ~ #${count}），请严格逐一对应图1与图2输出 #1 ~ #${count} 的识别与译文${allowExtra ? "（检查图1有无漏框的小标题或说明行，确有漏框重要文字时再补 @EXTRA）" : "（本次不要输出 @EXTRA）"}。${memoryHint}`;
     return { systemPrompt, userPrompt };
   }
 
@@ -1385,7 +1378,7 @@
         /^@?EXTRA\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\](?:\s*[\[(]?\s*([HV]|horizontal|vertical)\s*[\])]?)?\s*[:：.]?\s*(.+)$/i
       );
       if (ex) {
-        if (!allowExtra && batchOrdered.length > 0) continue;
+        if (!curAllowExtra && batchOrdered.length > 0) continue;
         const splitEx = splitOrigAndTranslation(ex[6]);
         if (!splitEx) continue;
         const exOrient = parseOrientTag(ex[5]);
@@ -1448,7 +1441,7 @@
           if (
             (hasExplicitBoxTag || sepChar !== ".") &&
             !isProsePreamble &&
-            !isConfidentBubble(batchOrdered[seq].d)
+            !isConfidentBubble(batchOrdered[seq].d) && !batchOrdered[seq].d.recoveredRow
           ) {
             batchOut.push({
               idx,
@@ -1466,8 +1459,9 @@
     }
 
     const missing = batchOrdered.filter(({ d, idx }) => isConfidentBubble(d) && !answered.has(idx));
+    const omittedRow = batchOrdered.some(({ d, idx }) => d.recoveredRow && !answered.has(idx));
     return {
-      batchOut, batchExtras, missing, failed: false, error: "", usage: batchUsage,
+      batchOut, batchExtras, missing, omittedRow, failed: false, error: "", usage: batchUsage,
       options: { effort: curEffort, maxTokens: curMaxTok, plain: usePlainSystemFallback },
     };
   }
@@ -1505,9 +1499,10 @@
       };
     }
 
-    // 超过 10 个气泡时自动拆成均衡小批（每批 <= 9 框）并发识别，彻底避免特写压糊与编号串台
+    // 最多两条补出的横行与原框同批，避免它们单独触发额外请求。普通多框页仍按原规则拆批。
     const batches = [];
-    if (ordered.length <= MAX_BOXES_PER_BATCH + 1) {
+    const originalCount = ordered.filter(({ d }) => !d.recoveredRow).length;
+    if (originalCount <= MAX_BOXES_PER_BATCH + 1) {
       batches.push(ordered);
     } else {
       const batchCount = Math.ceil(ordered.length / MAX_BOXES_PER_BATCH);
@@ -1521,14 +1516,14 @@
     for (let start = 0; start < batches.length; start += BATCH_CONCURRENCY) {
       const slice = batches.slice(start, start + BATCH_CONCURRENCY);
       const settled = await Promise.all(
-        slice.map((b, offset) =>
+        slice.map((b) =>
           requestVisionBatch(
             regionCtx,
             b,
             regionBoxes,
             reqCtx,
             overlapCheck,
-            !isWebtoonSlice && ordered.length <= 8 && start + offset === 0
+            !isWebtoonSlice && batches.length === 1
           )
         )
       );
@@ -1537,7 +1532,8 @@
       }
     }
 
-    let hadFailedBatch = false;
+    // 新补行若没有明确答复，不追加付费请求，也不把漏答当成完整结果缓存。
+    let hadFailedBatch = batchResults.some((r) => r?.omittedRow);
     let failedCount = 0;
     let lastError = "";
     // 各批共享一次补检机会。保留原 idx，特写和提示词只给漏答的气泡重新编号。
@@ -1894,10 +1890,16 @@
     );
 
     const boxesWithText = [];
+    const pairedRows = new Set();
+    boxes.forEach((box, i) => {
+      if (box.recoveredRow && visionItems?.[i]) {
+        pairedRows.add(i);
+        pairedRows.add(box.rowAnchor);
+      }
+    });
 
     for (let idx = 0; idx < boxes.length; idx++) {
       const boxObj = boxes[idx];
-      const [bx, by, bw, bh] = boxObj.bounding;
       const vItem = visionItems && visionItems[idx];
 
       if (vItem && (typeof vItem === "string" ? vItem.trim() !== "" : vItem.text || vItem.zh)) {
@@ -1915,6 +1917,7 @@
           orientation: typeof vItem === "object" && vItem.orientation ? vItem.orientation : "",
           bounding: boxObj.bounding,
           label: boxObj.label,
+          ...(pairedRows.has(idx) ? { pairedRow: true } : {}),
           ...(isUntranslatedFallback ? { untranslatedFallback: true } : {}),
         });
         continue;

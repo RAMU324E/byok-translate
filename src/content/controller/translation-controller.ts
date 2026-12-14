@@ -162,6 +162,10 @@ const WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS = new Set<string>([
   ".rpv-core__text-layer > span[role='presentation']",
   ".imt-notranslate",
   ".uacc-clickable",
+  // Keep X account names and repost attribution intact even in whole-page mode.
+  "[data-testid=User-Name]",
+  "[data-testid=UserName]",
+  "[data-testid=socialContext]",
 ]);
 
 function isDialogLike(element: Element): boolean {
@@ -317,6 +321,7 @@ export class TranslationController implements PageControllerActions {
     this.installTitleObserver();
     this.installEditing();
     this.installDirectHover();
+    window.addEventListener("pageshow", this.onPageShow);
     this.emitState();
   }
 
@@ -734,13 +739,27 @@ export class TranslationController implements PageControllerActions {
     this.stopEditing?.();
     this.stopDirectHover?.();
     if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
+    window.removeEventListener("pageshow", this.onPageShow);
+    this.disconnectPort();
+  }
+
+  private disconnectPort(): void {
+    const port = this.port;
+    this.port = undefined;
     try {
-      this.port?.disconnect();
+      port?.disconnect();
     } catch {
       // Extension context may already be invalidated.
     }
-    this.port = undefined;
   }
+
+  private readonly onPageShow = (event: PageTransitionEvent): void => {
+    if (!event.persisted) return;
+    // BFCache can close only the worker end. The restored port still accepts
+    // postMessage without delivering it. Leave idle pages disconnected.
+    this.disconnectPort();
+    if (this.requests.size > 0) this.connect();
+  };
 
   state(): PageTranslationState {
     return pageTranslationState({
@@ -2256,7 +2275,9 @@ export class TranslationController implements PageControllerActions {
     try {
       const port = connectTranslatePort();
       this.port = port;
-      port.onMessage((message) => this.handleResult(message));
+      port.onMessage((message) => {
+        if (this.port === port) this.handleResult(message);
+      });
       port.onDisconnect(() => {
         if (this.port !== port) return;
         this.port = undefined;

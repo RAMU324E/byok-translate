@@ -341,7 +341,7 @@ describe("Popup", () => {
     expect(screen.queryByRole("menuitem", { name: "打开侧边栏" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "清30分缓存" }));
-    await screen.findByText(/已清近30分缓存/);
+    await screen.findByText("已清近30分缓存（网页 2 条，漫画 1 页）");
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: "clearCache",
       maxAgeMs: 30 * 60 * 1000,
@@ -350,6 +350,36 @@ describe("Popup", () => {
       type: "byok_purge_manga_cache",
       maxAgeMs: 30 * 60 * 1000,
     });
+  });
+
+  it.each([
+    { web: { cleared: 0 }, manga: { ok: false }, expected: "漫画缓存清除失败，网页已清除 0 条" },
+    { web: undefined, manga: { ok: true, removed: 2 }, expected: "网页缓存清除失败，漫画已清除 2 页" },
+    { web: { cleared: 3 }, manga: { ok: true }, expected: "漫画缓存清除失败，网页已清除 3 条" },
+    { web: undefined, manga: { ok: false }, expected: "清除近期缓存失败" },
+  ])("reports 30m cache failures accurately: $expected", async ({ web, manga, expected }) => {
+    browserMock.runtime.sendMessage.mockImplementation(async ({ type }) => {
+      if (type === "byok_purge_manga_cache") return manga;
+      if (type === "clearCache") {
+        if (!web) throw new Error("No response");
+        return web;
+      }
+    });
+    render(<Popup />);
+    fireEvent.click(await screen.findByRole("button", { name: "清30分缓存" }));
+    const result = await screen.findByRole("alert");
+    expect(result.textContent).toBe(expected);
+  });
+
+  it("reports an empty 30m cache only when both clears return zero", async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async ({ type }) => {
+      if (type === "clearCache") return { cleared: 0 };
+      if (type === "byok_purge_manga_cache") return { ok: true, removed: 0 };
+    });
+    render(<Popup />);
+    fireEvent.click(await screen.findByRole("button", { name: "清30分缓存" }));
+    const result = await screen.findByRole("status");
+    expect(result.textContent).toBe("近30分钟无翻译缓存");
   });
 
   it("renders top quick Text button to open the side panel and falls back to windowId when tabId is unavailable", async () => {

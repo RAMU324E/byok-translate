@@ -13,6 +13,41 @@ const firstKey: TranslationCacheKey = {
 };
 
 describe("TranslationCache", () => {
+  it("reports failed persistent clears even after falling back to memory and allows a retry", async () => {
+    let abort = true;
+    const db = {
+      transaction() {
+        const tx = {
+          error: new Error("transaction failed"),
+          objectStore: () => ({
+            indexNames: { contains: () => false },
+            openCursor: () => ({}),
+            clear: () => undefined,
+          }),
+          onabort: undefined as (() => void) | undefined,
+          oncomplete: undefined as (() => void) | undefined,
+        };
+        queueMicrotask(() => abort ? tx.onabort?.() : tx.oncomplete?.());
+        return tx;
+      },
+    };
+    const factory = {
+      open() {
+        const req = { result: db, onsuccess: undefined as (() => void) | undefined };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    const cache = new TranslationCache({ indexedDB: factory as unknown as IDBFactory });
+    await expect(cache.clearRecent(30 * 60_000)).rejects.toThrow("transaction failed");
+    await cache.set(firstKey, { text: "fallback", ts: Date.now() });
+    expect(await cache.get(firstKey)).toMatchObject({ text: "fallback" });
+    await expect(cache.clear()).rejects.toThrow("transaction failed");
+    expect(await cache.get(firstKey)).toBeUndefined();
+    abort = false;
+    await expect(cache.clear()).resolves.toBeUndefined();
+  });
+
   it("round-trips single and bulk values in the memory fallback", async () => {
     const cache = new TranslationCache({ indexedDB: null });
     await cache.set(firstKey, { text: "你好", ts: 100 });

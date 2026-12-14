@@ -184,6 +184,12 @@ const github: Rule = {
   isTransformPreTagNewLine: true,
 };
 
+const twitterBylines = [
+  "[data-testid=User-Name]",
+  "[data-testid=UserName]",
+  "[data-testid=socialContext]",
+];
+
 /** Twitter/X: tweet text is stable prose; trends, controls, media, and live regions are not. */
 const twitter: Rule = {
   id: "twitter",
@@ -257,9 +263,8 @@ const twitter: Rule = {
     "[data-testid='radioGroupplayback_rate'] div",
     "[data-testid='userFollowIndicator']",
     "[aria-label=Grok] button",
-    "[data-testid=User-Name]",
+    ...twitterBylines,
     "[data-testid=UserProfileHeader_Items]",
-    "[data-testid=socialContext]",
     "[data-testid=tweet-text-show-more-link]",
     "[role='tab']",
     "[data-testid=hoverCardParent] [role=menuitem]",
@@ -292,6 +297,7 @@ const twitter: Rule = {
     "[data-testid='UserDescription']",
   ],
   mutationExcludeSelectors: [
+    ...twitterBylines,
     "[data-testid='videoPlayer']",
     "[data-testid='placementTracking']",
     "[aria-live='polite']",

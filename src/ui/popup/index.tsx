@@ -1072,17 +1072,20 @@ export function Popup(): preact.JSX.Element {
                 >,
               ])
                 .then(([webRes, mangaRes]) => {
-                  const webOk = typeof webRes?.cleared === "number";
-                  const mangaOk = mangaRes?.ok === true;
-                  if (!webOk && !mangaOk) {
+                  const webCount = webRes?.cleared;
+                  const mangaCount = mangaRes?.ok === true ? mangaRes.removed : undefined;
+                  if (typeof webCount !== "number" || typeof mangaCount !== "number") {
                     setMenuStatus({
-                      text: t("popup.clearRecentFailed"),
+                      text:
+                        typeof webCount === "number"
+                          ? t("popup.clearRecentMangaFailed", { count: webCount })
+                          : typeof mangaCount === "number"
+                            ? t("popup.clearRecentWebFailed", { count: mangaCount })
+                            : t("popup.clearRecentFailed"),
                       isError: true,
                     });
                     return;
                   }
-                  const webCount = webOk ? (webRes.cleared ?? 0) : 0;
-                  const mangaCount = mangaOk ? (mangaRes.removed ?? 0) : 0;
                   if (webCount === 0 && mangaCount === 0) {
                     setMenuStatus({ text: t("popup.clearRecentEmpty") });
                   } else if (webCount > 0 && mangaCount > 0) {

@@ -117,7 +117,8 @@ function isQuotaExceededError(error: unknown): boolean {
 
 /** IndexedDB cache with an automatic in-memory fallback and LRU/oldest eviction. */
 export class TranslationCache {
-  private databaseFactory: IDBFactory | null;
+  private readonly databaseFactory: IDBFactory | null;
+  private memoryOnly: boolean;
   private readonly databaseName: string;
   private readonly maxEntries: number;
   private databasePromise?: Promise<IDBDatabase>;
@@ -130,6 +131,7 @@ export class TranslationCache {
           ? null
           : globalThis.indexedDB
         : options.indexedDB;
+    this.memoryOnly = !this.databaseFactory;
     this.databaseName = options.databaseName ?? DATABASE_NAME;
     this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_MAX_ENTRIES));
   }
@@ -190,7 +192,8 @@ export class TranslationCache {
   }
 
   private useMemory(): void {
-    this.databaseFactory = null;
+    // Keep the factory for explicit clears, even after a failed read or write.
+    this.memoryOnly = true;
     this.databasePromise = undefined;
   }
 
@@ -338,7 +341,7 @@ export class TranslationCache {
   ): Promise<TranslationCacheValue | undefined> {
     const hash = await cacheHash(key);
     const now = Date.now();
-    if (!this.databaseFactory) {
+    if (this.memoryOnly) {
       return this.memoryGet(hash, maxAgeDays, now);
     }
 
@@ -364,7 +367,7 @@ export class TranslationCache {
     value: TranslationCacheValue,
   ): Promise<void> {
     const hash = await cacheHash(key);
-    if (!this.databaseFactory) {
+    if (this.memoryOnly) {
       this.memorySet(hash, value);
       return;
     }
@@ -392,7 +395,7 @@ export class TranslationCache {
   ): Promise<Array<TranslationCacheValue | undefined>> {
     const hashes = await Promise.all(keys.map(cacheHash));
     const now = Date.now();
-    if (!this.databaseFactory) {
+    if (this.memoryOnly) {
       return hashes.map((hash) => this.memoryGet(hash, maxAgeDays, now));
     }
 
@@ -428,7 +431,7 @@ export class TranslationCache {
         ...value,
       })),
     );
-    if (!this.databaseFactory) {
+    if (this.memoryOnly) {
       for (const { key, text, ts } of records)
         this.memorySet(key, { text, ts });
       return;
@@ -453,7 +456,7 @@ export class TranslationCache {
 
   async purge(maxAgeDays: number): Promise<void> {
     const cutoff = Date.now() - maxAgeDays * 86_400_000;
-    if (!this.databaseFactory) {
+    if (this.memoryOnly) {
       for (const [key, value] of this.memory) {
         if (value.ts < cutoff) this.memory.delete(key);
       }
@@ -510,9 +513,8 @@ export class TranslationCache {
       return removed;
     };
 
-    if (!this.databaseFactory) {
-      return clearMemoryRecent();
-    }
+    const memoryRemoved = clearMemoryRecent();
+    if (!this.databaseFactory) return memoryRemoved;
 
     try {
       return await this.withDatabase(async (database) => {
@@ -525,31 +527,24 @@ export class TranslationCache {
         const range = useTsIndex
           ? globalThis.IDBKeyRange.lowerBound(cutoff, false)
           : undefined;
-        let removed = 0;
-        await new Promise<void>((resolve, reject) => {
-          const request = source.openCursor(range);
-          request.onsuccess = () => {
-            const cursor = request.result;
-            if (!cursor) {
-              resolve();
-              return;
-            }
-            const record = cursor.value as CacheRecord;
-            if (useTsIndex || record.ts >= cutoff) {
-              cursor.delete();
-              removed += 1;
-            }
-            cursor.continue();
-          };
-          request.onerror = () =>
-            reject(request.error ?? new Error("Recent cache clear failed."));
-        });
+        let removed = memoryRemoved;
+        const request = source.openCursor(range);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          const record = cursor.value as CacheRecord;
+          if (useTsIndex || record.ts >= cutoff) {
+            cursor.delete();
+            removed += 1;
+          }
+          cursor.continue();
+        };
         await transactionDone(transaction);
         return removed;
       });
-    } catch {
+    } catch (error) {
       this.useMemory();
-      return clearMemoryRecent();
+      throw error;
     }
   }
 
@@ -563,13 +558,14 @@ export class TranslationCache {
         transaction.objectStore(STORE_NAME).clear();
         await transactionDone(transaction);
       });
-    } catch {
+    } catch (error) {
       this.useMemory();
+      throw error;
     }
   }
 
   async count(): Promise<number> {
-    if (!this.databaseFactory) return this.memory.size;
+    if (this.memoryOnly) return this.memory.size;
 
     try {
       return await this.withDatabase(async (database) => {

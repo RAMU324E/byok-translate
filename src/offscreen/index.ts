@@ -101,7 +101,7 @@ interface MangaVisionGlobal {
     fromCache?: boolean;
     incomplete?: boolean;
   }>;
-  purgeVisionCache(maxAgeMs?: number): Promise<{ ok: boolean; removed: number }>;
+  purgeVisionCache(maxAgeMs?: number): Promise<{ ok: boolean; removed: number; error?: string }>;
 }
 
 interface MangaRendererGlobal {
@@ -790,13 +790,11 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
     if (typed.type === "byok_offscreen_purge_manga_cache") {
       const vision = (globalThis as unknown as { BYOKMangaVision?: MangaVisionGlobal })
         .BYOKMangaVision;
-      if (!vision?.purgeVisionCache) {
-        sendResponse({ ok: true, removed: 0 });
-        return false;
-      }
+      const maxAgeMs = typed.maxAgeMs ?? 0;
       void Promise.all([
-        vision.purgeVisionCache(typed.maxAgeMs ?? 0),
-        purgeDetectionCache(typed.maxAgeMs ?? 0),
+        vision?.purgeVisionCache?.(maxAgeMs) ??
+          { ok: false, removed: 0, error: "Manga vision cache unavailable" },
+        purgeDetectionCache(maxAgeMs),
       ])
         .then(([res]) => sendResponse(res))
         .catch((err: unknown) =>

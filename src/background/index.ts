@@ -414,6 +414,25 @@ async function configuredService(serviceId: string): Promise<{
   return { service, config };
 }
 
+async function openSettingsTab(windowId?: number): Promise<{ opened: boolean }> {
+  const url = browser.runtime.getURL("options.html");
+  try {
+    const tabs = await browser.tabs.query({ url });
+    const existing = tabs.find((tab) => tab.windowId === windowId)
+      ?? (typeof browser.windows?.update === "function" ? tabs[0] : undefined);
+    const tab = existing?.id != null
+      ? await browser.tabs.update(existing.id, { active: true })
+      : await browser.tabs.create({ url, active: true, windowId });
+    // Popup readers can only open tabs in a different, tabbed window.
+    if (tab?.windowId != null && tab.windowId !== windowId) {
+      await browser.windows.update(tab.windowId, { focused: true });
+    }
+  } catch {
+    await browser.runtime.openOptionsPage();
+  }
+  return { opened: true };
+}
+
 async function openConfiguredSidePanel(tabId: number): Promise<boolean> {
   const config = await loadConfig();
   if (config.sidePanel.enabled === false) return false;
@@ -921,7 +940,7 @@ browser.runtime.onMessage.addListener(
       case "validateRule":
         return Promise.resolve(validateRule(request.rule));
       case "openOptions":
-        return browser.runtime.openOptionsPage().then(() => ({ opened: true }));
+        return openSettingsTab(sender.tab?.windowId);
       case "assistantRequest":
         return runAssistantRequest(
           request.request,
@@ -1102,6 +1121,7 @@ browser.runtime.onConnect.addListener((port) => {
       });
   });
   port.onDisconnect.addListener(() => {
+    void browser.runtime.lastError;
     disconnected = true;
     for (const controller of controllers.values()) controller.abort();
     controllers.clear();

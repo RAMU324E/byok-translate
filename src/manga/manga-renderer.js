@@ -1496,6 +1496,51 @@
     return true;
   }
 
+  // 白色方格纸上的横排列表：只延续框两侧都能看到的细线，避免沿网格保留原字。
+  function sampleGridRow(ctx, box, colors) {
+    const [x, y, w, h] = box.bounding;
+    if (box.label !== 2 || box.orientation === "vertical" || w < 4 * h || w < ctx.canvas.width * 0.3 ||
+        x < 2 || y < 2 || x + w + 2 > ctx.canvas.width || y + h + 2 > ctx.canvas.height ||
+        Math.min(...parseRgbColor(colors.primary)) < 235) return null;
+    const stride = w + 4;
+    const { data } = ctx.getImageData(x - 2, y - 2, stride, h + 4);
+    const profile = (length, start, step, offset) => {
+      const lines = [];
+      for (let i = 0; i < length; i++) {
+        const a = (start + i * step) * 4;
+        const b = a + offset * 4;
+        const shade = Math.max(data[a], data[b]);
+        if (shade < 225 && Math.abs(data[a] - data[b]) < 60) lines.push([i, shade]);
+      }
+      return lines;
+    };
+    const cols = profile(w, 2, 1, (h + 3) * stride);
+    if (cols.length < 3 || cols.length > w * 0.08) return null;
+    const gaps = cols.filter(([p], i) => i && p - cols[i - 1][0] > h * 0.3);
+    if (gaps.length < 2) return null;
+    const rows = profile(h, 2 * stride, stride, w + 3);
+    if (rows.length > h * 0.12) return null;
+    // 留出与正文有明显间隙的行首图标，以及从框左边伸进来的头像边缘。
+    let prefix = 0, first = -1, last = -1;
+    for (let dx = 0; dx < Math.min(w / 4, h * 1.4); dx++) {
+      let ink = 0;
+      for (let dy = 0; dy < h; dy++) {
+        if (data[((dy + 2) * stride + dx + 2) * 4] < 82) ink++;
+      }
+      if (ink >= h * 0.06) {
+        if (first < 0) first = dx;
+        last = dx;
+      } else if (last >= 0 && dx - last >= h * 0.18) {
+        if ((first === 0 && last < h * 0.25) ||
+            (first < h * 0.2 && last - first >= h * 0.55 && last <= h)) {
+          prefix = Math.round((last + dx) / 2);
+        }
+        break;
+      }
+    }
+    return { cols, rows, prefix };
+  }
+
   function drawBoxBackground(ctx, box, colors, readCtx = ctx) {
     const sampleCtx = readCtx || ctx;
     const [x, y, w, h] = box.bounding;
@@ -2747,11 +2792,17 @@
         ? Object.assign({}, snappedBox, { _pixelOrientation: pixelOrientation })
         : snappedBox;
       const textRect = probeSafeBubbleTextRect(ctx, enrichedBox, colors);
+      const grid = box.pairedRow && sampleGridRow(ctx, enrichedBox, colors);
+      if (grid) {
+        const inset = Math.ceil(textRect[2] * 0.045);
+        textRect[0] += grid.prefix + inset;
+        textRect[2] -= grid.prefix + inset * 2;
+      }
       const isChatList =
         enrichedBox.orientation !== "vertical" &&
         isMultiLineChatOrList(text, enrichedBox.originalText);
       const finalText = isChatList ? formatChatListToLines(text) : sanitizeNormalDialogueText(text);
-      entries.push({ box: enrichedBox, text: finalText, colors, textRect, isChatList });
+      entries.push({ box: enrichedBox, text: finalText, colors, textRect, isChatList, grid });
     }
     if (!entries.length) return;
     resolveAdjacentTextRectCollisions(entries);
@@ -2914,7 +2965,24 @@
     try {
       // Pass 1: Erase / inpaint all boxes using unmodified original pixel snapshot
       for (const e of entries) {
-        if (e.doubleSplit && e.doubleSplit.erasePerPart) {
+        if (e.grid) {
+          const [x, y, w, h] = e.box.bounding;
+          ctx.save();
+          ctx.fillStyle = e.colors.primary;
+          const start = x + e.grid.prefix;
+          ctx.fillRect(start, y, w - e.grid.prefix, h);
+          for (const [dx, shade] of e.grid.cols) {
+            if (dx < e.grid.prefix) continue;
+            ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+            ctx.fillRect(x + dx, y, 1, h);
+          }
+          for (const [dy, shade] of e.grid.rows) {
+            ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+            ctx.fillRect(start, y + dy, w - e.grid.prefix, 1);
+          }
+          ctx.restore();
+          e.bgStyle = true;
+        } else if (e.doubleSplit && e.doubleSplit.erasePerPart) {
           for (const pt of e.doubleSplit.parts) {
             const ptColors = pt.colors || e.colors;
             const [px, py, pw, ph] = pt.rect;

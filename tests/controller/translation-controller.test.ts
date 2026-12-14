@@ -11,6 +11,9 @@ const sendMessageImpl = vi.hoisted(() => ({
 }));
 const browserMock = vi.hoisted(() => ({
   runtime: {
+    get lastError(): { message: string } | undefined {
+      return undefined;
+    },
     sendMessage: vi.fn((message: unknown) =>
       Promise.resolve(sendMessageImpl.fn ? sendMessageImpl.fn(message) : undefined),
     ),
@@ -81,6 +84,84 @@ afterEach(() => {
 });
 
 describe("TranslationController", () => {
+  it.each(["disconnect", "restore"])("retries only unfinished paragraphs after BFCache %s", async (trigger) => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `<article>
+      <p>First paragraph has already been translated before navigation.</p>
+      <p>Second paragraph is still waiting for a translation when we leave.</p>
+    </article>`;
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    const lastError = vi.spyOn(browserMock.runtime, "lastError", "get").mockReturnValue({
+      message: "The page keeping the extension port is moved into back/forward cache, so the message channel is closed.",
+    });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+      const request = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      expect(request.paragraphs).toHaveLength(2);
+      portListeners[0]!({
+        type: "translateResult",
+        requestId: request.requestId,
+        results: [{ id: request.paragraphs[0]!.id, text: "第一段" }],
+        done: false,
+      });
+      if (trigger === "disconnect") {
+        disconnectListeners[0]!();
+        expect(lastError).toHaveBeenCalled();
+      } else {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(browserMock.runtime.connect).toHaveBeenCalledTimes(2);
+      expect(portPosts.at(-1)).toMatchObject({
+        requestId: request.requestId,
+        paragraphs: [request.paragraphs[1]],
+      });
+      portListeners[0]!({ type: "translateResult", requestId: request.requestId, results: [], done: true });
+      portListeners[1]!({
+        type: "translateResult", requestId: request.requestId, done: true,
+        results: [{ id: request.paragraphs[1]!.id, text: "第二段" }],
+      });
+      expect(document.querySelectorAll('[data-imt="target"]')).toHaveLength(2);
+    } finally {
+      lastError.mockRestore();
+      controller.destroy();
+    }
+  });
+
+  it("drops a silently closed port on history restore and reconnects lazily for new text", async () => {
+    vi.useFakeTimers();
+    const controller = new TranslationController(config(), generalRule);
+    try {
+      const first = controller.translateText("Good morning", "en", "zh-CN");
+      await vi.advanceTimersByTimeAsync(150);
+      const firstMsg = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      portListeners[0]!({
+        type: "translateResult", requestId: firstMsg.requestId, done: true,
+        results: [{ id: firstMsg.paragraphs[0]!.id, text: "早上好" }],
+      });
+      await expect(first).resolves.toBe("早上好");
+      const oldPort = browserMock.runtime.connect.mock.results[0]!.value;
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(oldPort.disconnect).not.toHaveBeenCalled();
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      expect(oldPort.disconnect).toHaveBeenCalledOnce();
+      expect(browserMock.runtime.connect).toHaveBeenCalledOnce();
+      const second = controller.translateText("Good night", "en", "zh-CN");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(browserMock.runtime.connect).toHaveBeenCalledTimes(2);
+      expect(portPosts).toHaveLength(2);
+      const secondMsg = portPosts[1] as typeof firstMsg;
+      portListeners[1]!({
+        type: "translateResult", requestId: secondMsg.requestId, done: true,
+        results: [{ id: secondMsg.paragraphs[0]!.id, text: "晚安" }],
+      });
+      await expect(second).resolves.toBe("晚安");
+    } finally {
+      controller.destroy();
+    }
+  });
+
   it("translates only main prose and sends domain glossary plus page context", async () => {
     vi.useFakeTimers();
     document.title = "Test article";

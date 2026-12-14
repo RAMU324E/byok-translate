@@ -1364,7 +1364,10 @@ export function registerMangaBackgroundHandlers(): void {
           }>({
             type: "byok_offscreen_purge_manga_cache",
             maxAgeMs,
-          });
+          }).catch((err: unknown) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          }));
 
           // Notify open tabs to drop in-page translated image caches
           const tabs = await browser.tabs.query({}).catch(() => []);
@@ -1379,12 +1382,15 @@ export function registerMangaBackgroundHandlers(): void {
             }
           }
 
+          if (res?.ok !== true) {
+            return { ok: false, error: res?.error || "Offscreen failed to confirm manga cache purge" };
+          }
           void appendByokLog(
             "info",
             "manga:cache",
-            `purged maxAgeMs=${maxAgeMs} removed=${res?.removed ?? 0}`,
+            `purged maxAgeMs=${maxAgeMs} removed=${res.removed ?? 0}`,
           );
-          return res ?? { ok: true, removed: 0 };
+          return res;
         } catch (err) {
           return {
             ok: false,

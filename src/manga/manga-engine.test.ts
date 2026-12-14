@@ -476,6 +476,25 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     expect(ctx.getImageData(16, 32, 1, 1).data[0]).toBe(255);
   });
 
+  it("keeps a leading icon and through-lines while clearing strokes attached to the grid", () => {
+    const { ctx, fillRectPixels } = createMemoryCanvasCtx(400, 120);
+    const grid = [145, 145, 145, 255] as [number, number, number, number];
+    const black = [0, 0, 0, 255] as [number, number, number, number];
+    for (let x = 80; x <= 320; x += 60) fillRectPixels(x, 0, 1, 120, grid);
+    fillRectPixels(0, 53, 400, 1, grid);
+    fillRectPixels(25, 40, 25, 31, black);
+    fillRectPixels(139, 43, 13, 24, black);
+    renderer.renderPageBoxes(ctx, [{
+      bounding: [20, 35, 350, 40], label: 2, pairedRow: true,
+      originalText: "お知らせ", translatedText: "公告", orientation: "horizontal",
+    }], () => ({ primary: "rgb(255,255,255)", secondary: "rgb(0,0,0)" }));
+    const red = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[0];
+    expect(red(30, 45)).toBe(0);
+    expect(red(140, 50)).toBe(145);
+    expect(red(145, 53)).toBe(145);
+    expect(red(145, 50)).toBe(255);
+  });
+
   it("keeps a dark bubble's white border but cuts off a connected white stroke in its interior", () => {
     const { ctx, fillRectPixels } = createMemoryCanvasCtx(100, 120, [0, 0, 0, 255]);
     const white: [number, number, number, number] = [255, 255, 255, 255];
@@ -564,7 +583,7 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     }) as typeof document.createElement);
   }
 
-  function mockVisionCache() {
+  function mockVisionCache(options: { abort?: boolean; openError?: boolean } = {}) {
     const idbRecords = new Map<string, Record<string, unknown>>();
     const makeReq = <T,>(getVal: () => T) => {
       const req: {
@@ -599,9 +618,28 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
             },
             count: () => makeReq(() => idbRecords.size),
             clear: () => {
-              idbRecords.clear();
-              const req = makeReq(() => undefined);
-              queueMicrotask(() => tx.oncomplete?.());
+              const req = makeReq(() => { if (!options.abort) idbRecords.clear(); });
+              queueMicrotask(() => options.abort ? tx.onabort?.() : tx.oncomplete?.());
+              return req;
+            },
+            openCursor: () => {
+              const entries = idbRecords.entries();
+              const pendingDeletes: string[] = [];
+              const req: { result?: unknown; onsuccess?: () => void } = {};
+              const next = () => queueMicrotask(() => {
+                const entry = entries.next();
+                if (entry.done) {
+                  req.result = null;
+                  req.onsuccess?.();
+                  if (options.abort) return tx.onabort?.();
+                  for (const key of pendingDeletes) idbRecords.delete(key);
+                  return tx.oncomplete?.();
+                }
+                const [key, value] = entry.value;
+                req.result = { value, delete: () => pendingDeletes.push(key), continue: next };
+                req.onsuccess?.();
+              });
+              next();
               return req;
             },
             index: () => ({
@@ -623,6 +661,7 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
           onblocked?: () => void;
         } = {};
         queueMicrotask(() => {
+          if (options.openError) return req.onerror?.();
           req.result = fakeDb;
           req.onsuccess?.();
         });
@@ -638,9 +677,35 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     return idbRecords;
   }
 
+  it("only counts committed vision cache deletions, including the exact 30-minute boundary", async () => {
+    const records = mockVisionCache();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const age = 30 * 60_000;
+    records.set("old", { ts: now - age - 1 });
+    records.set("boundary", { ts: now - age });
+    records.set("recent", { ts: now });
+    expect(await vision.purgeVisionCache(age)).toEqual({ ok: true, removed: 2 });
+    expect([...records.keys()]).toEqual(["old"]);
+    expect(await vision.purgeVisionCache(0)).toEqual({ ok: true, removed: 1 });
+    expect(records.size).toBe(0);
+  });
+
+  it.each([0, 30 * 60_000])("does not count rolled-back vision deletions for age %i", async (age) => {
+    const records = mockVisionCache({ abort: true });
+    records.set("recent", { ts: Date.now() });
+    expect(await vision.purgeVisionCache(age)).toMatchObject({ ok: false, removed: 0, error: expect.any(String) });
+    expect(records.has("recent")).toBe(true);
+  });
+
+  it("reports an unavailable vision cache instead of a successful empty purge", async () => {
+    mockVisionCache({ openError: true });
+    expect(await vision.purgeVisionCache(0)).toMatchObject({ ok: false, removed: 0, error: expect.any(String) });
+  });
+
   function mockBubblePage(count: number, replies: (string | number | Promise<string>)[]) {
     const records = mockVisionCache();
-    const { ctx } = createMemoryCanvasCtx(800, 1000);
+    const { ctx, fillRectPixels } = createMemoryCanvasCtx(800, 1000);
     const boxes = Array.from({ length: count }, (_, i) => ({
       bounding: [300, 10 + i * 80, 50, 65] as [number, number, number, number],
       label: 1, probability: 0.953,
@@ -663,8 +728,60 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
       pageUrl: "https://reader.test/chapter/1", pageOrder, incognito,
       visionCfg: { model: "gpt-4o-mini", apiUrl },
     });
-    return { records, boxes, prompts, tokenLimits, run };
+    return { records, boxes, prompts, tokenLimits, run, fillRectPixels, ctx };
   }
+
+  it.each([9, 10])("accepts missed headings and list rows on a %i-box page in one request", async (count) => {
+    const { run, prompts, fillRectPixels } = mockBubblePage(count, [[
+      ...Array.from({ length: count }, (_, i) => `#${i + 1}: 原文${i} ||| 译文${i}`),
+      "@EXTRA [100,700,200,50] [H]: 小見出し ||| 小标题",
+      "@EXTRA [100,800,200,50] [H]: 説明文 ||| 说明行",
+      "@EXTRA [100,900,200,50] [H]: 空白 ||| 误报",
+      "@EXTRA [375,10,63,65] [V]: 重なり ||| 重叠",
+    ].join("\n")]);
+    for (const [x, y] of [[80, 700], [80, 800], [300, 10]] as const) {
+      fillRectPixels(x, y, 10, 40, [0, 0, 0, 255]);
+    }
+    const page = await run();
+    expect(prompts[0]).not.toContain("不要输出 @EXTRA");
+    expect(page?.extras.map((ex) => ex.zh)).toEqual(["小标题", "说明行"]);
+    expect((await run())?.extras).toEqual(page?.extras);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("numbers both recovered lines without splitting the original nine-box request", async () => {
+    const normal = Array.from({ length: 9 }, (_, i) => `#${i + 1}: 原文${i} ||| 译文${i}`).join("\n");
+    const { run, prompts, boxes, records, ctx } = mockBubblePage(11, [
+      normal + "\n#10: 小見出し ||| 小标题",
+      normal + "\n#10: 小見出し ||| 小标题\n#11: 説明文 ||| 说明行",
+    ]);
+    boxes.slice(-2).forEach((box, i) => Object.assign(box, {
+      recoveredRow: true, rowAnchor: 7 + i, label: 2, probability: 0.2,
+    }));
+    expect((await run())?.incomplete).toBe(true);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("11 个编号框");
+    expect(records.size).toBe(0);
+    const complete = await run();
+    expect(complete?.items.slice(-2).map((item) => item?.zh)).toEqual(["小标题", "说明行"]);
+    expect((await run())?.fromCache).toBe(true);
+    const pipeline = await vision.runMangaOcrPipeline(ctx, boxes, null, {
+      visionCfg: { model: "gpt-4o-mini", apiUrl: "https://vision.test/chat/completions" },
+    });
+    expect(pipeline.boxesWithText.filter((box) => box.pairedRow).map((box) => box.translatedText))
+      .toEqual(["译文7", "译文8", "小标题", "说明行"]);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("accepts an explicit NONE for a recovered row without erasing or retrying it", async () => {
+    const { run, boxes, prompts } = mockBubblePage(3, [
+      "#1: 甲 ||| 一\n#2: 乙 ||| 二\n#3 [H]: NONE ||| NONE",
+    ]);
+    Object.assign(boxes[2]!, { recoveredRow: true, label: 2, probability: 0.2 });
+    expect((await run())?.items[2]).toBeNull();
+    expect((await run())?.fromCache).toBe(true);
+    expect(prompts).toHaveLength(1);
+  });
 
   it("keeps private manga requests out of stored translations and chapter context", async () => {
     const { run, records, prompts } = mockBubblePage(1, [
@@ -711,6 +828,7 @@ describe("manga engine, vision, renderer, offscreen & page-helper fixes", () => 
     boxes.reverse(); // Detection order is not reading order.
     const page = await run();
     expect(prompts).toHaveLength(3);
+    expect(prompts.slice(0, 2).every((p) => p.includes("不要输出 @EXTRA"))).toBe(true);
     expect(prompts[2]).toContain("1 个编号框");
     expect(prompts[2]).toContain("不要输出 @EXTRA");
     expect(page?.items[5]?.zh).toBe("今天是授职仪式！");

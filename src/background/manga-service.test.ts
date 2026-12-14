@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import browser from "webextension-polyfill";
 import { DEFAULT_CONFIG } from "../shared/config";
 
 const mockConfig = structuredClone(DEFAULT_CONFIG);
@@ -70,6 +71,26 @@ describe("manga-service background cache & in-flight deduplication", () => {
     new Promise<Record<string, unknown>>((resolve) => {
       listener(msg, sender, (res) => resolve(res as Record<string, unknown>));
     });
+
+  it("does not report a successful purge after repeated empty replies", async () => {
+    offscreenSendMock.mockResolvedValue(undefined);
+    const result = await dispatch({ type: "byok_purge_manga_cache", maxAgeMs: 30 * 60_000 });
+    expect(offscreenSendMock).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ ok: false, error: expect.any(String) });
+  });
+
+  it("reports failed purges but still invalidates the page cache", async () => {
+    const { appendByokLog } = await import("../shared/byok-debug");
+    vi.mocked(appendByokLog).mockClear();
+    vi.mocked(browser.tabs.query).mockResolvedValueOnce([{ id: 41 } as browser.Tabs.Tab]);
+    offscreenSendMock.mockResolvedValueOnce({ ok: false, error: "transaction aborted" });
+    const result = await dispatch({ type: "byok_purge_manga_cache", maxAgeMs: 30 * 60_000 });
+    expect(result).toEqual({ ok: false, error: "transaction aborted" });
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(41, {
+      type: "byok_manga_cache_purged", maxAgeMs: 30 * 60_000,
+    });
+    expect(appendByokLog).not.toHaveBeenCalledWith("info", "manga:cache", expect.any(String));
+  });
 
   it("forwards CPU settings and only retires the runtime once active jobs finish", async () => {
     const { onMangaThreadsChanged } = await import("./manga-service");

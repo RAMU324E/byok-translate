@@ -294,6 +294,7 @@ export function registerAsrBackgroundHandlers(): void {
       if (port.name !== "byok-asr-req") return;
       let disconnected = false;
       port.onDisconnect?.addListener(() => {
+        void chrome.runtime.lastError;
         disconnected = true;
       });
       const safePostMessage = (payload: unknown): void => {

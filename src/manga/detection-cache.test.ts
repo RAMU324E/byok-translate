@@ -16,6 +16,16 @@ afterEach(async () => {
 });
 
 describe("manga detection cache", () => {
+  it("reports failed purges without breaking the next cache operation", async () => {
+    vi.spyOn(TranslationCache.prototype, "clearRecent").mockRejectedValueOnce(new Error("recent failed"));
+    vi.spyOn(TranslationCache.prototype, "clear").mockRejectedValueOnce(new Error("all failed"));
+    await expect(purgeDetectionCache(30 * 60_000)).rejects.toThrow("recent failed");
+    await expect(purgeDetectionCache()).rejects.toThrow("all failed");
+    expect(await detectWithCache(image, async () => first)).toEqual(first);
+    await purgeDetectionCache();
+    expect(await detectWithCache(image, async () => second)).toEqual(second);
+  });
+
   it("matches identical content, distinguishes changed bytes, and keeps boxes independent of rendering", async () => {
     const detect = vi.fn(async () => structuredClone(first));
     const boxes = await detectWithCache(image, detect);

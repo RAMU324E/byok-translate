@@ -27,11 +27,13 @@ const browserStub = vi.hoisted(() => {
     },
     tabs: {
       query: vi.fn().mockResolvedValue([]),
+      update: vi.fn(),
       sendMessage: vi.fn().mockResolvedValue(undefined),
       create: vi.fn().mockResolvedValue(undefined),
       onRemoved: noopListener(),
       onUpdated: noopListener(),
     },
+    windows: { update: vi.fn().mockResolvedValue(undefined) },
     webNavigation: {
       onCommitted: noopListener(),
       onHistoryStateUpdated: noopListener(),
@@ -70,6 +72,59 @@ import { t, type UiLocale } from "../../src/ui/shared/i18n";
 beforeEach(() => {
   clearPageContextCache();
   browserStub.i18n.detectLanguage.mockReset();
+});
+
+describe("floating menu settings", () => {
+  const url = "chrome-extension://test-ext-id/options.html";
+  beforeEach(() => {
+    browserStub.tabs.create.mockClear();
+    browserStub.tabs.update.mockClear();
+    browserStub.runtime.openOptionsPage.mockClear();
+  });
+  const open = () => {
+    for (const [listener] of browserStub.runtime.onMessage.addListener.mock.calls) {
+      const result = listener({ type: "openOptions" }, { tab: { windowId: 5 } });
+      if (result) return result;
+    }
+    throw new Error("missing openOptions handler");
+  };
+
+  it("activates the settings tab without resetting its selected section", async () => {
+    browserStub.tabs.query.mockResolvedValueOnce([{ id: 7, windowId: 5, url: url + "#manga" }]);
+    browserStub.tabs.update.mockResolvedValueOnce({ windowId: 5 });
+    await expect(open()).resolves.toEqual({ opened: true });
+    expect(browserStub.tabs.query).toHaveBeenCalledWith(expect.objectContaining({ url }));
+    expect(browserStub.tabs.update).toHaveBeenCalledWith(7, { active: true });
+    expect(browserStub.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("brings the destination window forward when Chrome redirects a popup's new tab", async () => {
+    browserStub.tabs.create.mockResolvedValueOnce({ windowId: 9 });
+    await expect(open()).resolves.toEqual({ opened: true });
+    expect(browserStub.tabs.create).toHaveBeenCalledWith({ url, active: true, windowId: 5 });
+    expect(browserStub.windows.update).toHaveBeenCalledWith(9, { focused: true });
+  });
+
+  it("keeps settings in the current window when the browser cannot focus another one", async () => {
+    const windows = browserStub.windows;
+    try {
+      Reflect.deleteProperty(browserStub, "windows");
+      browserStub.tabs.query.mockResolvedValueOnce([{ id: 7, windowId: 9, url }]);
+      browserStub.tabs.create.mockResolvedValueOnce({ windowId: 5 });
+      await expect(open()).resolves.toEqual({ opened: true });
+      expect(browserStub.tabs.create).toHaveBeenCalledWith({ url, active: true, windowId: 5 });
+      expect(browserStub.tabs.update).not.toHaveBeenCalled();
+    } finally {
+      browserStub.windows = windows;
+    }
+  });
+
+  it("uses the native options command if the browser refuses to create a tab", async () => {
+    browserStub.tabs.create.mockRejectedValueOnce(new Error("Tab creation denied"));
+    browserStub.runtime.openOptionsPage.mockResolvedValueOnce(undefined);
+    await expect(open()).resolves.toEqual({ opened: true });
+    expect(browserStub.runtime.openOptionsPage).toHaveBeenCalledOnce();
+  });
 });
 
 describe("background detectLanguage & analyzePageContext handlers", () => {

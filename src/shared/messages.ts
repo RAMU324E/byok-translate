@@ -466,8 +466,14 @@ function wrapPort<Outbound, Inbound>(
       return () => port.onMessage.removeListener(rawListener);
     },
     onDisconnect: (listener) => {
-      port.onDisconnect.addListener(listener);
-      return () => port.onDisconnect.removeListener(listener);
+      const rawListener = (): void => {
+        // Chrome reports BFCache port closure only during this callback.
+        // The caller still owns cancellation or reconnection.
+        void browser.runtime.lastError;
+        listener();
+      };
+      port.onDisconnect.addListener(rawListener);
+      return () => port.onDisconnect.removeListener(rawListener);
     },
     disconnect: () => port.disconnect(),
   };

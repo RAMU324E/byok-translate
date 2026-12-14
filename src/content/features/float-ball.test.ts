@@ -348,6 +348,19 @@ describe("upgraded floating ball", () => {
     disposeAgain();
   });
 
+  it("reports failures to open settings instead of silently closing the menu", async () => {
+    const { ctx } = createContext({ uiLanguage: "zh-CN" });
+    const dispose = init(ctx);
+    const settings = document.querySelector('[data-imt="float-ball"]')!.shadowRoot!
+      .querySelector<HTMLButtonElement>('[data-action="settings"]')!;
+    browserMock.runtime.sendMessage.mockRejectedValueOnce(new Error("No receiver"));
+    settings.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-byok="dock-toast"]')?.textContent).toContain("无法打开设置");
+    });
+    dispose();
+  });
+
   it("shows a bottom toast when translate-manga is clicked while manga is disabled", () => {
     const { ctx } = createContext({
       manga: { enabled: false } as FeatureContext["config"]["manga"],

@@ -1827,7 +1827,15 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     closeMenu();
 
     if (action === "settings") {
-      void sendToBackground({ type: "openOptions" }).catch(() => undefined);
+      if (isContextInvalidated()) {
+        showDockToast(t("selection.contextInvalidated"));
+        return;
+      }
+      void sendToBackground({ type: "openOptions" })
+        .catch(() => undefined)
+        .then((result) => {
+          if (!result?.opened && !disposed) showDockToast(t("floatBall.settingsFailed"));
+        });
       return;
     }
 
