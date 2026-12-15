@@ -230,10 +230,19 @@ export function PdfPageView({
                 }}
                 title={translation?.error}
               >
-                {translation?.text ??
+                {safeTheme === "marker" || safeTheme === "highlight" ? (
+                  <span class="imt-target-inner" data-imt="inner">
+                    {translation?.text ??
+                      (translation?.error
+                        ? pdfT("pageFailed", { page: pageNumber })
+                        : "")}
+                  </span>
+                ) : (
+                  translation?.text ??
                   (translation?.error
                     ? pdfT("pageFailed", { page: pageNumber })
-                    : "")}
+                    : "")
+                )}
               </div>
             );
           })}

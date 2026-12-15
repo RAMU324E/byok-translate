@@ -41,6 +41,22 @@ describe("editable translations", () => {
     dispose();
   });
 
+  it("preserves .imt-target-inner wrapper when cancelling inline edit with Escape", () => {
+    document.body.innerHTML =
+      '<p data-imt-id="p1">Source<font data-imt="target" class="imt-target imt-theme-marker"><span class="imt-target-inner" data-imt="inner">Original</span></font></p>';
+    const save = vi.fn();
+    const dispose = installEditableTranslations(document, { enabled: true, save });
+    const target = document.querySelector<HTMLElement>('[data-imt="target"]')!;
+    const inner = target.querySelector<HTMLElement>('[data-imt="inner"]')!;
+    inner.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    inner.textContent = "Draft";
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(save).not.toHaveBeenCalled();
+    expect(target.querySelector(':scope > [data-imt="inner"]')).toBe(inner);
+    expect(inner.textContent).toBe("Original");
+    dispose();
+  });
+
   it("stores overrides in separate per-site maps and reads them on reload", async () => {
     await new TranslationOverrideStore("docs.example").set("p1", "文档");
     await new TranslationOverrideStore("shop.example").set("p1", "商店");

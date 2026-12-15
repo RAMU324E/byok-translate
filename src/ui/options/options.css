@@ -359,7 +359,7 @@ body {
 }
 
 .theme-preview {
-  display: inline-block;
+  display: inline;
   margin: 0;
   font-size: 13.5px;
   color: var(--ui-text);
@@ -423,12 +423,16 @@ body {
   padding: 1px 5px;
   border-radius: 3px;
   background: rgb(245 190 70 / 24%);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .theme-marker {
   padding: 1px 5px;
   border-radius: 3px;
-  background: linear-gradient(transparent 56%, rgb(194 90 67 / 24%) 56%, rgb(194 90 67 / 24%) 94%, transparent 94%);
+  background: linear-gradient(transparent 58%, rgb(194 90 67 / 28%) 58%, rgb(194 90 67 / 28%) 94%, transparent 94%);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .theme-paper {
@@ -453,6 +457,23 @@ body {
   padding: 1px 6px;
   border: 1px dashed color-mix(in srgb, var(--ui-accent) 70%, transparent);
   border-radius: 4px;
+}
+
+.theme-preview.theme-paper,
+.theme-preview.theme-blockquote {
+  display: block;
+}
+
+.theme-preview.theme-paper {
+  padding: 4px 8px;
+}
+
+.theme-preview.theme-solidBorder,
+.theme-preview.theme-dashedBorder {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 8px;
 }
 
 .theme-weakening,

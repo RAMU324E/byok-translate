@@ -210,6 +210,7 @@ const INLINE_DEFAULT_TAGS = new Set([
 ]);
 
 const ORPHAN_IMT_VALUES = new Set(["br", "space", "target", "loading", "error"]);
+const INLINE_PAINT_THEMES = new Set(["marker", "highlight"]);
 
 const BLOCK_DESCENDANT_SELECTOR =
   "div,p,section,article,aside,header,footer,main,nav,ul,ol,li,dl,dt,dd,table,thead,tbody,tfoot,tr,td,th,blockquote,pre,figure,figcaption,fieldset,form,hr,br:not([data-imt]),button,label,h1,h2,h3,h4,h5,h6";
@@ -2194,6 +2195,54 @@ function createTarget(
   return target;
 }
 
+function findDirectInnerWrapper(target: HTMLElement): HTMLSpanElement | null {
+  for (const child of target.children) {
+    if (
+      child instanceof HTMLSpanElement &&
+      child.dataset.imt === "inner" &&
+      child.classList.contains("imt-target-inner")
+    ) {
+      return child;
+    }
+  }
+  return null;
+}
+
+/**
+ * Keep an explicit inline child wrapper for background-painted themes (`marker`, `highlight`)
+ * so per-line `box-decoration-break: clone` still hugs each text line even when `.imt-target`
+ * is blockified by `.imt-preformatted`, site CSS, or flex/grid parent containers.
+ */
+function syncInlinePaintInner(target: HTMLElement, theme: string): void {
+  const existing = findDirectInnerWrapper(target);
+  if (INLINE_PAINT_THEMES.has(theme)) {
+    const inner = existing ?? target.ownerDocument.createElement("span");
+    if (!existing || target.childNodes.length !== 1 || target.firstChild !== existing) {
+      inner.className = "imt-target-inner";
+      inner.dataset.imt = "inner";
+      const nodes = [...target.childNodes];
+      if (!existing) {
+        target.append(inner);
+      }
+      for (const node of nodes) {
+        if (node !== inner) {
+          inner.append(node);
+        }
+      }
+    }
+    if (/\r|\n/.test(inner.textContent ?? "")) {
+      inner.dataset.imtMultiline = "true";
+    } else {
+      delete inner.dataset.imtMultiline;
+    }
+    return;
+  }
+
+  if (existing) {
+    existing.replaceWith(...existing.childNodes);
+  }
+}
+
 /** Resolve the exact paragraph id rendered into a target element (supports shared containers). */
 export function getParagraphIdForTarget(target: Element): string | undefined {
   return paragraphIdByTarget.get(target);
@@ -2429,6 +2478,7 @@ export function renderTranslation(
   if (textSuffix) {
     target.append(textSuffix);
   }
+  syncInlinePaintInner(target, options.theme);
   const adjustedStyle: TargetStyleOptions | undefined = options.style
     ? {
         ...options.style,
@@ -2830,6 +2880,7 @@ export function updateRenderedStyles(
       }
     }
     target.classList.add(nextThemeClass);
+    syncInlinePaintInner(target, options.theme);
     for (const prop of managedProps) {
       target.style.removeProperty(prop);
     }

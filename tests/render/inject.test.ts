@@ -17,6 +17,7 @@ import {
   setLoading,
   setMask,
   setMode,
+  updateRenderedStyles,
 } from "../../src/content/render/inject";
 import type { Paragraph } from "../../src/shared/types";
 
@@ -1692,10 +1693,71 @@ describe("injectStyles", () => {
     }
     expect(css).not.toMatch(/\.imt-theme-underline\s*\{[^}]*text-decoration:\s*underline\s*!important/);
     expect(css).toMatch(/\.imt-theme-underline\s*\{[^}]*text-decoration-thickness:\s*1\.5px\s*!important/);
+    expect(css).toContain(".imt-target-inner");
+    expect(css).toContain(".imt-theme-marker > .imt-target-inner");
+    expect(css).toContain(".imt-theme-highlight > .imt-target-inner");
+    expect(css).toContain('.imt-target-inner[data-imt-multiline="true"]');
+    expect(css).toContain('.imt-theme-solidBorder:not([data-imt-inline="true"]):not(.pdf-translation)');
     expect(css).toContain("--imt-target-color");
     expect(css).toContain("--imt-target-font");
     expect(css).toContain("--imt-highlight-bg");
     expect(css).toContain("@media (prefers-color-scheme: dark)");
+  });
+
+  it("wraps and unwraps inline paint inner span for marker and highlight themes across live theme switches", () => {
+    document.body.innerHTML = '<div data-testid="tweetText">Hello <a href="#x">world</a></div>';
+    const container = document.querySelector('[data-testid="tweetText"]')!;
+    const paragraph = makeParagraph(container);
+
+    const frag = document.createDocumentFragment();
+    frag.append("你好 ");
+    const link = document.createElement("a");
+    link.href = "#x";
+    link.textContent = "世界";
+    frag.append(link);
+
+    const target = renderTranslation(paragraph, frag, {
+      mode: "dual",
+      theme: "marker",
+      wrapperTag: "font",
+      prefix: "block",
+      preformatted: true,
+    });
+
+    const inner = target.querySelector(':scope > span.imt-target-inner[data-imt="inner"]');
+    expect(inner).not.toBeNull();
+    expect(target.childNodes).toHaveLength(1);
+    expect(inner?.textContent).toBe("你好 世界");
+    expect(inner?.querySelector("a")?.getAttribute("href")).toBe("#x");
+
+    // Switching marker -> highlight keeps a single inner wrapper (idempotent, no double-wrapping).
+    updateRenderedStyles(document, { theme: "highlight" });
+    expect(target.classList.contains("imt-theme-highlight")).toBe(true);
+    expect(target.querySelectorAll('span.imt-target-inner[data-imt="inner"]')).toHaveLength(1);
+    expect(target.textContent).toBe("你好 世界");
+
+    // Switching highlight -> solidBorder unwraps the inner span cleanly.
+    updateRenderedStyles(document, { theme: "solidBorder" });
+    expect(target.classList.contains("imt-theme-solidBorder")).toBe(true);
+    expect(target.querySelector('span.imt-target-inner[data-imt="inner"]')).toBeNull();
+    expect(target.textContent).toBe("你好 世界");
+    expect(target.querySelector("a")?.getAttribute("href")).toBe("#x");
+
+    // Switching solidBorder -> marker re-wraps cleanly.
+    updateRenderedStyles(document, { theme: "marker" });
+    expect(target.querySelectorAll('span.imt-target-inner[data-imt="inner"]')).toHaveLength(1);
+    expect(target.querySelector("a")?.getAttribute("href")).toBe("#x");
+    expect(target.querySelector('span[data-imt="inner"]')?.getAttribute("data-imt-multiline")).toBeNull();
+
+    // Multi-line pre-wrap text sets data-imt-multiline="true" so blank lines have zero padding speck.
+    const multiTarget = renderTranslation(
+      makeParagraph(container),
+      translationFragment("第一段\n\n第二段"),
+      { mode: "dual", theme: "highlight", wrapperTag: "font", prefix: "block" },
+    );
+    expect(
+      multiTarget.querySelector('span[data-imt="inner"]')?.getAttribute("data-imt-multiline"),
+    ).toBe("true");
   });
 
   it("uses an adopted stylesheet when constructable stylesheets are available", () => {

@@ -7,7 +7,7 @@
   --imt-paper-bg: rgb(140 125 114 / 9%);
   --imt-paper-border: rgb(140 125 114 / 26%);
   --imt-divider-color: rgb(140 125 114 / 38%);
-  --imt-marker-color: rgb(194 90 67 / 24%);
+  --imt-marker-color: rgb(194 90 67 / 28%);
 }
 
 .imt-target {
@@ -18,6 +18,10 @@
   line-height: var(--imt-target-line-height, inherit) !important;
   word-break: break-word;
   font-feature-settings: normal;
+}
+
+.imt-target-inner {
+  display: inline !important;
 }
 
 .imt-target:lang(zh-CN),
@@ -136,10 +140,11 @@ span[data-imt="space"].imt-source-hidden {
   text-decoration-style: dotted !important;
 }
 
-.imt-theme-highlight {
+.imt-theme-highlight > .imt-target-inner,
+.imt-theme-highlight:not(:has(> .imt-target-inner)) {
   background: var(--imt-highlight-bg) !important;
   border-radius: 0.2em;
-  padding: 0.04em 0.24em;
+  padding: 0.04em 0.22em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -210,10 +215,11 @@ span[data-imt="space"].imt-source-hidden {
   text-decoration-skip-ink: auto !important;
 }
 
-.imt-theme-marker {
+.imt-theme-marker > .imt-target-inner,
+.imt-theme-marker:not(:has(> .imt-target-inner)) {
   background: linear-gradient(
-    transparent 56%,
-    var(--imt-marker-color) 56%,
+    transparent 58%,
+    var(--imt-marker-color) 58%,
     var(--imt-marker-color) 94%,
     transparent 94%
   ) !important;
@@ -223,22 +229,34 @@ span[data-imt="space"].imt-source-hidden {
   -webkit-box-decoration-break: clone;
 }
 
-.imt-theme-dashedBorder {
-  border: 1px dashed var(--imt-accent-color) !important;
+.imt-preformatted.imt-theme-highlight > .imt-target-inner,
+.imt-preformatted.imt-theme-marker > .imt-target-inner,
+.imt-target-inner[data-imt-multiline="true"] {
+  padding-inline: 0;
+}
+
+.imt-theme-dashedBorder,
+.imt-theme-solidBorder {
+  border: 1px solid var(--imt-accent-color) !important;
   border-color: color-mix(in srgb, var(--imt-accent-color) 70%, transparent) !important;
-  border-radius: 0.26em;
-  padding: 0.06em 0.28em !important;
+  border-radius: 0.24em;
+  padding: 0.04em 0.28em !important;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 
-.imt-theme-solidBorder {
-  border: 1px solid var(--imt-accent-color) !important;
-  border-color: color-mix(in srgb, var(--imt-accent-color) 70%, transparent) !important;
-  border-radius: 0.26em;
-  padding: 0.06em 0.28em !important;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
+.imt-theme-dashedBorder {
+  border-style: dashed !important;
+}
+
+.imt-theme-dashedBorder:not([data-imt-inline="true"]):not(.pdf-translation),
+.imt-theme-solidBorder:not([data-imt-inline="true"]):not(.pdf-translation) {
+  display: block !important;
+  width: fit-content;
+  max-width: 100%;
+  margin-block: 0.4em !important;
+  padding: 0.36em 0.62em !important;
+  border-radius: 0.35em;
 }
 
 .imt-theme-thinDashed {
@@ -376,6 +394,6 @@ span[data-imt="space"].imt-source-hidden {
   :root,
   :host {
     /* Never override --imt-target-color (keep inherit so light sites stay crisp under OS dark mode). */
-    --imt-marker-color: rgb(194 90 67 / 26%);
+    --imt-marker-color: rgb(214 108 82 / 32%);
   }
 }

@@ -56,7 +56,14 @@ export function installEditableTranslations(
   const finish = (save: boolean): void => {
     if (!editing) return;
     const target = editing;
-    if (!save) target.textContent = original;
+    if (!save) {
+      const inner = target.querySelector<HTMLElement>(':scope > [data-imt="inner"]');
+      if (inner) {
+        inner.textContent = original;
+      } else {
+        target.textContent = original;
+      }
+    }
     target.removeAttribute("contenteditable");
     target.removeAttribute("spellcheck");
     target.removeAttribute("data-imt-editing");
