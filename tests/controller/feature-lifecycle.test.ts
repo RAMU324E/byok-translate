@@ -5,6 +5,7 @@ const featureSpies = vi.hoisted(() => ({
   floatBallDispose: vi.fn(),
   floatBallRefresh: vi.fn(),
   floatBallInit: vi.fn(),
+  isFloatBallHiddenForCurrentPage: vi.fn(() => false),
   mangaDispose: vi.fn(),
   mangaInit: vi.fn(),
   subtitlesDispose: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock("../../src/shared/messages", async (importOriginal) => {
 });
 vi.mock("../../src/content/features/float-ball", () => ({
   init: featureSpies.floatBallInit,
+  isFloatBallHiddenForCurrentPage: featureSpies.isFloatBallHiddenForCurrentPage,
 }));
 vi.mock("../../src/content/features/manga", () => ({
   initManga: featureSpies.mangaInit,
@@ -318,6 +320,39 @@ describe("content controller feature lifecycle", () => {
     );
     expect(featureSpies.inputInit.mock.calls.length).toBe(inputBefore + 1);
     expect(featureSpies.subtitlesInit).toHaveBeenCalledTimes(3);
+
+    // Same-host SPA chapter navigation (e.g. Suwayomi /chapter/13 -> /chapter/14)
+    // must NOT tear down or remount manga / floatBall (prevents cross-chapter blink & orphan state).
+    const origHref = window.location.href;
+    const mangaDisposeBefore = featureSpies.mangaDispose.mock.calls.length;
+    const mangaInitBefore = featureSpies.mangaInit.mock.calls.length;
+    const fbDisposeBefore = featureSpies.floatBallDispose.mock.calls.length;
+    const fbInitBefore = featureSpies.floatBallInit.mock.calls.length;
+    try {
+      window.history.replaceState({}, "", "/manga/7508/chapter/14");
+      for (const listener of messageListeners) {
+        listener({ type: "configChanged", config: serviceChangedConfig });
+      }
+      await flushMicrotasks();
+      expect(featureSpies.mangaDispose).toHaveBeenCalledTimes(mangaDisposeBefore);
+      expect(featureSpies.mangaInit).toHaveBeenCalledTimes(mangaInitBefore);
+      expect(featureSpies.floatBallDispose).toHaveBeenCalledTimes(fbDisposeBefore);
+      expect(featureSpies.floatBallInit).toHaveBeenCalledTimes(fbInitBefore);
+
+      // Revisiting a pathname previously hidden via per-page hide must remount floatBall
+      featureSpies.isFloatBallHiddenForCurrentPage.mockReturnValue(true);
+      window.history.replaceState({}, "", "/hidden-page");
+      for (const listener of messageListeners) {
+        listener({ type: "configChanged", config: serviceChangedConfig });
+      }
+      await flushMicrotasks();
+      expect(featureSpies.floatBallDispose).toHaveBeenCalledTimes(fbDisposeBefore + 1);
+      expect(featureSpies.floatBallInit).toHaveBeenCalledTimes(fbInitBefore + 1);
+      expect(featureSpies.mangaDispose).toHaveBeenCalledTimes(mangaDisposeBefore);
+    } finally {
+      featureSpies.isFloatBallHiddenForCurrentPage.mockReturnValue(false);
+      window.history.replaceState({}, "", origHref);
+    }
 
     disposeController();
   });

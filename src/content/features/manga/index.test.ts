@@ -6376,4 +6376,118 @@ describe("manga pipeline P0/P1 fixes", () => {
       window.history.replaceState({}, "", origHref);
     }
   });
+
+  it("discovers Suwayomi preloaded display:none chapter images on class reveal without src change and clears busy immediately when M is toggled off mid-flight", async () => {
+    const resolvers = new Map<string, () => void>();
+    const slotStates: Array<{ active?: boolean; busy?: boolean; badge?: string }> = [];
+    const sendMessage = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === "byok_translate_manga_image") {
+        const url = String(msg.imageUrl || "");
+        return new Promise((resolve) => {
+          resolvers.set(url, () =>
+            resolve({
+              ok: true,
+              dataUrl: `data:image/webp;base64,REVEAL_${url.slice(-6)}`,
+              translatedCount: 2,
+            }),
+          );
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage,
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    };
+    const mockDock = {
+      mountMangaSlot: vi.fn(
+        (opts: { initialState: { active?: boolean; busy?: boolean; badge?: string } }) => {
+          slotStates.push(opts.initialState);
+          const button = document.createElement("button");
+          document.body.append(button);
+          return {
+            button,
+            setState: (s: { active?: boolean; busy?: boolean; badge?: string }) => {
+              slotStates.push(s);
+            },
+            unmount: () => button.remove(),
+          };
+        },
+      ),
+    };
+    const prevDock = (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock;
+    (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = mockDock;
+
+    const outer = document.createElement("div");
+    const ch13 = document.createElement("div");
+    const makeImg = (src: string, top: number, hidden = false) => {
+      const img = document.createElement("img");
+      img.src = src;
+      img.className = hidden ? "MuiBox-root muiltr-d5rnur" : "MuiBox-root muiltr-19ao38n";
+      if (hidden) img.style.display = "none";
+      Object.defineProperty(img, "complete", { value: true });
+      Object.defineProperty(img, "naturalWidth", { value: 1125 });
+      Object.defineProperty(img, "naturalHeight", { value: 1600 });
+      mockRect(
+        img,
+        hidden
+          ? { left: 0, top: 0, width: 0, height: 0 }
+          : { left: 100, top, width: 900, height: 1280 },
+      );
+      return img;
+    };
+    const p1 = makeImg("https://suwayomi.test/api/v1/manga/7508/chapter/13/page/0", 0);
+    const p2 = makeImg("https://suwayomi.test/api/v1/manga/7508/chapter/13/page/1", 1300);
+    ch13.append(p1, p2);
+    const ch14 = document.createElement("div");
+    // Preloaded hidden Ch14 image (already loaded with src, display:none)
+    const ch14p1 = makeImg("https://suwayomi.test/api/v1/manga/7508/chapter/14/page/0", 0, true);
+    ch14.append(ch14p1);
+    outer.append(ch13, ch14);
+    document.body.append(outer);
+
+    const ctx = createMangaContext();
+    ctx.config.manga.concurrency = 10;
+    const dispose = initManga(ctx);
+    try {
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      await vi.waitFor(() => expect(resolvers.size).toBe(2));
+      expect(resolvers.has(ch14p1.src)).toBe(false);
+
+      // Reveal preloaded Ch14 page solely via class + style change (no src mutation, no URL change!)
+      ch14p1.style.display = "block";
+      ch14p1.className = "MuiBox-root muiltr-19ao38n";
+      mockRect(ch14p1, { left: 100, top: 2600, width: 900, height: 1280 });
+
+      await vi.waitFor(() => expect(resolvers.has(ch14p1.src)).toBe(true), {
+        timeout: 600,
+      });
+
+      // Resolve p1 while p2 & ch14p1 remain in-flight, then toggle M OFF mid-flight:
+      resolvers.get(p1.src)!();
+      await vi.waitFor(() => expect(p1.dataset.byokTranslated).toBe("1"));
+
+      window.dispatchEvent(new CustomEvent("byok:translate-manga"));
+      // Busy must drop to false IMMEDIATELY on toggle-off (no zombie busy indicator), and p1 must restore cleanly!
+      expect(slotStates[slotStates.length - 1]).toMatchObject({
+        active: false,
+        busy: false,
+        badge: undefined,
+      });
+      expect(p1.src).toBe("https://suwayomi.test/api/v1/manga/7508/chapter/13/page/0");
+      expect(p1.dataset.byokTranslated).toBeUndefined();
+
+      // Settling cancelled in-flight requests must not corrupt state or re-apply translations
+      resolvers.get(p2.src)!();
+      resolvers.get(ch14p1.src)!();
+      await Promise.resolve();
+      expect(p2.dataset.byokTranslated).toBeUndefined();
+      expect(ch14p1.dataset.byokTranslated).toBeUndefined();
+    } finally {
+      dispose();
+      (window as Window & { __byokEdgeDock?: unknown }).__byokEdgeDock = prevDock;
+    }
+  });
 });

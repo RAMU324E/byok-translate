@@ -215,6 +215,10 @@ function isDockHiddenForCurrentPage(): boolean {
   }
 }
 
+export function isFloatBallHiddenForCurrentPage(): boolean {
+  return isDockHiddenForCurrentPage();
+}
+
 function markDockHiddenForCurrentPage(): void {
   const key = getHiddenDockKey();
   hiddenDockPages.add(key);

@@ -23,7 +23,10 @@ import {
 import { resolvePromptPreset } from "../../shared/prompt-presets";
 import type { Config, Rule } from "../../shared/types";
 import type { FeatureContext } from "../features/context";
-import { init as initFloatBall } from "../features/float-ball";
+import {
+  init as initFloatBall,
+  isFloatBallHiddenForCurrentPage,
+} from "../features/float-ball";
 import { init as initHoverTranslation } from "../features/hover-translate";
 import { init as initInputTranslation } from "../features/input-translate";
 import { init as initSelectionTranslation } from "../features/selection-translate";
@@ -696,7 +699,13 @@ export async function init(): Promise<() => void> {
     currentRule = current.rule;
     const config = current.config;
     const rule = current.rule;
-    const pageKey = `${window.location.hostname}${window.location.pathname}`;
+    const hostname = window.location.hostname;
+    const pageKey = `${hostname}${window.location.pathname}`;
+    const floatBallRouteKey =
+      (window as Window & { __byokFloatBallHiddenOnPage?: boolean })
+        .__byokFloatBallHiddenOnPage || isFloatBallHiddenForCurrentPage()
+        ? pageKey
+        : hostname;
 
     syncFeature(
       "floatBall",
@@ -704,7 +713,7 @@ export async function init(): Promise<() => void> {
         config.floatBall?.enabled,
         config.floatBall?.position,
         config.uiLanguage,
-        pageKey,
+        floatBallRouteKey,
       ]),
       initFloatBall,
     );
@@ -787,11 +796,10 @@ export async function init(): Promise<() => void> {
         config.manga?.enabled,
         config.manga?.customSites ?? "",
         config.uiLanguage,
-        pageKey,
+        hostname,
       ]),
       initManga,
     );
-    const hostname = window.location.hostname;
     const isNeverSite = matchesSubtitleSiteList(
       hostname,
       config.neverTranslateSites,
@@ -859,7 +867,7 @@ export async function init(): Promise<() => void> {
         config.manga?.enabled,
         config.manga?.customSites ?? "",
         config.uiLanguage,
-        pageKey,
+        hostname,
       ]),
       initManga,
     );

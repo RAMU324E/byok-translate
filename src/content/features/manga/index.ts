@@ -127,6 +127,8 @@ const CHAPTER_ATTR_FILTER: string[] = [
   "src",
   "srcset",
   "hidden",
+  "class",
+  "style",
   ...DEFAULT_LAZY_SRC_ATTRS,
 ];
 
@@ -1053,7 +1055,10 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     resolve: (release: (() => void) | null) => void;
   }> = [];
   let chapterScope = "all";
-  let activeCount = 0;
+  let activeChapterCount = 0;
+  let activePriorityCount = 0;
+  const isChapterBusy = (): boolean => chapterActive && activeChapterCount > 0;
+  const isMangaBusy = (): boolean => activePriorityCount > 0 || isChapterBusy();
   let doneCount = 0;
   let totalCount = 0;
   let sameLangCount = 0;
@@ -1073,6 +1078,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   let chapterRescanTimer: number | null = null;
   let chapterRescanDelayMs: number | null = null;
   let lastRescannedHref = window.location.href;
+  let lastRefreshedHref = window.location.href;
+  let lastRefreshedPathname = window.location.pathname;
   let chapterLoadListener: ((event: Event) => void) | null = null;
   let chapterRouteListener: (() => void) | null = null;
   let chapterScrollListener: (() => void) | null = null;
@@ -1123,7 +1130,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   // Exportable translated-page registry (persists across Comic Looms virtualized scroll unmount & live config refresh)
   const SESSION_EXPORT_MAX_PAGES = 160;
   const SESSION_EXPORT_MAX_CHARS = resolveSessionExportMaxChars();
-  const pageExportKey = `${window.location.origin}${window.location.pathname}`;
+  const getPageExportKey = (): string =>
+    `${window.location.origin}${window.location.pathname}`;
   interface SessionExportRecord {
     key: string;
     sortKey: number;
@@ -1131,6 +1139,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     dataUrl: string;
     img: HTMLImageElement | null;
     cacheGen: number;
+    clShadow?: ShadowRoot | null;
+    clPageKey?: string;
     wordless?: boolean;
   }
   const sessionTranslatedExports = new Map<string, SessionExportRecord>();
@@ -1350,18 +1360,18 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   };
 
   const getSlotState = (): EdgeDockMangaSlotState => {
-    const badge =
-      activeCount > 0
-        ? (() => {
-            const progress = getChapterProgress();
-            return progress.total > 0
-              ? `${progress.done}/${progress.total}`
-              : undefined;
-          })()
-        : undefined;
+    const busy = isMangaBusy();
+    const badge = isChapterBusy()
+      ? (() => {
+          const progress = getChapterProgress();
+          return progress.total > 0
+            ? `${progress.done}/${progress.total}`
+            : undefined;
+        })()
+      : undefined;
     return {
       active: chapterActive,
-      busy: activeCount > 0,
+      busy,
       badge,
       translatedCount: getExportablePageCount(),
     };
@@ -1531,6 +1541,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       sortKey = Math.min(existing.sortKey, sortKey);
       sessionTranslatedExports.delete(key);
     }
+    const clShadowForRec = isComicLooms
+      ? (getHelper()?.getComicLoomsShadowRoot?.() ?? null)
+      : null;
     sessionTranslatedExports.set(key, {
       key,
       sortKey,
@@ -1538,13 +1551,16 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       dataUrl: translatedUrl,
       img: isComicLooms ? null : img,
       cacheGen: recordCacheGen,
+      ...(isComicLooms
+        ? { clShadow: clShadowForRec, clPageKey: getPageExportKey() }
+        : {}),
       ...(isWordless ? { wordless: true } : {}),
     });
     sessionExportChars += translatedUrl.length;
     imgExportKeyMap.set(img, key);
 
     if (isComicLooms && recordCacheGen === cacheGeneration) {
-      const persisted = persistedComicLoomsExports.get(pageExportKey);
+      const persisted = persistedComicLoomsExports.get(getPageExportKey());
       if (persisted && persisted.cacheGen === cacheGeneration) {
         persisted.records.set(key, {
           key,
@@ -1584,7 +1600,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         );
         if (evicted.isComicLooms) {
           persistedComicLoomsExports
-            .get(pageExportKey)
+            .get(getPageExportKey())
             ?.records.delete(evictKey);
         }
         if (evicted.img && imgExportKeyMap.get(evicted.img) === evictKey) {
@@ -1603,7 +1619,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     const key = imgExportKeyMap.get(img);
     if (!key) return;
     imgExportKeyMap.delete(img);
-    persistedComicLoomsExports.get(pageExportKey)?.records.delete(key);
+    persistedComicLoomsExports.get(getPageExportKey())?.records.delete(key);
     const existing = sessionTranslatedExports.get(key);
     if (existing) {
       sessionExportChars = Math.max(
@@ -1617,7 +1633,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
 
   const clearAllExportableTranslations = (clearPersisted = true): void => {
     if (clearPersisted) {
-      persistedComicLoomsExports.delete(pageExportKey);
+      persistedComicLoomsExports.delete(getPageExportKey());
     }
     if (sessionTranslatedExports.size === 0) return;
     sessionTranslatedExports.clear();
@@ -1975,6 +1991,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
           ? existing.translatedUrl
           : "";
       const clIdx = getComicLoomsImageIndex(img);
+      const clShadowNow =
+        clIdx !== null ? (getHelper()?.getComicLoomsShadowRoot?.() ?? null) : null;
       const clCachedRec =
         clIdx !== null
           ? sessionTranslatedExports.get(`cl:${clIdx}`)
@@ -1982,7 +2000,9 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       const clCachedUrl =
         clCachedRec &&
         !clCachedRec.wordless &&
-        clCachedRec.cacheGen === cacheGeneration
+        clCachedRec.cacheGen === cacheGeneration &&
+        (!clCachedRec.clShadow || clCachedRec.clShadow === clShadowNow) &&
+        (!clCachedRec.clPageKey || clCachedRec.clPageKey === getPageExportKey())
           ? clCachedRec.dataUrl
           : undefined;
       const cachedUrl = validExistingUrl || getPageUrlCache(realUrl) || clCachedUrl;
@@ -2045,7 +2065,11 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     );
 
     inFlightImgs.add(img);
-    activeCount++;
+    if (isChapterTask) {
+      activeChapterCount++;
+    } else {
+      activePriorityCount++;
+    }
     updateButtonUi();
 
     let releaseSlot: (() => void) | null = null;
@@ -2290,7 +2314,13 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       if (clearedPendingSource) {
         pendingChapterSources.delete(realUrl);
       }
-      activeCount = Math.max(0, activeCount - 1);
+      if (isChapterTask) {
+        if (runId === chapterRunId) {
+          activeChapterCount = Math.max(0, activeChapterCount - 1);
+        }
+      } else {
+        activePriorityCount = Math.max(0, activePriorityCount - 1);
+      }
       const canFollowUp =
         isChapterTask &&
         !disposed &&
@@ -2381,6 +2411,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     }
     chapterRunId++;
     chapterActive = false;
+    activeChapterCount = 0;
     chapterObserver?.disconnect();
     chapterObserver = null;
     chapterDomObserver?.disconnect();
@@ -2789,6 +2820,20 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
       if (rec.type === "attributes") {
         const target = rec.target;
         if (isOwnMutationNode(target)) continue;
+        if (rec.attributeName === "class" || rec.attributeName === "style") {
+          if (
+            !(target instanceof HTMLImageElement) ||
+            (chapterActive && trackedSet.has(target)) ||
+            (upscaleChapterActive && upscaleTrackedSet.has(target)) ||
+            inFlightImgs.has(target) ||
+            upscaleInFlightImgs.has(target) ||
+            peekingImg === target ||
+            target.dataset.byokTranslated === "1"
+          ) {
+            continue;
+          }
+          return true;
+        }
         if (target instanceof HTMLImageElement) {
           const record = imageRecords.get(target);
           if (
@@ -3914,6 +3959,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
 
     chapterRunId++;
     chapterActive = true;
+    activeChapterCount = 0;
     chapterStartHref = window.location.href;
     lastRescannedHref = window.location.href;
     chapterStartSeriesKey = extractMangaSeriesKey(window.location.pathname);
@@ -4126,7 +4172,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             }
           }
         }
-        if (activeCount > 0) {
+        if (isChapterBusy()) {
           updateButtonUi();
         }
         if (window.location.href !== lastRescannedHref) {
@@ -5004,7 +5050,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
     return {
       isMangaPage,
       chapterActive,
-      chapterBusy: chapterActive && activeCount > 0,
+      chapterBusy: isChapterBusy(),
       chapterDone: progress.done,
       chapterTotal: progress.total,
       exportCount,
@@ -5575,7 +5621,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   // Re-seed exportable translations if initManga remounted after a live config refresh while images stayed translated
   if (window === window.top) {
     const clShadow = getHelper()?.getComicLoomsShadowRoot?.() ?? null;
-    const persisted = persistedComicLoomsExports.get(pageExportKey);
+    const persisted = persistedComicLoomsExports.get(getPageExportKey());
     if (persisted) {
       if (
         persisted.cacheGen === cacheGeneration &&
@@ -5598,6 +5644,8 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
             dataUrl: rec.dataUrl,
             img: null,
             cacheGen: persisted.cacheGen,
+            clShadow: persisted.shadowRoot,
+            clPageKey: getPageExportKey(),
             ...(rec.wordless ? { wordless: true } : {}),
           });
           sessionExportChars += rec.dataUrl.length;
@@ -5609,7 +5657,7 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         persisted.cacheGen !== cacheGeneration ||
         !persisted.shadowRoot.host?.isConnected
       ) {
-        persistedComicLoomsExports.delete(pageExportKey);
+        persistedComicLoomsExports.delete(getPageExportKey());
       }
     }
 
@@ -5668,13 +5716,13 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
         }
       }
       if (savedCl.size > 0) {
-        persistedComicLoomsExports.set(pageExportKey, {
+        persistedComicLoomsExports.set(getPageExportKey(), {
           shadowRoot: clShadow,
           cacheGen: cacheGeneration,
           records: savedCl,
         });
       } else {
-        persistedComicLoomsExports.delete(pageExportKey);
+        persistedComicLoomsExports.delete(getPageExportKey());
       }
     }
     stopChapterTranslation(false, false);
@@ -5714,22 +5762,73 @@ export function initManga(ctx: FeatureContext): MangaDisposer {
   dispose.refresh = () => {
     pruneDisconnectedDockSlot();
     syncRenderConfigChange();
+    const hrefChanged = window.location.href !== lastRefreshedHref;
+    const pathChanged = window.location.pathname !== lastRefreshedPathname;
+    if (hrefChanged) {
+      lastRefreshedHref = window.location.href;
+    }
+    if (pathChanged) {
+      lastRefreshedPathname = window.location.pathname;
+      if (!chapterActive && !upscaleChapterActive) {
+        clearAllExportableTranslations(false);
+      } else {
+        // Purge Comic Looms exports from any previous gallery path/shadowRoot while preserving same-series chapters
+        const curKey = getPageExportKey();
+        const curShadow = getHelper()?.getComicLoomsShadowRoot?.() ?? null;
+        let removedAny = false;
+        for (const [k, rec] of Array.from(sessionTranslatedExports.entries())) {
+          if (
+            rec.isComicLooms &&
+            ((rec.clPageKey && rec.clPageKey !== curKey) ||
+              (rec.clShadow && rec.clShadow !== curShadow))
+          ) {
+            sessionExportChars = Math.max(
+              0,
+              sessionExportChars - rec.dataUrl.length,
+            );
+            sessionTranslatedExports.delete(k);
+            removedAny = true;
+          }
+        }
+        if (removedAny) syncExportState();
+      }
+    }
+    const decision = getSiteDecision();
+    if (decision.excluded) {
+      if (chapterActive) stopChapterTranslation(true, true);
+      if (upscaleChapterActive) stopStandaloneUpscale(true, true);
+      dockedSlot?.unmount();
+      dockedSlot = null;
+      unmountStandaloneButton();
+      buttonEl = null;
+      buttonMounted = false;
+      emitUpscaleUiState();
+      return;
+    }
+    const shouldMountButton = Boolean(
+      window === window.top &&
+        (decision.matched ||
+          Boolean(getHelper()?.isAutoDetectedMangaPage?.()) ||
+          chapterActive ||
+          upscaleChapterActive),
+    );
     if (ctx.config.floatBall?.enabled === false) {
       dockedSlot?.unmount();
       dockedSlot = null;
       unmountStandaloneButton();
       buttonEl = null;
       buttonMounted = false;
-    } else if (
-      !buttonMounted &&
-      window === window.top &&
-      !getSiteDecision().excluded &&
-      (getSiteDecision().matched ||
-        Boolean(getHelper()?.isAutoDetectedMangaPage?.()) ||
-        chapterActive ||
-        upscaleChapterActive)
-    ) {
+    } else if (hrefChanged && buttonMounted && !shouldMountButton) {
+      dockedSlot?.unmount();
+      dockedSlot = null;
+      unmountStandaloneButton();
+      buttonEl = null;
+      buttonMounted = false;
+    } else if (!buttonMounted && shouldMountButton) {
       mountMangaButton();
+    }
+    if (hrefChanged) {
+      handleSpaUrlChanged();
     }
     emitUpscaleUiState();
   };
