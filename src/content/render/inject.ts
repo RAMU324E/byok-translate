@@ -2387,106 +2387,6 @@ function adjustColorForDarkContrast(
   return rgbToHex(best);
 }
 
-const SCRIPT_GROUP_BY_LANG: Readonly<Record<string, string>> = {
-  en: "latin",
-  fr: "latin",
-  de: "latin",
-  es: "latin",
-  it: "latin",
-  pt: "latin",
-  nl: "latin",
-  pl: "latin",
-  sv: "latin",
-  no: "latin",
-  nb: "latin",
-  nn: "latin",
-  da: "latin",
-  fi: "latin",
-  cs: "latin",
-  sk: "latin",
-  hu: "latin",
-  ro: "latin",
-  tr: "latin",
-  vi: "latin",
-  id: "latin",
-  ms: "latin",
-  tl: "latin",
-  ca: "latin",
-  gl: "latin",
-  eu: "latin",
-  hr: "latin",
-  sl: "latin",
-  lt: "latin",
-  lv: "latin",
-  et: "latin",
-  is: "latin",
-  ga: "latin",
-  cy: "latin",
-  mt: "latin",
-  sq: "latin",
-  af: "latin",
-  sw: "latin",
-  zh: "cjk",
-  ja: "cjk",
-  ru: "cyrillic",
-  uk: "cyrillic",
-  be: "cyrillic",
-  bg: "cyrillic",
-  sr: "cyrillic",
-  mk: "cyrillic",
-  kk: "cyrillic",
-  ky: "cyrillic",
-  mn: "cyrillic",
-  tg: "cyrillic",
-  ar: "arabic",
-  fa: "arabic",
-  ur: "arabic",
-  ps: "arabic",
-  sd: "arabic",
-  ug: "arabic",
-  hi: "devanagari",
-  mr: "devanagari",
-  ne: "devanagari",
-  sa: "devanagari",
-};
-
-function sharesWritingScript(
-  sourceLang: string | undefined,
-  targetLang: string | undefined,
-): boolean {
-  if (!sourceLang || !targetLang) return false;
-  const normSrc = sourceLang.trim().toLowerCase();
-  const normTgt = targetLang.trim().toLowerCase();
-  if (!normSrc || !normTgt || normSrc === "auto" || normTgt === "auto") {
-    return false;
-  }
-  if (normSrc === normTgt) return false;
-  const srcPrimary = normSrc.split(/[-_]/)[0] ?? "";
-  const tgtPrimary = normTgt.split(/[-_]/)[0] ?? "";
-  const srcGroup = SCRIPT_GROUP_BY_LANG[srcPrimary];
-  const tgtGroup = SCRIPT_GROUP_BY_LANG[tgtPrimary];
-  return Boolean(srcGroup && tgtGroup && srcGroup === tgtGroup);
-}
-
-function resolveEffectiveTheme(
-  theme: string,
-  container: Element,
-  sourceLang?: string,
-  targetLang?: string,
-): string {
-  if (theme === "none" && sharesWritingScript(sourceLang, targetLang)) {
-    // A multilingual X timeline should not dim only the same-script translations.
-    if (
-      /(?:^|\.)(?:x|twitter)\.com$/i.test(container.ownerDocument.location?.hostname ?? "") &&
-      container.closest('[data-testid="tweetText"]')
-    ) {
-      return theme;
-    }
-    return "weakening";
-  }
-  return theme;
-}
-
 /** Insert a translated fragment at the end of its paragraph container. */
 export function renderTranslation(
   paragraph: Paragraph,
@@ -2515,14 +2415,8 @@ export function renderTranslation(
   const canInPlace = isPureTextParagraph(paragraph, fragment);
   const rawTranslated = `${fragment.textContent ?? ""}${textSuffix}`;
 
-  const effectiveTheme = resolveEffectiveTheme(
-    options.theme,
-    paragraph.container,
-    options.sourceLang,
-    options.lang,
-  );
   const target = createTarget(paragraph, "target", options.wrapperTag);
-  target.classList.add(`imt-theme-${effectiveTheme}`);
+  target.classList.add(`imt-theme-${options.theme}`);
   if (options.preformatted) target.classList.add("imt-preformatted");
   if (options.lang) {
     target.lang = options.lang;
@@ -2928,13 +2822,7 @@ export function updateRenderedStyles(
     if (!stateBelongsToRoot(root, state)) continue;
     const target = state.target;
     if (!target || target.dataset.imt !== "target") continue;
-    const effectiveTheme = resolveEffectiveTheme(
-      options.theme,
-      state.paragraph.container,
-      state.sourceLang,
-      state.lang,
-    );
-    const nextThemeClass = `imt-theme-${effectiveTheme}`;
+    const nextThemeClass = `imt-theme-${options.theme}`;
     for (const cls of [...target.classList]) {
       if (cls.startsWith("imt-theme-") && cls !== nextThemeClass) {
         target.classList.remove(cls);

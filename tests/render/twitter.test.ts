@@ -35,11 +35,11 @@ it("keeps default tweet translations at full contrast across languages and style
       },
     );
   });
-  for (const target of targets.slice(0, 2)) {
+  for (const target of targets) {
     expect(target.classList.contains("imt-theme-none")).toBe(true);
+    expect(target.classList.contains("imt-theme-weakening")).toBe(false);
     expect(target.style.getPropertyValue("--imt-target-font-size")).toBe("");
   }
-  expect(targets[2]!.classList.contains("imt-theme-weakening")).toBe(true);
 
   updateRenderedStyles(document, {
     theme: "weakening", style: { fontSize: 19, color: "#123456" },

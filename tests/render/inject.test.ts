@@ -1487,7 +1487,7 @@ describe("renderTranslation", () => {
     );
     expect(lightTarget.style.getPropertyValue("--imt-target-color")).toBe("#1a2b3c");
 
-    // 3) Same-script theme auto-distinction applies imt-theme-weakening for Latin-Latin & CJK-CJK.
+    // 3) Theme "none" stays strictly imt-theme-none across same-script and cross-script pairs (no implicit dimming).
     const latinTarget = renderTranslation(
       { ...makeParagraph(document.querySelector("#same-latin")!), id: "same-latin" },
       translationFragment("Hello"),
@@ -1500,7 +1500,8 @@ describe("renderTranslation", () => {
         lang: "en",
       },
     );
-    expect(latinTarget.classList.contains("imt-theme-weakening")).toBe(true);
+    expect(latinTarget.classList.contains("imt-theme-none")).toBe(true);
+    expect(latinTarget.classList.contains("imt-theme-weakening")).toBe(false);
 
     const cjkTarget = renderTranslation(
       { ...makeParagraph(document.querySelector("#same-cjk")!), id: "same-cjk" },
@@ -1514,7 +1515,8 @@ describe("renderTranslation", () => {
         lang: "zh-CN",
       },
     );
-    expect(cjkTarget.classList.contains("imt-theme-weakening")).toBe(true);
+    expect(cjkTarget.classList.contains("imt-theme-none")).toBe(true);
+    expect(cjkTarget.classList.contains("imt-theme-weakening")).toBe(false);
 
     const crossTarget = renderTranslation(
       { ...makeParagraph(document.querySelector("#cross-script")!), id: "cross-script" },
