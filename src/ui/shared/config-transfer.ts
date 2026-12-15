@@ -159,6 +159,7 @@ const RECOGNIZED_V2_KEYS = new Set<string>([
   "translationModeLanguagePattern",
   "translationThemePatterns",
   "translateMainOnly",
+  "translateWholePageControls",
   "translateToPageEndImmediately",
   "immediateTranslationConcurrency",
   "translationMask",

@@ -1320,6 +1320,182 @@ describe("TranslationController", () => {
     }
   });
 
+  it("skips repetitive short buttons and UI metadata widgets in whole-page mode by default, and translates them when translateWholePageControls is enabled", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <header>
+        <button><svg><title>Create video icon title text</title></svg><span>Create</span></button>
+        <button>Ask YouTube</button>
+      </header>
+      <div id="movie_player"><p>Player debug text should never translate.</p></div>
+      <div class="comment">
+        <p>This is a genuine user comment worth translating.</p>
+        <span class="yt-button-shape"><button><span>Reply</span></button></span>
+        <div role="button">Translate to English</div>
+        <button>1 reply</button>
+        <button>返信</button>
+      </div>
+      <yt-content-metadata-view-model><div>ConnorDawg</div><div>1.2M 4d ago</div></yt-content-metadata-view-model>
+      <div role="button"><h3>Clickable Video Card Heading</h3></div>
+      <button>Click here to read the full engineering announcement and migration notes</button>
+    `;
+    const youtubeLikeRule = {
+      ...generalRule,
+      isTranslateTitle: false,
+      excludeSelectors: [
+        ...(generalRule.excludeSelectors ?? []),
+        "#movie_player",
+        "yt-content-metadata-view-model",
+      ],
+    };
+
+    const getSentTexts = () =>
+      portPosts
+        .filter(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            paragraphs: Array<{ id: string; text: string }>;
+          } => (item as { type?: string }).type === "translate",
+        )
+        .flatMap((req) => req.paragraphs.map((p) => p.text));
+
+    const controller = new TranslationController(
+      { ...config(), translateMainOnly: false, translateWholePageControls: false },
+      youtubeLikeRule,
+    );
+    try {
+      controller.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const defaultJoined = getSentTexts().join(" | ");
+      expect(defaultJoined).toContain("This is a genuine user comment worth translating.");
+      expect(defaultJoined).toContain("Clickable Video Card Heading");
+      expect(defaultJoined).toContain(
+        "Click here to read the full engineering announcement and migration notes",
+      );
+      expect(defaultJoined).not.toContain("Create");
+      expect(defaultJoined).not.toContain("Ask YouTube");
+      expect(defaultJoined).not.toContain("Reply");
+      expect(defaultJoined).not.toContain("Translate to English");
+      expect(defaultJoined).not.toContain("1 reply");
+      expect(defaultJoined).not.toContain("返信");
+      expect(defaultJoined).not.toContain("ConnorDawg");
+      expect(defaultJoined).not.toContain("1.2M 4d ago");
+      expect(defaultJoined).not.toContain("Player debug text should never translate.");
+
+      // Dynamically mutated text inside a short button must also be skipped while toggle is off.
+      portPosts.length = 0;
+      const dynamicBtn = document.createElement("button");
+      dynamicBtn.innerHTML = "<span>Show more</span>";
+      document.body.append(dynamicBtn);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(getSentTexts()).not.toContain("Show more");
+
+      // Turning translateWholePageControls ON live-retranslates short buttons,
+      // while still protecting #movie_player and compact metric/age chips.
+      portPosts.length = 0;
+      controller.update(
+        { ...config(), translateMainOnly: false, translateWholePageControls: true },
+        youtubeLikeRule,
+      );
+      await vi.advanceTimersByTimeAsync(150);
+
+      const enabledJoined = getSentTexts().join(" | ");
+      expect(enabledJoined).toContain("Create");
+      expect(enabledJoined).toContain("Ask YouTube");
+      expect(enabledJoined).toContain("Reply");
+      expect(enabledJoined).toContain("Translate to English");
+      expect(enabledJoined).toContain("1 reply");
+      expect(enabledJoined).toContain("ConnorDawg");
+      expect(enabledJoined).not.toContain("1.2M 4d ago");
+      expect(enabledJoined).not.toContain("Player debug text should never translate.");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("retires stale translation when a long button shrinks to a short label, ignores CSS-hidden button tooltips, and does not restart main-mode tabs on translateWholePageControls changes", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <article>
+        <p id="prose">Main article paragraph for translation.</p>
+        <div id="btn-host"><button id="shrinking-btn">Click here to read the full engineering announcement and migration notes</button></div>
+        <button id="tooltip-btn">Share<span style="display: none">Long hidden tooltip description that exceeds short button limits</span></button>
+      </article>
+    `;
+
+    // 1. Main-mode tab must NOT restart or reset runtimeMode when translateWholePageControls changes.
+    const mainController = new TranslationController(
+      { ...config(), translateMainOnly: true, translateWholePageControls: false },
+      { ...generalRule, isTranslateTitle: false },
+    );
+    try {
+      mainController.start("main");
+      await vi.advanceTimersByTimeAsync(150);
+      mainController.setMode("translation");
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("translation");
+
+      portPosts.length = 0;
+      mainController.update(
+        { ...config(), translateMainOnly: true, translateWholePageControls: true },
+        { ...generalRule, isTranslateTitle: false },
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(
+        portPosts.filter((m) => (m as { type?: string }).type === "translate"),
+      ).toHaveLength(0);
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("translation");
+    } finally {
+      mainController.destroy();
+    }
+
+    // 2. Whole-page mode skips CSS-hidden tooltip button and retires stale translation when long button becomes short.
+    portPosts.length = 0;
+    const wholeController = new TranslationController(
+      { ...config(), translateMainOnly: false, translateWholePageControls: false },
+      { ...generalRule, isTranslateTitle: false },
+    );
+    try {
+      wholeController.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+
+      const req = portPosts.find(
+        (
+          item,
+        ): item is {
+          type: "translate";
+          requestId: string;
+          paragraphs: Array<{ id: string; text: string }>;
+        } => (item as { type?: string }).type === "translate",
+      )!;
+      const texts = req.paragraphs.map((p) => p.text).join(" | ");
+      expect(texts).not.toContain("Share");
+      const longBtnPara = req.paragraphs.find((p) =>
+        p.text.includes("engineering announcement"),
+      )!;
+      expect(longBtnPara).toBeDefined();
+
+      portListeners.at(-1)?.({
+        type: "translateResult",
+        requestId: req.requestId,
+        results: [{ id: longBtnPara.id, text: "点击阅读完整工程公告" }],
+        done: true,
+      });
+      const host = document.getElementById("btn-host")!;
+      expect(host.querySelector('[data-imt="target"]')).not.toBeNull();
+
+      // Shrink button label to short action -> stale translation must be retired cleanly.
+      const btn = document.getElementById("shrinking-btn")!;
+      btn.textContent = "Close";
+      await vi.advanceTimersByTimeAsync(250);
+      expect(host.querySelector('[data-imt="target"]')).toBeNull();
+    } finally {
+      wholeController.destroy();
+    }
+  });
+
   it("resolves per-service PlaceholderStyle from getServices for both encoding and decoding", async () => {
     vi.useFakeTimers();
     sendMessageImpl.fn = (message: unknown) => {

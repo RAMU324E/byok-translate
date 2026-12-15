@@ -43,6 +43,10 @@ const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
   /^\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)$/i,
   // Pure relative age chips (e.g. "5 hrs ago", "2 days ago", "3m ago")
   /^\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago$/i,
+  // Compact count + relative age metadata chips (e.g. "1.2M 4d ago", "59K · 14h ago", "1.2M views • 4 days ago")
+  /^(?:[^\p{L}\d\s]\s*)?\d+(?:[.,]\d+)?\s*[kmb]?\+?(?:\s+(?:views?|watching|plays?))?(?:\s*[•·|,-]\s*|\s+)\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)\s+ago$/iu,
+  // Compact abbreviated counters (e.g. "37K", "1.2M", "2.5B", "145K")
+  /^(?:[^\p{L}\d\s]\s*)?[+-]?\d+(?:[.,]\d+)?\s*[kKMB]\+?$/u,
   // Pure read-time chips (e.g. "3 MIN READ", "5 min read")
   /^\d+\s+mins?\s+read$/i,
   // Single ASCII letter
@@ -622,10 +626,15 @@ function isBreak(node: Node): boolean {
 function plainText(
   nodes: readonly Node[],
   rule: Rule,
-  options?: { includeStayOriginal?: boolean; skipMemo?: Map<Element, boolean> },
+  options?: {
+    includeStayOriginal?: boolean;
+    skipMemo?: Map<Element, boolean>;
+    shouldSkipSubtree?: (element: Element) => boolean;
+  },
 ): string {
   const includeStayOriginal = options?.includeStayOriginal === true;
   const skipMemo = options?.skipMemo;
+  const shouldSkipSubtree = options?.shouldSkipSubtree;
   const read = (node: Node): string => {
     if (node.nodeType === 3) {
       return getInPlaceOriginalValue(node) ?? node.nodeValue ?? "";
@@ -637,6 +646,7 @@ function plainText(
 
     const element = node as Element;
     if (
+      shouldSkipSubtree?.(element) ||
       shouldSkipElement(element, rule, skipMemo) ||
       (!includeStayOriginal && isStayOriginal(element, rule))
     ) {
@@ -807,7 +817,10 @@ export function extractParagraphs(
   const addParagraph = (container: Element, nodes: readonly Node[]): void => {
     const sourceNodes = filterSourceNodes(nodes);
     if (!sourceNodes.length) return;
-    const sourceText = plainText(sourceNodes, rule, { skipMemo }).trim();
+    const sourceText = plainText(sourceNodes, rule, {
+      skipMemo,
+      shouldSkipSubtree,
+    }).trim();
     if (sourceText.length < minimumLength) return;
     if (isNonTranslatableText(sourceText)) return;
     if (matchesExcludeRegexps(sourceText, rule.excludeRegexps)) return;
@@ -816,7 +829,8 @@ export function extractParagraphs(
     const encoded = encode(
       sourceNodes,
       placeholderStyle,
-      (element) => isStayOriginal(element, rule),
+      (element) =>
+        isStayOriginal(element, rule) || Boolean(shouldSkipSubtree?.(element)),
       (element) => shouldSkipElement(element, rule, skipMemo),
       { preserveFormattingWrappers: rule.enableRichTranslate !== false },
     );
@@ -841,6 +855,12 @@ export function extractParagraphs(
       }
       const el = node as Element;
       if (el.hasAttribute("data-imt")) return "";
+      if (
+        shouldSkipSubtree?.(el) ||
+        shouldSkipElement(el, rule, skipMemo)
+      ) {
+        return "";
+      }
       if (el.tagName === "BR") return "\n";
       return Array.from(el.childNodes, read).join("");
     };
@@ -898,7 +918,10 @@ export function extractParagraphs(
     }
 
     effectiveNodes = filterSourceNodes(effectiveNodes);
-    const totalLength = plainText(effectiveNodes, rule, { skipMemo }).trim().length;
+    const totalLength = plainText(effectiveNodes, rule, {
+      skipMemo,
+      shouldSkipSubtree,
+    }).trim().length;
     const breakLimit = rule.lineBreakMaxTextCount ?? 0;
     const groups =
       effectiveNodes.some(isBreak) && totalLength > breakLimit
@@ -953,7 +976,10 @@ export function extractParagraphs(
         run.push(...filterSourceNodes(element.childNodes));
         continue;
       }
-      if (shouldSkipSubtree?.(element)) continue;
+      if (shouldSkipSubtree?.(element)) {
+        flush();
+        continue;
+      }
       if (hasAssignedSlotNodes(element)) continue;
       if (element.tagName.toUpperCase() === "IFRAME") {
         const iframeDoc = tryGetAdoptableIframeDocument(

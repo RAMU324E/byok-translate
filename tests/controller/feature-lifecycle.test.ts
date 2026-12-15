@@ -154,6 +154,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     translationModeLanguagePattern: { dualMatches: [], translationMatches: [] },
     translationThemePatterns: {},
     translateMainOnly: true,
+    translateWholePageControls: false,
     translateToPageEndImmediately: false,
     immediateTranslationConcurrency: 3,
     translationMask: false,

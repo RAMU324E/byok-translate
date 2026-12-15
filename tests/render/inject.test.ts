@@ -436,7 +436,8 @@ describe("renderTranslation", () => {
     expect(grid.querySelector('[data-imt="br"]')).toBeNull();
 
     const css = readFileSync("src/content/render/themes.css", "utf8");
-    expect(css).toContain("var(--imt-target-color, #26211e)");
+    expect(css).toContain("color: var(--imt-target-color, inherit) !important;");
+    expect(css).not.toContain("#26211e");
     expect(css).toContain(".imt-target:not(.imt-loading, .imt-error)");
   });
 
@@ -1670,6 +1671,7 @@ describe("injectStyles", () => {
     const themes = [
       "none",
       "underline",
+      "subtleUnderline",
       "dashed",
       "dotted",
       "highlight",
@@ -1688,6 +1690,8 @@ describe("injectStyles", () => {
     for (const theme of themes) {
       expect(css).toContain(`.imt-theme-${theme}`);
     }
+    expect(css).not.toMatch(/\.imt-theme-underline\s*\{[^}]*text-decoration:\s*underline\s*!important/);
+    expect(css).toMatch(/\.imt-theme-underline\s*\{[^}]*text-decoration-thickness:\s*1\.5px\s*!important/);
     expect(css).toContain("--imt-target-color");
     expect(css).toContain("--imt-target-font");
     expect(css).toContain("--imt-highlight-bg");

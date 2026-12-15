@@ -5,6 +5,7 @@ import themeCss from "./themes.css?raw";
 export type TranslationTheme =
   | "none"
   | "underline"
+  | "subtleUnderline"
   | "dashed"
   | "dotted"
   | "highlight"

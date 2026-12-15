@@ -793,4 +793,50 @@ describe("paragraph scanner rules", () => {
     const extracted = extractParagraphs(doc.body, rule());
     expect(extracted.map((p) => p.text)).toEqual(["Assigned light DOM prose."]);
   });
+
+  it("skips compact view-count and relative-age chips while preserving real prose", () => {
+    const doc = load(`
+      <div>
+        <p>1.2M 4d ago</p>
+        <p>59K 14h ago</p>
+        <p>628K 4w ago</p>
+        <p>2.2M 6mo ago</p>
+        <p>▷ 1.2M 4d ago</p>
+        <p>1.2M views · 4 days ago</p>
+        <p>37K</p>
+        <p>145K</p>
+        <p>We reached 1.2M users 4d ago after launch.</p>
+      </div>
+    `);
+    const extracted = extractParagraphs(doc.body, rule());
+    expect(extracted.map((p) => p.text)).toEqual([
+      "We reached 1.2M users 4d ago after launch.",
+    ]);
+  });
+
+  it("applies shouldSkipSubtree inside inline wrappers, preserves mixed inline buttons as placeholders, and filters pre-like blocks", () => {
+    const doc = load(`
+      <div>
+        <span class="action-wrapper"><button>Reply</button></span>
+        <p><span>More options <button>Reply</button></span></p>
+        <pre>Example heading <button>Copy</button></pre>
+        <p>Real comment body text.</p>
+      </div>
+    `);
+    const extracted = extractParagraphs(
+      doc.body,
+      rule({ isTransformPreTagNewLine: true }),
+      {
+        shouldSkipSubtree: (el) => el.tagName.toUpperCase() === "BUTTON",
+      },
+    );
+    expect(extracted.map((p) => p.text)).toEqual([
+      "{1}More options {2}{/1}",
+      "Example heading ",
+      "Real comment body text.",
+    ]);
+    const mixed = extracted[0]!;
+    expect(mixed.placeholders.get("2")?.tagName.toUpperCase()).toBe("BUTTON");
+    expect(mixed.placeholders.get("2")?.textContent).toBe("Reply");
+  });
 });

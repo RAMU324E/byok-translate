@@ -406,6 +406,7 @@ interface PanelProps {
 const CURATED_THEMES: readonly (readonly [string, I18nKey])[] = [
   ["none", "theme.none"],
   ["underline", "theme.underline"],
+  ["subtleUnderline", "theme.subtleUnderline"],
   ["dashed", "theme.dashed"],
   ["thinDashed", "theme.thinDashed"],
   ["wavy", "theme.wavy"],
@@ -1119,6 +1120,22 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
                 hideLabel
                 onChange={(translateMainOnly) =>
                   save(onPatch, { translateMainOnly })
+                }
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
+              <span>{t("basic.translateWholePageControls")}</span>
+              <small>{t("basic.translateWholePageControlsDesc")}</small>
+            </div>
+            <div class="setting-row-control-compact">
+              <Toggle
+                checked={config.translateWholePageControls}
+                label={t("basic.translateWholePageControlsToggle")}
+                hideLabel
+                onChange={(translateWholePageControls) =>
+                  save(onPatch, { translateWholePageControls })
                 }
               />
             </div>

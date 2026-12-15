@@ -475,6 +475,7 @@ const configObjectSchema = z.object({
     .record(z.string(), z.array(z.string()))
     .default({}),
   translateMainOnly: z.boolean().default(true),
+  translateWholePageControls: z.boolean().default(false),
   translateToPageEndImmediately: z.boolean().default(false),
   immediateTranslationConcurrency: z.number().int().positive().default(4),
   translationMask: z.boolean().default(false),

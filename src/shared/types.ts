@@ -429,6 +429,7 @@ export interface Config {
   translationModeLanguagePattern: TranslationModePattern;
   translationThemePatterns: Record<string, string[]>;
   translateMainOnly: boolean;
+  translateWholePageControls: boolean;
   translateToPageEndImmediately: boolean;
   immediateTranslationConcurrency: number;
   translationMask: boolean;

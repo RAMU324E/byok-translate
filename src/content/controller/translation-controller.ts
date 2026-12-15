@@ -166,7 +166,130 @@ const WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS = new Set<string>([
   "[data-testid=User-Name]",
   "[data-testid=UserName]",
   "[data-testid=socialContext]",
+  // Media player internals and subtitle overlays
+  "#movie_player",
+  ".html5-video-player",
+  ".ytp-chrome-bottom",
+  ".ytp-popup",
+  ".ytp-caption-window-container",
+  ".imt-caption-container",
+  ".ytp-sfn-content div :last-child",
 ]);
+
+const WHOLE_PAGE_CONTROL_EXCLUDE_SELECTORS = new Set<string>([
+  "ytd-button-renderer",
+  "yt-button-shape",
+  "ytd-comments-header-renderer",
+  "yt-content-metadata-view-model",
+  "yt-description-preview-view-model button",
+  ".ytm-badge-and-byline-item-byline",
+  ".post-menu",
+  ".votecell",
+  ".reply",
+  ".comhead",
+  ".subtext",
+  ".s-post-summary--stats",
+  ".s-post-summary--meta",
+  "a.comment-user",
+  "span.comment-date",
+]);
+
+const SHORT_BUTTON_IGNORED_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "SVG",
+  "TEMPLATE",
+]);
+const SHORT_BUTTON_PROSE_CHILD_SELECTOR = "h1,h2,h3,h4,h5,h6,p,article,iframe";
+const SHORT_BUTTON_COMPACT_SCRIPT_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const SHORT_BUTTON_MAX_WORDS = 4;
+const SHORT_BUTTON_MAX_LATIN_CHARS = 36;
+const SHORT_BUTTON_MAX_COMPACT_CHARS = 10;
+const SHORT_BUTTON_SCAN_CAP = 64;
+
+function readVisibleButtonText(root: Element): string {
+  let out = "";
+  const walk = (node: Node): void => {
+    if (out.length > SHORT_BUTTON_SCAN_CAP) return;
+    if (node.nodeType === 3) {
+      out += node.nodeValue ?? "";
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    if (SHORT_BUTTON_IGNORED_TAGS.has(el.tagName.toUpperCase())) return;
+    if (el.hasAttribute("data-byok") || el.hasAttribute("data-byok-spinner")) {
+      return;
+    }
+    const imt = el.getAttribute("data-imt");
+    if (imt !== null && imt !== "source") return;
+    if (el !== root && !isVisible(el)) {
+      return;
+    }
+    for (const child of Array.from(el.childNodes)) {
+      walk(child);
+      if (out.length > SHORT_BUTTON_SCAN_CAP) return;
+    }
+    if (el.shadowRoot) {
+      for (const child of Array.from(el.shadowRoot.childNodes)) {
+        walk(child);
+        if (out.length > SHORT_BUTTON_SCAN_CAP) return;
+      }
+    }
+  };
+  walk(root);
+  return out.replace(/\s+/g, " ").trim();
+}
+
+export function isShortInteractiveButton(element: Element): boolean {
+  const tag = element.tagName.toUpperCase();
+  const role = element.getAttribute("role")?.trim().toLowerCase();
+  const isButtonLike =
+    tag === "BUTTON" ||
+    role === "button" ||
+    (tag === "INPUT" &&
+      /^(?:button|submit|reset)$/i.test(element.getAttribute("type") ?? ""));
+  if (!isButtonLike) return false;
+
+  try {
+    if (element.querySelector(SHORT_BUTTON_PROSE_CHILD_SELECTOR) !== null) {
+      return false;
+    }
+  } catch {
+    // Ignore selector errors on unusual nodes.
+  }
+
+  const text = readVisibleButtonText(element);
+  if (!text) return true;
+  if (SHORT_BUTTON_COMPACT_SCRIPT_RE.test(text)) {
+    return text.length <= SHORT_BUTTON_MAX_COMPACT_CHARS;
+  }
+  if (text.length > SHORT_BUTTON_MAX_LATIN_CHARS) return false;
+  const words = text
+    .split(/\s+/)
+    .filter((token) => /[\p{L}\p{N}]/u.test(token));
+  return words.length <= SHORT_BUTTON_MAX_WORDS;
+}
+
+function parentCrossingShadow(element: Element): Element | null {
+  if (element.parentElement) return element.parentElement;
+  const root = element.getRootNode();
+  if (root.nodeType === 11 && "host" in root) {
+    return (root as ShadowRoot).host;
+  }
+  return null;
+}
+
+function findShortInteractiveButtonAncestor(element: Element): Element | null {
+  let cursor: Element | null = element;
+  while (cursor && cursor !== document.body && cursor !== document.documentElement) {
+    if (isShortInteractiveButton(cursor)) return cursor;
+    cursor = parentCrossingShadow(cursor);
+  }
+  return null;
+}
 
 function isDialogLike(element: Element): boolean {
   const tag = element.tagName.toUpperCase();
@@ -240,6 +363,7 @@ export class TranslationController implements PageControllerActions {
   private videoSubtitlePreTranslation: boolean;
   private runtimeService?: string;
   private runtimeMode?: TranslationMode;
+  private configuredTranslationMode: TranslationMode;
   private destroyed = false;
   private sequence = 0;
   private inputRequestId = 0;
@@ -308,6 +432,7 @@ export class TranslationController implements PageControllerActions {
   ) {
     this.config = config as AdvancedPageConfig;
     this.rule = rule as AdvancedPageRule;
+    this.configuredTranslationMode = this.config.translationMode;
     this.scope = this.config.translateMainOnly === false ? "whole" : "main";
     this.immediate = this.config.translateToPageEndImmediately === true;
     this.mask = this.config.translationMask === true;
@@ -476,6 +601,8 @@ export class TranslationController implements PageControllerActions {
   private translationConfigFingerprint(
     config: AdvancedPageConfig,
     rule: AdvancedPageRule,
+    scope: "main" | "whole",
+    configuredTranslationMode: TranslationMode = config.translationMode,
   ): string {
     return JSON.stringify({
       service: config.service,
@@ -486,7 +613,9 @@ export class TranslationController implements PageControllerActions {
       promptPreset: config.promptPreset,
       glossaries: config.glossaries,
       translateMainOnly: config.translateMainOnly,
-      translationMode: config.translationMode,
+      translateWholePageControls:
+        scope === "whole" ? config.translateWholePageControls : undefined,
+      translationMode: configuredTranslationMode,
       translationModeUrlPattern: config.translationModeUrlPattern,
       translationModeLanguagePattern: config.translationModeLanguagePattern,
       rule,
@@ -499,6 +628,12 @@ export class TranslationController implements PageControllerActions {
     const wasActive = this.active;
     const prevTranslateMainOnly = this.config.translateMainOnly;
     const prevScope = this.scope;
+    const nextScope: "main" | "whole" =
+      nextConfig.translateMainOnly !== prevTranslateMainOnly
+        ? nextConfig.translateMainOnly === false
+          ? "whole"
+          : "main"
+        : prevScope;
     const prevEditEnabled = this.config.enableEditTranslation === true;
     const prevHoverDirectly = this.hoverDirectly;
     const prevImmediate = this.immediate;
@@ -509,8 +644,18 @@ export class TranslationController implements PageControllerActions {
       this.rule.aiStreamingSelectors ?? [],
     );
     const translationChanged =
-      this.translationConfigFingerprint(this.config, this.rule) !==
-      this.translationConfigFingerprint(nextConfig, nextRule);
+      this.translationConfigFingerprint(
+        this.config,
+        this.rule,
+        prevScope,
+        this.configuredTranslationMode,
+      ) !==
+      this.translationConfigFingerprint(
+        nextConfig,
+        nextRule,
+        nextScope,
+        nextConfig.translationMode,
+      );
     const currentHref = window.location.href;
     const urlChanged = currentHref !== this.lastKnownHref;
     if (urlChanged) {
@@ -528,6 +673,7 @@ export class TranslationController implements PageControllerActions {
 
     this.config = nextConfig;
     this.rule = nextRule;
+    this.configuredTranslationMode = nextConfig.translationMode;
     setUiLocaleOverride(this.config.uiLanguage);
     this.refreshServicePlaceholders();
 
@@ -819,12 +965,25 @@ export class TranslationController implements PageControllerActions {
     this.servicePlaceholdersReady = pending;
   }
 
+  private wholePageSkipSubtree(): ((element: Element) => boolean) | undefined {
+    if (
+      this.scope === "whole" &&
+      this.config.translateWholePageControls !== true
+    ) {
+      return isShortInteractiveButton;
+    }
+    return undefined;
+  }
+
   private extractionRule(): AdvancedPageRule {
     if (this.scope !== "whole") {
       return this.rule;
     }
-    const existingSafe = (this.rule.excludeSelectors ?? []).filter((selector) =>
-      WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS.has(selector),
+    const skipControls = this.config.translateWholePageControls !== true;
+    const existingSafe = (this.rule.excludeSelectors ?? []).filter(
+      (selector) =>
+        WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS.has(selector) ||
+        (skipControls && WHOLE_PAGE_CONTROL_EXCLUDE_SELECTORS.has(selector)),
     );
     const excludeSelectors = Array.from(
       new Set([...WHOLE_PAGE_CORE_SAFETY_SELECTORS, ...existingSafe]),
@@ -1423,13 +1582,16 @@ export class TranslationController implements PageControllerActions {
       ? { ...rule, selectors: [] }
       : rule;
     const isSubtractiveMainMode = this.scope === "main" && !selectors.length;
+    const wholeSkipSubtree = this.wholePageSkipSubtree();
     const outerOpts = this.scanOptions(
       placeholderStyle,
-      isSubtractiveMainMode ? (el: Element) => isShortChromeRegion(el) : undefined,
+      isSubtractiveMainMode
+        ? (el: Element) => isShortChromeRegion(el)
+        : wholeSkipSubtree,
     );
     const mainOpts = this.scanOptions(
       placeholderStyle,
-      isSubtractiveMainMode ? isShortNavRegion : undefined,
+      isSubtractiveMainMode ? isShortNavRegion : wholeSkipSubtree,
     );
 
     for (const node of mutatedNodes) {
@@ -1440,6 +1602,19 @@ export class TranslationController implements PageControllerActions {
           ? (node as Element)
           : node.parentElement;
       if (!rawTarget) continue;
+
+      const shortBtn = wholeSkipSubtree
+        ? findShortInteractiveButtonAncestor(rawTarget)
+        : null;
+      if (shortBtn) {
+        const affectedParents = this.retireTrackedSubtree(shortBtn);
+        for (const parent of affectedParents) {
+          if (seenTargets.has(parent)) continue;
+          seenTargets.add(parent);
+          pushAll(extractParagraphs(parent, rule, outerOpts));
+        }
+        continue;
+      }
 
       const insideMain = Boolean(mainTarget && mainTarget.contains(rawTarget));
       if (isSubtractiveMainMode) {
@@ -1627,7 +1802,7 @@ export class TranslationController implements PageControllerActions {
       found = extractParagraphs(
         document.body,
         rule,
-        this.scanOptions(placeholderStyle),
+        this.scanOptions(placeholderStyle, this.wholePageSkipSubtree()),
       ) as AdvancedParagraph[];
       const title = extractTitle(document, rule);
       if (title) found.unshift(title as AdvancedParagraph);
@@ -1658,6 +1833,33 @@ export class TranslationController implements PageControllerActions {
     }
     if (generation !== this.generation) return;
     this.emitState();
+  }
+
+  private retireTrackedSubtree(root: Element): Element[] {
+    const affectedParents: Element[] = [];
+    for (const [container, ids] of [...this.paragraphsByContainer.entries()]) {
+      if (container === root || root.contains(container)) {
+        for (const id of [...ids]) {
+          const paragraph = this.paragraphs.get(id);
+          if (paragraph) this.retireParagraph(paragraph);
+        }
+        continue;
+      }
+      if (container.contains(root)) {
+        let retired = false;
+        for (const id of [...ids]) {
+          const paragraph = this.paragraphs.get(id);
+          if (paragraph && nodesOverlap(paragraph.nodes, [root], container)) {
+            this.retireParagraph(paragraph);
+            retired = true;
+          }
+        }
+        if (retired) {
+          affectedParents.push(container);
+        }
+      }
+    }
+    return affectedParents;
   }
 
   private retireParagraph(prev: AdvancedParagraph): void {
