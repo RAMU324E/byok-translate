@@ -1,11 +1,11 @@
 # 隐私政策 / Privacy Policy
 
-**最后更新日期 / Last Updated**: 2026-12-12  
+**最后更新日期 / Last Updated**: 2026-12-15  
 **适用扩展 / Extension**: 译 BYOK (`byok-translate` / BYOK Translate)  
 **开源仓库 / Repository**: https://github.com/RAMU324E/byok-translate
 
-> 本文档同时提供 **简体中文** 与 **English** 版本，适用于 Chrome Web Store、Microsoft Edge Add-ons 及自行加载的浏览器版本。  
-> This document is provided in both **Simplified Chinese** and **English** for Chrome Web Store, Microsoft Edge Add-ons, and sideloaded builds.
+> 本文档同时提供 **简体中文** 与 **English** 版本，适用于 Firefox Add-ons (AMO)、Microsoft Edge Add-ons、Chrome Web Store 及自行加载的浏览器版本。  
+> This document is provided in both **Simplified Chinese** and **English** for Firefox Add-ons (AMO), Microsoft Edge Add-ons, Chrome Web Store, and sideloaded builds.
 
 ---
 
@@ -23,7 +23,7 @@
 扩展运行所需的全部状态均严格保存在用户本地浏览器存储空间（`chrome.storage.local`、本地临时会话存储 `chrome.storage.session` 与本地 `IndexedDB`）中，**不使用**云端同步存储（`chrome.storage.sync`）：
 
 - **用户配置与凭证（`chrome.storage.local`）**：用户自行填写的翻译服务 API Key、接口地址（Base URL）、模型名称、目标语言、界面主题、站点规则、漫画站点白名单、术语表及偏好设置。为降低暴露风险，配置同步至普通网页内容脚本前会自动脱敏移除 API Key。
-- **跨页角色记忆（仅内存驻留，不落盘）**：漫画翻译过程中的跨页角色记忆（`chapterMemories`）仅暂存于本地 Offscreen Document 的易失性内存中（最多保留 6 个章节、10 分钟 TTL），绝不写入 `chrome.storage.local` 或持久化存储。
+- **跨页角色记忆（仅内存驻留，不落盘）**：漫画翻译过程中的跨页角色记忆（`chapterMemories`）仅暂存于本地 Offscreen Document（Chrome/Edge）或后台事件页（Firefox）的易失性内存中（最多保留 6 个章节、10 分钟 TTL），绝不写入 `chrome.storage.local` 或持久化存储。
 - **本地翻译与识别缓存（`IndexedDB`）**：网页译文缓存、图片/漫画译图缓存、视频本地 ASR 转录缓存（`imt_byok_asr_cache`，LRU 保留最近 100 条），仅用于避免重复调用 API 与加速浏览。
 - **本地 BYOK 用量统计（`chrome.storage.local`）**：在 `byokUsageStatsV1` 中仅记录最近 30 天的本地请求次数、输入/输出 Token 数、Prompt Cache 命中数与本地缓存命中数（按服务与场景汇总），不记录具体文本内容，且永不上传。
 - **本地脱敏调试日志（`chrome.storage.session` / 可选本地文件）**：扩展在本地临时会话存储（`chrome.storage.session`）中维护最多 200 条自动脱敏（过滤 API Key 等敏感字段）的环形调试日志缓冲区，随浏览器退出或用户手动清除而销毁；仅当用户主动开启日志落盘并授予可选 `nativeMessaging` 权限后，才会通过本地 Native Host 写入本地 `debug.log`。
@@ -38,7 +38,7 @@
 
 ### 4. 本地端侧处理（图像检测与文档解析）
 
-- 漫画/图片气泡与文字区域检测采用打包在扩展内的 **ONNX Runtime Web (`RT-DETR v4-s INT8` WASM)**，在本地浏览器 Offscreen Document 中完全离线执行。
+- 漫画/图片气泡与文字区域检测及可选 2× 本地超分采用打包在扩展内的 **ONNX Runtime Web（`RT-DETR v4-s INT8` 与超分模型，WebGPU/WASM）**，在本地浏览器 Offscreen Document（Chrome/Edge）或后台事件页（Firefox）中完全离线执行。
 - 本地漫画工作台（`.cbz` / `.zip` / 扫描 `.pdf` / 图片）、本地 EPUB 翻译器、本地 PDF 阅读器与本地字幕文件解析与打包均在用户设备本地完成，原文件不会上传至开发者服务器；仅在用户执行翻译时将待译文本或图像片段发送至用户配置的 BYOK 接口。
 
 ### 5. 可选权限：本地原生消息（`nativeMessaging`）
@@ -85,7 +85,7 @@ https://github.com/RAMU324E/byok-translate/issues
 All extension state is stored strictly inside your local browser (`chrome.storage.local`, local ephemeral `chrome.storage.session`, and local `IndexedDB`). The extension does **not** use `chrome.storage.sync`:
 
 - **Settings & Credentials (`chrome.storage.local`)**: User-supplied API keys, provider base URLs, model names, language preferences, theme, site rules, manga domain allowlists, glossaries, and UI preferences. API keys are redacted before configuration updates are relayed to ordinary webpage content scripts.
-- **Cross-Page Character Memory (Volatile In-Memory Only)**: Cross-page character memory used during manga translation (`chapterMemories`) is held strictly in volatile memory inside the local Offscreen Document (maximum 6 chapters, 10-minute TTL) and is never persisted to `chrome.storage.local` or disk.
+- **Cross-Page Character Memory (Volatile In-Memory Only)**: Cross-page character memory used during manga translation (`chapterMemories`) is held strictly in volatile memory inside the local Offscreen Document (Chrome/Edge) or local background Event Page (Firefox) (maximum 6 chapters, 10-minute TTL) and is never persisted to `chrome.storage.local` or disk.
 - **Local Caches (`IndexedDB`)**: Web translation cache, translated manga/image cache, and local video ASR transcript cache (`imt_byok_asr_cache`, LRU cap of 100 videos), used solely to avoid redundant API calls and speed up rendering.
 - **Local BYOK Usage Statistics (`chrome.storage.local`)**: Rolling 30-day aggregate counters stored under `byokUsageStatsV1` (request counts, input/output tokens, prompt cache hits, and local cache hits by provider and scene). No translated text is stored in usage stats, and stats are never uploaded.
 - **Redacted Debug Logs (`chrome.storage.session` / Optional Local File)**: A local ephemeral ring buffer of up to 200 automatically redacted diagnostic entries (with API keys and sensitive fields stripped) is kept in `chrome.storage.session` and cleared on browser exit or manual clear. Writing logs to disk (`debug.log` via Native Host) occurs **only** when the user explicitly enables it and grants the optional `nativeMessaging` permission.
@@ -100,7 +100,7 @@ Data is sent over the network **only when you explicitly initiate a translation 
 
 ### 4. On-Device Processing (Image Detection & Local Files)
 
-- Speech-bubble and text-region detection for manga/images runs entirely on-device inside an MV3 Offscreen Document using the bundled **ONNX Runtime Web (`RT-DETR v4-s INT8` WASM)** model.
+- Speech-bubble / text-region detection and optional offline 2× super-resolution for manga/images run entirely on-device inside an MV3 Offscreen Document (Chrome/Edge) or local background Event Page (Firefox) using bundled **ONNX Runtime Web (`RT-DETR v4-s INT8` and upscaler models, WebGPU/WASM)**.
 - Local Manga / Scanned PDF Studio (`.cbz`, `.zip`, scanned `.pdf`, images), Local EPUB Translator, Local PDF Reader, and Local Subtitle File Translator parse and rebuild files entirely inside your browser. Original files are never uploaded to any developer server; only extracted text or cropped image regions are sent to your configured BYOK endpoint when you run translation.
 
 ### 5. Optional Permission: Native Messaging (`nativeMessaging`)

@@ -1,6 +1,6 @@
-# Store Submission Pack — Chrome Web Store & Microsoft Edge Add-ons
+# Store Submission Pack — Firefox AMO, Microsoft Edge Add-ons & Chrome Web Store
 
-Copy-paste-ready metadata, single-purpose statement, permission justifications, privacy practice answers, reviewer test guide, and pre-submission compliance checklist for **BYOK Translate (`byok-translate`)**.
+Copy-paste-ready metadata, single-purpose statement, permission justifications, privacy practice answers, reviewer test guide, Firefox AMO source-review notes, and pre-submission compliance checklist for **BYOK Translate (`byok-translate`)**.
 
 ---
 
@@ -37,19 +37,20 @@ All settings and API keys stay strictly inside your local browser storage. There
 KEY FEATURES
 
 1. Bilingual Web Page & Academic Paper Translation
-- Translate main content (Alt+A) or the entire page (Alt+W) and switch instantly between bilingual and translation-only modes (Alt+T).
+- Translate main content (Alt+A) or the entire page (Alt+W) and switch instantly between bilingual and translation-only modes (Alt+T), with 14 adaptive translation themes (including Subtle underline) that look clean on both dark and light sites.
+- Smart whole-page filtering skips compact view/age chips and repetitive short UI buttons by default (with an Options toggle when full UI button translation is needed on unfamiliar sites).
 - Preserves code blocks, formulas, and page layouts with built-in site rules for technical documentation, forums, news sites, and academic papers (including one-click arXiv bilingual HTML/PDF reading).
-- Includes streaming text selection dictionary (phonetics, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel for quick text translation and writing assistance.
+- Includes streaming text selection dictionary (phonetics, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel / Firefox Sidebar for quick text translation and writing assistance.
 
-2. Local On-Device Detection + Multimodal Image & Comic Translation
-- Bundled ONNX Runtime Web (RT-DETR v4-s INT8) runs locally in your browser to detect speech bubbles and borderless text regions, paired with your configured multimodal vision model for translation and clean typesetting.
-- Right-click any web image to translate, restore, or force re-translate (bypassing cache), or hold Alt to peek at the original image.
-- Built-in Local Manga / Scanned PDF Studio: import local .cbz, .zip, scanned .pdf, or image folders, edit translated bubbles locally with zero extra API calls, and export to .pdf, .cbz, or .zip.
+2. Local On-Device Detection, Offline 2× Super-Resolution & Multimodal Image Translation
+- Bundled ONNX Runtime Web (RT-DETR v4-s INT8 + 3 offline 2× super-resolution models, WebGPU/WASM) runs locally in your browser to detect speech bubbles, borderless text, and optionally upscale images independently from translation.
+- Right-click any web image to translate, restore, or force re-translate (bypassing cache), or hold Alt (double-tap on touchscreens) to peek at the original image.
+- Built-in Local Manga / Scanned PDF Studio: import local .cbz, .zip, scanned .pdf, or image folders, upscale 2× offline with zero API calls, edit translated bubbles locally, and export to .pdf, .cbz, or .zip.
 
-3. Video Bilingual Subtitles & Local Subtitle Files
-- Automatic bilingual subtitle overlays on major video platforms and online course players (supporting WebVTT, SRT, ASS, TTML, JSON3, and XML) plus live meeting captions.
-- Real-time subtitle offset tuning (Alt+[ / Alt+] / Alt+\) and one-click bilingual .srt export (Alt+Shift+D).
-- Optional on-demand local audio extraction helper (native-asr) for captionless videos using your own Whisper API key.
+3. Native Control-Bar Video Bilingual Subtitles & Local Subtitle Files
+- Native bottom control-bar integration (zero video obstruction) on YouTube, Vimeo, Bilibili, Video.js, Twitch, Plyr, and JW Player, with a quick hover/click popover for Bilingual / Translation / Original switching, adaptive font sizing, and one-click bilingual .srt export (Alt+Shift+D).
+- Supports WebVTT, SRT, ASS, TTML, JSON3, XML, and live meeting bilingual captions, plus lossless real-time subtitle offset tuning (Alt+[ / Alt+] / Alt+\).
+- Native CC first, with optional on-demand local audio extraction helper (native-asr) for captionless videos using your own Whisper API key.
 
 4. Local EPUB & PDF Bilingual Readers
 - Local EPUB bilingual translator parses and rebuilds .epub archives on-device (skipping DRM-protected files and preserving inline formatting and vertical layouts) and exports bilingual or translation-only .epub files.
@@ -76,19 +77,20 @@ PRIVACY FIRST
 核心功能
 
 1. 网页与学术论文双语翻译
-- 一键翻译页面主内容（Alt+A）或整页（Alt+W），随时切换双语对照 / 仅译文（Alt+T）。
+- 一键翻译页面主内容（Alt+A）或整页（Alt+W），随时切换双语对照 / 仅译文（Alt+T），提供 14 款深浅网页自适应译文主题（含跟随文字色的柔和下划线）。
+- 整页模式默认智能跳过计数/时间芯片与重复短操作按钮，并在设置页提供可选控件翻译开关。
 - 内置海量站点适配规则，保留代码块与数学公式排版，支持 arXiv 论文一键双语 HTML / PDF 阅读。
 - 支持流式划词词典（双语例句与朗读）、输入框中英互译，以及浏览器原生侧边栏快译与写作辅助。
 
-2. 本地端侧检出 + 多模态图文 / 漫画翻译
-- 内置本地 ONNX Runtime Web（RT-DETR v4-s INT8）端侧气泡与无框文字检测模型，结合用户自配多模态视觉模型完成译文嵌字，保留原图横竖排布局。
-- 支持任意网页图片右键「翻译 / 还原图片」与「强制重翻此图」，悬停按住 Alt 瞬切原图对比。
-- 内置本地漫画 / 扫描版 PDF 工作台：支持导入本地 .cbz / .zip / 扫描 .pdf / 图片文件夹，支持零 API 本地气泡精修嵌字与整本导出 .pdf / .cbz / .zip。
+2. 本地端侧检出 + 离线 2× 超分 + 多模态图文 / 漫画翻译
+- 内置本地 ONNX Runtime Web（RT-DETR v4-s INT8 文本检测 + 3 档离线 2× 保线条超分模型，WebGPU/WASM 离线运行），超分与翻译完全解耦，结合用户自配多模态视觉模型完成译文嵌字，保留原图横竖排布局。
+- 支持任意网页图片右键「翻译 / 还原图片」与「强制重翻此图」，悬停按住 Alt（触屏双击）瞬切原图对比。
+- 内置本地漫画 / 扫描版 PDF 工作台：支持导入本地 .cbz / .zip / 扫描 .pdf / 图片文件夹，支持仅 2× 超分、零 API 本地气泡精修嵌字与整本导出 .pdf / .cbz / .zip。
 
-3. 视频双语字幕与本地字幕翻译
-- 支持主流视频网站、在线课程平台与实时会议双语字幕（兼容 WebVTT / SRT / ASS / TTML / JSON3 / XML）。
-- 支持无损实时调轴（Alt+[ / Alt+] / Alt+\）与一键导出双语 .srt（Alt+Shift+D）。
-- 支持本地字幕文件翻译，并可选配合本地 native-asr 辅助工具与自备 Whisper API Key 为无字幕视频按需生成双语字幕。
+3. 原生底栏视频双语字幕与本地字幕翻译
+- 原生嵌入 YouTube、Vimeo、B 站、Video.js、Twitch 等播放器底栏（零遮挡画面），悬停/右键可实时切双语/仅译文/仅原文、自适应调字号与一键导出双语 .srt（Alt+Shift+D）。
+- 兼容 WebVTT / SRT / ASS / TTML / JSON3 / XML 与实时会议字幕，支持无损实时调轴（Alt+[ / Alt+] / Alt+\）。
+- 优先开启原生 CC，支持本地字幕文件翻译，并可选配合本地 native-asr 辅助工具与自备 Whisper API Key 为无字幕视频按需生成双语字幕。
 
 4. 本地 EPUB 与 PDF 双语阅读
 - 本地 EPUB 双语电子书翻译器在浏览器端纯本地解析与回包，保留行内格式与竖排样式，支持导出双语对照或仅译文 .epub。
@@ -234,12 +236,66 @@ No paid API key or account is required to test the core features of BYOK Transla
 - [ ] Confirm `_locales/en/messages.json` and `_locales/zh_CN/messages.json` match the store listing names and summaries (`extDesc` ≤ 132 chars).
 - [ ] Verify there are no references to copyrighted titles, scanlation sites, or adult domains in the store description, screenshots, or promotional copy.
 
-### 6.3 Platform Comparison: Microsoft Edge Add-ons vs. Chrome Web Store
+### 6.3 Platform Comparison: Firefox AMO vs. Microsoft Edge Add-ons vs. Chrome Web Store
 
-| Item | Microsoft Edge Add-ons | Chrome Web Store |
-| :--- | :--- | :--- |
-| **Developer Registration Fee** | **`$0` (Free)** | **`$5` one-time fee** |
-| **Desktop Compatibility** | Microsoft Edge (Windows / macOS / Linux) | Google Chrome & Chromium browsers |
-| **Android Mobile Benefit** | **Unlocks official Extension ID install & automatic updates in Microsoft Edge for Android** (no manual `.crx` sideloading required once approved) | Desktop Chrome Web Store only (Android Chrome does not support extensions) |
-| **Review Strictness & Speed** | Generally faster review; checks manifest permissions, privacy policy, and screenshot compliance | Stricter manual review for `<all_urls>`, `webRequest`, `declarativeNetRequest`, and `offscreen`; expects clear Single-Purpose & permission justifications |
-| **Recommended Submission Order** | **Submit first** (free, faster feedback loop, immediate Android Edge benefit) | Submit immediately after verifying all CWS justifications, screenshots, and `PRIVACY.md` URL |
+| Item | Firefox Add-ons (AMO) | Microsoft Edge Add-ons | Chrome Web Store |
+| :--- | :--- | :--- | :--- |
+| **Developer Registration Fee** | **`$0` (Free)** | **`$0` (Free)** | **`$5` one-time fee** |
+| **Desktop Compatibility** | Firefox 140+ (Windows / macOS / Linux) | Microsoft Edge (Windows / macOS / Linux) | Google Chrome & Chromium browsers |
+| **Android Mobile Benefit** | **Unlocks official install & automatic updates in Firefox for Android (142+)** | **Unlocks official Extension ID install & automatic updates in Microsoft Edge for Android** (no manual `.crx` sideloading required once approved) | Desktop Chrome Web Store only (Android Chrome does not support extensions) |
+| **Upload Artifacts** | `byok-translate-v<ver>-firefox.xpi` + `byok-translate-v<ver>-firefox-source.zip` | `byok-translate-v<ver>.zip` | `byok-translate-v<ver>.zip` |
+| **Review Strictness & Speed** | Automated `web-ext lint` + human source-build verification (2–7 business days for first listed submission; self-distributed signing usually minutes) | Generally faster review; checks manifest permissions, privacy policy, and screenshot compliance | Stricter manual review for `<all_urls>`, `webRequest`, `declarativeNetRequest`, and `offscreen`; expects clear Single-Purpose & permission justifications |
+| **Recommended Submission Order** | **1st (Free, artifacts & source archive already generated)** | **2nd (Free, immediate Android Edge benefit)** | **3rd (After verifying all CWS justifications, screenshots, and `PRIVACY.md` URL)** |
+
+---
+
+## 7. Firefox AMO Submission Pack (Copy-Paste Ready)
+
+### 7.1 AMO Submission Settings
+- **Submission Portal**: `https://addons.mozilla.org/developers/addon/submit/agreement`
+- **Distribution Channel**:
+  - **On this site (Listed)**: Recommended — publishes to AMO for Desktop Firefox (`>= 140.0`) and Firefox for Android (`>= 142.0`).
+  - **On your own (Unlisted / Self-distributed)**: Optional — obtains an official Mozilla signature for direct `.xpi` distribution on GitHub Releases.
+- **Add-on ID (declared in manifest)**: `byok-translate@ramu324e.github.io`
+- **Compatible Platforms**: Check both **Firefox** (`140.0+`) and **Firefox for Android** (`142.0+`).
+- **Extension File to Upload**: `byok-translate-v0.4.8-firefox.xpi` (built via `corepack pnpm pack:firefox`)
+- **Do you need to submit source code?**: **Yes** (bundled with Vite 8 / TypeScript / Preact)
+- **Source Code Archive to Upload**: `byok-translate-v0.4.8-firefox-source.zip` (generated automatically alongside the `.xpi` by `corepack pnpm pack:firefox`, with `AMO_BUILD_INSTRUCTIONS.md` included at archive root).
+- **License**: `MIT`
+- **Categories**: `Language Support` / `Productivity`
+- **Privacy Policy**: Paste `PRIVACY.md` (or link `https://github.com/RAMU324E/byok-translate/blob/main/PRIVACY.md`) and declare **Website content** is sent directly from the user's browser to the user's chosen translation/AI endpoint only upon explicit user translation action; developer collects zero data.
+
+### 7.2 Notes to Reviewer (Copy-Paste into AMO "Notes to Reviewer")
+
+```text
+Thank you for reviewing BYOK Translate (byok-translate@ramu324e.github.io).
+
+1. Reproducible Build from Source Archive
+The attached source archive (byok-translate-v0.4.8-firefox-source.zip) contains AMO_BUILD_INSTRUCTIONS.md at the root.
+Environment: Node.js 20.x or 22.x (LTS), pnpm 10.33.0 (via `corepack enable`).
+Build commands:
+  corepack enable
+  pnpm install --frozen-lockfile
+  pnpm build:firefox
+  node scripts/pack-firefox.mjs
+Output: dist-firefox/ and byok-translate-v0.4.8-firefox.xpi.
+
+2. Notes on Static Scanner Warnings (`web-ext lint` = 0 errors)
+`pnpm lint:firefox` passes with 0 errors. All remaining warnings in bundled assets come strictly from unmodified upstream dependencies:
+- `pdfjs-dist` (PDF.js worker dynamic font/import helpers) used exclusively for the local bilingual PDF reader/exporter.
+- `onnxruntime-web` (WASM/WebGPU runtime loader) used exclusively for local offline manga text detection (RT-DETR v4-s INT8) and offline 2x image super-resolution.
+All ONNX models (`public/models/*.onnx`) and WASM binaries (`public/wasm/*.wasm`, `*.mjs`) are bundled offline inside the extension package. No remote executable code is fetched or evaluated, and all production extension DOM code uses structured DOM builders with zero `innerHTML` usage.
+
+3. Firefox MV3 Architecture & Host Permissions
+- Content scripts are bundled as a standalone classic IIFE (`assets/content.iife.js`) to remain compatible with strict CSP/Trusted Types pages (such as YouTube).
+- Manga detection/upscaling/rendering runs locally inside the Firefox background Event Page (no `offscreen` permission is declared in Firefox).
+- Side panel uses Firefox's native `sidebar_action`.
+- Because Firefox MV3 treats `<all_urls>` host permissions as user-granted, Popup and Options include a one-click host-permission prompt banner when site access has not yet been granted.
+
+4. Zero-Key Testing Instructions
+No account or paid API key is required:
+1) Install the XPI and grant `<all_urls>` host permission via the extension banner or Add-ons Manager → Permissions tab.
+2) Open any English or Chinese article (e.g., https://en.wikipedia.org/wiki/Translation), click the toolbar icon → "Translate Page" (or press Alt+A) to verify bilingual rendering using built-in zero-key Google/Microsoft services.
+3) Press Alt+T to switch between bilingual and translation-only modes, or open Options → Basic to test instant `中 / EN` UI switching, 14 translation themes (including Subtle underline), and the whole-page UI controls toggle.
+4) Open Popup → More to verify Local EPUB Translator, Local PDF Reader, Local Subtitle Translator, and Local Manga Studio.
+```
