@@ -273,6 +273,20 @@ export function VideoSubtitlePanel({
           </div>
           <div class="setting-row">
             <div class="setting-row-label">
+              <span>{t("video.mergeCues")}</span>
+              <small>{t("video.mergeCuesDesc")}</small>
+            </div>
+            <div class="setting-row-control-compact">
+              <Toggle
+                checked={sub.mergeCues}
+                label={t("video.mergeCues")}
+                hideLabel
+                onChange={(mergeCues) => patchSubtitle(onPatch, { mergeCues })}
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-label">
               <label for="subtitle-mode">{t("features.subtitleMode")}</label>
             </div>
             <div class="setting-row-control">

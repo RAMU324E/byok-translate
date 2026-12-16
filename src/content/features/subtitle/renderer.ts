@@ -93,6 +93,34 @@ function clampSubtitleVerticalMargin(value: number | undefined): number {
   );
 }
 
+function isElementLayoutPresent(
+  element: Element,
+  stopAt: Element | null,
+): boolean {
+  const view = element.ownerDocument?.defaultView ?? window;
+  let current: Element | null = element;
+  while (current) {
+    try {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+    } catch {
+      // Detached or unsupported node; assume present unless hidden attr is set.
+    }
+    if ((current as HTMLElement).hidden || current.getAttribute("aria-hidden") === "true") {
+      return false;
+    }
+    if (current === stopAt) break;
+    current = current.parentElement;
+  }
+  return true;
+}
+
 function isElementVisiblyRendered(
   element: Element,
   stopAt: Element | null,
@@ -251,7 +279,7 @@ export class SubtitleRenderer {
   private visible = true;
   private disposed = false;
   private nativeCaptionsSuppressed = false;
-  private effectiveOffsetY = 0;
+  private displayedOffsetFromBaseY = 0;
   private drag?: {
     pointerId: number;
     startX: number;
@@ -260,6 +288,7 @@ export class SubtitleRenderer {
     offsetY: number;
     originalOffsetX: number;
     originalOffsetY: number;
+    movedY: boolean;
   };
 
   constructor(
@@ -278,7 +307,7 @@ export class SubtitleRenderer {
     sheet.textContent = `
       :host { all: initial; }
       .frame { position: absolute; inset: 0; pointer-events: none; font-family: system-ui, sans-serif; }
-      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; touch-action: none; transition: bottom 160ms ease; }
+      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; touch-action: none; transition: bottom 160ms ease, transform 160ms ease; }
       .caption[data-dragging="true"] { transition: none; }
       .caption[hidden] { display: none; }
       .source, .translation { display: block; }
@@ -549,9 +578,10 @@ export class SubtitleRenderer {
       startX: event.clientX,
       startY: event.clientY,
       offsetX: this.style.offsetX,
-      offsetY: this.effectiveOffsetY,
+      offsetY: this.displayedOffsetFromBaseY,
       originalOffsetX: this.style.offsetX,
       originalOffsetY: this.style.offsetY,
+      movedY: false,
     };
   };
 
@@ -564,11 +594,19 @@ export class SubtitleRenderer {
     ) {
       return;
     }
-    const rawX = this.drag.offsetX + event.clientX - this.drag.startX;
-    const rawY = this.drag.offsetY + event.clientY - this.drag.startY;
+    const dy = event.clientY - this.drag.startY;
+    if (dy !== 0) {
+      this.drag.movedY = true;
+    }
+    const rawX = this.drag.offsetX + (event.clientX - this.drag.startX);
     const bounds = this.getDragBounds();
-    this.style.offsetX = Math.min(bounds.maxX, Math.max(bounds.minX, rawX));
-    this.style.offsetY = Math.min(bounds.maxY, Math.max(bounds.minY, rawY));
+    this.style.offsetX =
+      Math.round(Math.min(bounds.maxX, Math.max(bounds.minX, rawX)) * 10) / 10;
+    if (this.drag.movedY) {
+      const rawY = this.drag.offsetY + dy;
+      this.style.offsetY =
+        Math.round(Math.min(bounds.maxY, Math.max(bounds.minY, rawY)) * 10) / 10;
+    }
     this.applyStyle();
   };
 
@@ -590,6 +628,7 @@ export class SubtitleRenderer {
     delete this.box.dataset.dragging;
     this.drag = undefined;
     if (commit) {
+      this.applyStyle();
       this.options.onStyleChange?.({ ...this.style });
     } else {
       this.style.offsetX = drag.originalOffsetX;
@@ -654,10 +693,7 @@ export class SubtitleRenderer {
       minY = -anchorY;
       maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
     } else {
-      const bottomMargin = Math.max(
-        hostHeight * marginRatio,
-        this.controlBarClearance,
-      );
+      const bottomMargin = hostHeight * marginRatio;
       maxY = bottomMargin;
       minY = Math.min(maxY, -(hostHeight - bottomMargin - boxHeight));
     }
@@ -743,6 +779,7 @@ export class SubtitleRenderer {
             : Number.POSITIVE_INFINITY;
         effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
       }
+      this.displayedOffsetFromBaseY = effectiveOffsetY;
     } else if (this.style.position === "center") {
       this.box.style.top = "46%";
       if (this.lastHostHeight > 0 && boxHeight > 0) {
@@ -751,29 +788,44 @@ export class SubtitleRenderer {
         const maxY = Math.max(minY, this.lastHostHeight - anchorY - boxHeight);
         effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
       }
+      this.displayedOffsetFromBaseY = effectiveOffsetY;
     } else {
       const baseBottomPx =
         this.lastHostHeight > 0 ? this.lastHostHeight * (marginPct / 100) : 0;
-      const lifted =
-        this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx;
-      const activeBottomPx = lifted
-        ? Math.round(this.controlBarClearance)
-        : baseBottomPx;
-      if (lifted) {
+      const restingBottomPx = baseBottomPx - this.style.offsetY;
+      const needsClearance =
+        (!this.drag || !this.drag.movedY) &&
+        this.controlBarClearance > 0 &&
+        (this.lastHostHeight <= 0
+          ? this.style.offsetY >= 0
+          : restingBottomPx < this.controlBarClearance);
+      if (needsClearance) {
+        const activeBottomPx = Math.round(this.controlBarClearance);
         this.box.style.bottom = `${activeBottomPx}px`;
+        effectiveOffsetY = 0;
+        if (this.lastHostHeight > 0 && boxHeight > 0) {
+          const minY = Math.min(
+            activeBottomPx,
+            -(this.lastHostHeight - activeBottomPx - boxHeight),
+          );
+          effectiveOffsetY = Math.max(minY, 0);
+        }
+        const displayedBottomPx = activeBottomPx - effectiveOffsetY;
+        this.displayedOffsetFromBaseY =
+          Math.round((baseBottomPx - displayedBottomPx) * 10) / 10;
       } else {
         this.box.style.bottom = `${marginPct}%`;
-      }
-      if (this.lastHostHeight > 0) {
-        const maxY = activeBottomPx;
-        const minY =
-          boxHeight > 0
-            ? Math.min(maxY, -(this.lastHostHeight - activeBottomPx - boxHeight))
-            : Number.NEGATIVE_INFINITY;
-        effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
+        if (this.lastHostHeight > 0) {
+          const maxY = baseBottomPx;
+          const minY =
+            boxHeight > 0
+              ? Math.min(maxY, -(this.lastHostHeight - baseBottomPx - boxHeight))
+              : Number.NEGATIVE_INFINITY;
+          effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
+        }
+        this.displayedOffsetFromBaseY = effectiveOffsetY;
       }
     }
-    this.effectiveOffsetY = effectiveOffsetY;
     this.box.style.transform = `translate(-50%, ${effectiveOffsetY}px)`;
   }
 
@@ -857,15 +909,20 @@ export class SubtitleRenderer {
     const ytPlayer = this.media.closest(".html5-video-player");
     if (ytPlayer) {
       const chromeBottom = ytPlayer.querySelector(".ytp-chrome-bottom");
+      const progressBar = ytPlayer.querySelector(".ytp-progress-bar-container");
       if (ytPlayer.classList.contains("ytp-autohide")) {
         return { clearance: 0, playerRoot: ytPlayer, controlEl: chromeBottom };
       }
-      let barHeight = 56;
-      if (chromeBottom && isElementVisiblyRendered(chromeBottom, ytPlayer)) {
-        const cr = chromeBottom.getBoundingClientRect();
+      let barHeight = 0;
+      for (const el of [chromeBottom, progressBar]) {
+        if (!el || !isElementLayoutPresent(el, ytPlayer)) continue;
+        const cr = el.getBoundingClientRect();
         if (cr.height > 0 && cr.top < hostRect.bottom) {
-          barHeight = Math.max(cr.height, hostRect.bottom - cr.top);
+          barHeight = Math.max(barHeight, cr.height, hostRect.bottom - cr.top);
         }
+      }
+      if (barHeight <= 0) {
+        barHeight = ytPlayer.classList.contains("ytp-big-mode") ? 80 : 60;
       }
       return {
         clearance: Math.min(maxClearance, barHeight + CONTROL_BAR_CLEARANCE_GAP_PX),

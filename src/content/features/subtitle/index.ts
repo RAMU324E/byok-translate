@@ -704,6 +704,7 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
 
     const engine = new SubtitleEngine(ctx, {
       preTranslation: config.preTranslation,
+      mergeCues: config.mergeCues,
     });
     const initialVisible = !isUserHidden(media);
     const initialMediaSrc = media.currentSrc || media.getAttribute("src") || "";
@@ -1369,6 +1370,9 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
       session.renderer.updateStyle(config);
       void Promise.resolve(
         session.engine.setPreTranslation(config.preTranslation),
+      ).catch(() => undefined);
+      void Promise.resolve(
+        session.engine.setMergeCues(config.mergeCues),
       ).catch(() => undefined);
     }
     onSpaNavigate();

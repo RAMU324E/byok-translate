@@ -200,23 +200,32 @@ describe("SubtitleRenderer", () => {
       // Controls visible (no ytp-autohide): 60px bar + 10px gap = 70px > 8% of 540px (43.2px)
       expect(caption.style.bottom).toBe("70px");
 
-      // Dragged offset near bottom edge stays clamped inside host when controls autohide
-      renderer.updateStyle({ offsetY: 70 });
-      expect(caption.style.transform).toBe("translate(-50%, 70px)");
+      // Dragged downward near bottom edge (offsetY = +35px -> resting 8.2px from bottom)
+      // MUST still lift completely clear above the 70px control bar when controls are visible
+      renderer.updateStyle({ offsetY: 35 });
+      expect(caption.style.bottom).toBe("70px");
+      expect(caption.style.transform).toBe("translate(-50%, 0px)");
 
-      // Controls auto-hide -> MutationObserver schedules rAF to drop back to 8% and clamp transform
+      // Controls auto-hide -> smoothly returns to user's dragged position
       player.classList.add("ytp-autohide");
       await new Promise((r) => setTimeout(r, 40));
       expect(caption.style.bottom).toBe("8%");
-      expect(caption.style.transform).toBe("translate(-50%, 43.2px)");
+      expect(caption.style.transform).toBe("translate(-50%, 35px)");
 
-      // Controls reappear -> lifts back to 70px
+      // Controls reappear -> lifts back clear of control bar again
       player.classList.remove("ytp-autohide");
       await new Promise((r) => setTimeout(r, 40));
       expect(caption.style.bottom).toBe("70px");
+      expect(caption.style.transform).toBe("translate(-50%, 0px)");
+
+      // Dragged upward well above the control bar (offsetY = -80px -> resting 123.2px > 70px)
+      // stays anchored at 8% without jumping unnecessarily higher
+      renderer.updateStyle({ offsetY: -80 });
+      expect(caption.style.bottom).toBe("8%");
+      expect(caption.style.transform).toBe("translate(-50%, -80px)");
 
       // Switching to top position clears bottom avoidance
-      renderer.updateStyle({ position: "top" });
+      renderer.updateStyle({ position: "top", offsetY: 0 });
       expect(caption.style.top).toBe("8%");
       expect(caption.style.bottom).toBe("");
     } finally {
@@ -427,6 +436,92 @@ describe("SubtitleRenderer", () => {
       window.dispatchEvent(up);
       expect(onStyleChange).toHaveBeenCalledWith(
         expect.objectContaining({ offsetY: -62 }),
+      );
+    } finally {
+      renderer.dispose();
+    }
+  });
+
+  it("clears YouTube Delhi progress bar extending above chrome-bottom even on fade-in frame 1 and drags smoothly from lifted position", () => {
+    const player = document.createElement("div");
+    player.className = "html5-video-player ytp-delhi-modern";
+    player.getBoundingClientRect = () => new DOMRect(0, 0, 1280, 720);
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 1280, 720);
+    const chromeBottom = document.createElement("div");
+    chromeBottom.className = "ytp-chrome-bottom";
+    // Simulate first fade-in frame right after ytp-autohide removal (opacity still 0)
+    chromeBottom.style.opacity = "0";
+    chromeBottom.getBoundingClientRect = () => new DOMRect(0, 650, 1280, 70);
+    const progressBar = document.createElement("div");
+    progressBar.className = "ytp-progress-bar-container";
+    // Progress bar sits 12px higher than chrome-bottom (top: 638 -> 82px above video bottom)
+    progressBar.getBoundingClientRect = () => new DOMRect(0, 638, 1280, 12);
+    chromeBottom.append(progressBar);
+    player.append(video, chromeBottom);
+    document.body.append(player);
+
+    const onStyleChange = vi.fn();
+    const renderer = new SubtitleRenderer(
+      video,
+      { ...DEFAULT_SUBTITLE_CONFIG, verticalMargin: 8, offsetY: 50 },
+      { onStyleChange },
+    );
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      // 82px progress bar top + 10px gap = 92px; clears even though chromeBottom opacity is 0 and offsetY is +50
+      expect(caption.style.bottom).toBe("92px");
+      expect(caption.style.transform).toBe("translate(-50%, 0px)");
+
+      // Purely horizontal drag while lifted MUST preserve original resting offsetY (50)
+      const hDown = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(hDown, {
+        button: { value: 0 },
+        pointerId: { value: 4 },
+        clientX: { value: 200 },
+        clientY: { value: 500 },
+      });
+      const hMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(hMove, {
+        pointerId: { value: 4 },
+        clientX: { value: 220 },
+        clientY: { value: 500 },
+      });
+      const hUp = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(hUp, "pointerId", { value: 4 });
+      caption.dispatchEvent(hDown);
+      window.dispatchEvent(hMove);
+      expect(caption.style.bottom).toBe("92px");
+      window.dispatchEvent(hUp);
+      expect(onStyleChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offsetX: 20, offsetY: 50 }),
+      );
+
+      // Start dragging up 20px from the lifted 92px position (baseBottom = 57.6px, displayedOffsetFromBaseY = -34.4px)
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(down, {
+        button: { value: 0 },
+        pointerId: { value: 5 },
+        clientX: { value: 200 },
+        clientY: { value: 500 },
+      });
+      const move = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(move, {
+        pointerId: { value: 5 },
+        clientX: { value: 200 },
+        clientY: { value: 480 },
+      });
+      const up = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(up, "pointerId", { value: 5 });
+
+      caption.dispatchEvent(down);
+      window.dispatchEvent(move);
+      // Moves smoothly to -54.4px relative to 8% (57.6 + 54.4 = 112px from bottom, exact +20px delta)
+      expect(caption.style.bottom).toBe("8%");
+      expect(caption.style.transform).toBe("translate(-50%, -54.4px)");
+      window.dispatchEvent(up);
+      expect(onStyleChange).toHaveBeenCalledWith(
+        expect.objectContaining({ offsetY: -54.4 }),
       );
     } finally {
       renderer.dispose();

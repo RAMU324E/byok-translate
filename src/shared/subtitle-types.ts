@@ -29,6 +29,7 @@ export interface SubtitleConfig {
   enabled: boolean;
   youtube: boolean;
   preTranslation: boolean;
+  mergeCues: boolean;
   fontSize: number;
   autoScaleFont: boolean;
   maxWidth: number;
@@ -54,6 +55,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   enabled: true,
   youtube: true,
   preTranslation: true,
+  mergeCues: false,
   fontSize: 24,
   autoScaleFont: true,
   maxWidth: DEFAULT_SUBTITLE_MAX_WIDTH,

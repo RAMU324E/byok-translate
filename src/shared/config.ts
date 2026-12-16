@@ -308,6 +308,7 @@ const subtitleObjectSchema = z.object({
   enabled: z.boolean().default(true),
   youtube: z.boolean().default(true),
   preTranslation: z.boolean().default(true),
+  mergeCues: z.boolean().default(false),
   fontSize: z.number().min(SUBTITLE_FONT_SIZE_MIN).max(SUBTITLE_FONT_SIZE_MAX).default(24),
   autoScaleFont: z.boolean().default(true),
   maxWidth: z
@@ -551,6 +552,7 @@ function migrateSubtitle(config: Record<string, unknown>): SubtitleConfig {
         : typeof config.videoSubtitlePreTranslation === "boolean"
           ? config.videoSubtitlePreTranslation
           : DEFAULT_SUBTITLE_CONFIG.preTranslation,
+    mergeCues: typeof raw.mergeCues === "boolean" ? raw.mergeCues : false,
     fontSize:
       typeof raw.fontSize === "number"
         ? raw.fontSize

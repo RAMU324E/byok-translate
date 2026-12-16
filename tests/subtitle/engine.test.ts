@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   batchCueSentences,
   FAILED_CUE_COOLDOWN_MS,
+  flattenNonDialogueCueText,
   MAX_CONCURRENT_TRANSLATIONS,
   MAX_RETRIES_PER_CUE,
   MAX_UNPUNCTUATED_CUES,
@@ -93,7 +94,7 @@ describe("SubtitleEngine", () => {
   });
 
   it("isolates simultaneous speakers from adjacent text and deduplicates repeated live segments", async () => {
-    const engine = new SubtitleEngine(context());
+    const engine = new SubtitleEngine(context(), { mergeCues: true });
     const speakers = [
       { start: 1, end: 3, text: "Speaker A" },
       { start: 1, end: 4, text: "Speaker B" },
@@ -110,6 +111,86 @@ describe("SubtitleEngine", () => {
       [1, 4, "Speaker B"],
       [4, 6, "Next sentence."],
     ]);
+    engine.dispose();
+  });
+
+  it("keeps original cue intervals by default, flattens non-dialogue hard line breaks, and toggles mergeCues live", async () => {
+    expect(
+      flattenNonDialogueCueText(
+        "Thankfully, there are ways we can improve\nand better protect our attention spans.",
+      ),
+    ).toBe(
+      "Thankfully, there are ways we can improve and better protect our attention spans.",
+    );
+    expect(flattenNonDialogueCueText("今日は\nいい天気")).toBe("今日はいい天気");
+    expect(flattenNonDialogueCueText("- Wait a second\n- Okay")).toBe(
+      "- Wait a second\n- Okay",
+    );
+    expect(flattenNonDialogueCueText("ALICE: Ready?\nBOB: Let's go.")).toBe(
+      "ALICE: Ready?\nBOB: Let's go.",
+    );
+    expect(flattenNonDialogueCueText("Dr. Hill: Hello.\nMr. Bean: Hi.")).toBe(
+      "Dr. Hill: Hello.\nMr. Bean: Hi.",
+    );
+    expect(flattenNonDialogueCueText("小明：你好\n小红：早安")).toBe(
+      "小明：你好\n小红：早安",
+    );
+
+    const translateText = vi.fn(async (text: string) => `译:${text}`);
+    const engine = new SubtitleEngine(context(translateText), {
+      preTranslation: false,
+    });
+    await engine.load([
+      { start: 0, end: 1.5, text: "First half\nwrapped" },
+      { start: 1.5, end: 3.0, text: "second half." },
+    ]);
+    await engine.updateCurrentTime(0.5);
+    // Reject near-duplicate incremental HLS cue shifted by 20ms so rebuilding cannot resurrect it
+    await engine.appendCues([
+      { start: 0.02, end: 1.52, text: "First half\nwrapped" },
+    ]);
+    // Default mergeCues: false keeps 1:1 original cues and flattens hard line break
+    expect(
+      engine.bilingualCues.map(({ start, end, text, translation }) => ({
+        start,
+        end,
+        text,
+        translation,
+      })),
+    ).toEqual([
+      {
+        start: 0,
+        end: 1.5,
+        text: "First half wrapped",
+        translation: "译:First half wrapped",
+      },
+      {
+        start: 1.5,
+        end: 3.0,
+        text: "second half.",
+        translation: "译:second half.",
+      },
+    ]);
+
+    // Enabling mergeCues live merges the two cues AND refreshes paused rolling-window translation
+    await engine.setMergeCues(true);
+    expect(
+      engine.bilingualCues.map(({ start, end, text, translation }) => [
+        start,
+        end,
+        text,
+        translation,
+      ]),
+    ).toEqual([
+      [0, 3.0, "First half wrapped second half.", "译:First half wrapped second half."],
+    ]);
+
+    // Disabling mergeCues live restores 1:1 cues (without resurrected duplicate) and reuses cache
+    const callsBeforeDisable = translateText.mock.calls.length;
+    await engine.setMergeCues(false);
+    expect(engine.bilingualCues).toHaveLength(2);
+    expect(engine.bilingualCues[0]?.translation).toBe("译:First half wrapped");
+    expect(translateText.mock.calls.length).toBe(callsBeforeDisable);
     engine.dispose();
   });
 

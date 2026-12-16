@@ -147,8 +147,56 @@ export function batchCueSentences(
   return batches;
 }
 
+const DIALOGUE_LINE_START = /^[-–—―♪♫]\s*\S/;
+const SPEAKER_LABEL_START =
+  /^(?:[^\s:：]{1,12}：\s*\S|[^\s:：]{1,20}(?:\s+[^\s:：]{1,20}){0,2}:\s+\S)/;
+
+/**
+ * Flatten artificial mid-sentence line breaks inside a single cue while
+ * preserving intentional multi-speaker dialogue lines (e.g. `- A\n- B`).
+ */
+export function flattenNonDialogueCueText(text: string): string {
+  if (!text.includes("\n")) return text.trim();
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length <= 1) return lines[0] ?? "";
+  if (lines.some((line) => DIALOGUE_LINE_START.test(line))) {
+    return lines.join("\n");
+  }
+  const speakerLines = lines.filter((line) => SPEAKER_LABEL_START.test(line));
+  if (speakerLines.length >= 2) {
+    return lines.join("\n");
+  }
+  return joinCueTexts(lines);
+}
+
+function normalizeSourceCues(input: readonly SubtitleCue[]): SubtitleCue[] {
+  return input
+    .map((cue) => ({
+      ...cue,
+      text: flattenNonDialogueCueText(cue.text),
+    }))
+    .filter(validCue);
+}
+
+function prepareCues(
+  input: readonly SubtitleCue[],
+  mergeCues: boolean,
+): SubtitleCue[] {
+  const normalized = normalizeSourceCues(input);
+  if (mergeCues) {
+    return batchCueSentences(normalized);
+  }
+  return normalized
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+    .flatMap((cue) => splitLongCue(cue, MAX_CHARS_PER_BATCH));
+}
+
 export interface SubtitleEngineOptions {
   preTranslation?: boolean;
+  mergeCues?: boolean;
   rollingWindowSeconds?: number;
   cache?: Map<string, string>;
 }
@@ -169,6 +217,7 @@ export class SubtitleEngine {
     (cues: readonly BilingualSubtitleCue[]) => void
   >();
   private cues: BilingualSubtitleCue[] = [];
+  private rawCues: SubtitleCue[] = [];
   private generation = 0;
   private nextCueId = 1;
   private currentPlayheadSec = 0;
@@ -177,6 +226,7 @@ export class SubtitleEngine {
   private completedSinceEmit = 0;
   private hasEmittedTranslation = false;
   private preTranslation: boolean;
+  private mergeCues: boolean;
   private readonly rollingWindowSeconds: number;
 
   constructor(
@@ -184,6 +234,7 @@ export class SubtitleEngine {
     options: SubtitleEngineOptions = {},
   ) {
     this.preTranslation = options.preTranslation ?? true;
+    this.mergeCues = options.mergeCues ?? false;
     this.rollingWindowSeconds =
       options.rollingWindowSeconds ?? DEFAULT_ROLLING_WINDOW_SECONDS;
     this.cache = options.cache ?? new Map();
@@ -210,7 +261,8 @@ export class SubtitleEngine {
     this.nextCueId = 1;
     this.completedSinceEmit = 0;
     this.hasEmittedTranslation = false;
-    this.cues = batchCueSentences(input).map((cue) => ({
+    this.rawCues = input.map((cue) => ({ ...cue }));
+    this.cues = prepareCues(this.rawCues, this.mergeCues).map((cue) => ({
       ...cue,
       id: cue.id ?? `subtitle-${this.nextCueId++}`,
     }));
@@ -223,12 +275,34 @@ export class SubtitleEngine {
   async appendCues(input: readonly SubtitleCue[]): Promise<void> {
     if (!input.length) return;
     const generation = this.generation;
+    const existingRawKeys = new Set(this.rawCues.map(cueDedupeKey));
     const existingKeys = new Set(this.cues.map(cueDedupeKey));
+    const freshRaw: SubtitleCue[] = [];
+    for (const cue of input) {
+      const key = cueDedupeKey(cue);
+      if (existingRawKeys.has(key) || existingKeys.has(key)) continue;
+      const normalizedText = flattenNonDialogueCueText(cue.text);
+      const nearDuplicateRaw =
+        this.rawCues.some(
+          (existing) =>
+            flattenNonDialogueCueText(existing.text) === normalizedText &&
+            Math.abs(existing.start - cue.start) <= 0.05,
+        ) ||
+        freshRaw.some(
+          (existing) =>
+            flattenNonDialogueCueText(existing.text) === normalizedText &&
+            Math.abs(existing.start - cue.start) <= 0.05,
+        );
+      if (nearDuplicateRaw) continue;
+      existingRawKeys.add(key);
+      freshRaw.push(cue);
+    }
+    if (!freshRaw.length) return;
+    this.rawCues.push(...freshRaw.map((cue) => ({ ...cue })));
+
     // HLS segments can repeat the last cue. Remove it before it can become
-    // part of a new sentence, and still check the merged sentences below.
-    const incoming = batchCueSentences(
-      input.filter((cue) => !existingKeys.has(cueDedupeKey(cue))),
-    );
+    // part of a new sentence, and still check the prepared cues below.
+    const incoming = prepareCues(freshRaw, this.mergeCues);
     const added: BilingualSubtitleCue[] = [];
     for (const cue of incoming) {
       const key = cueDedupeKey(cue);
@@ -261,6 +335,17 @@ export class SubtitleEngine {
     }
   }
 
+  async setMergeCues(enabled: boolean): Promise<void> {
+    if (this.mergeCues === enabled) return;
+    this.mergeCues = enabled;
+    if (this.rawCues.length) {
+      await this.load(this.rawCues);
+      if (!this.preTranslation) {
+        await this.updateCurrentTime(this.currentPlayheadSec);
+      }
+    }
+  }
+
   async updateCurrentTime(currentTime: number): Promise<void> {
     if (Number.isFinite(currentTime)) {
       this.currentPlayheadSec = Math.max(0, currentTime);
@@ -280,6 +365,7 @@ export class SubtitleEngine {
     this.hasEmittedTranslation = false;
     this.listeners.clear();
     this.cues = [];
+    this.rawCues = [];
   }
 
   activeCue(currentTime: number): BilingualSubtitleCue | undefined {
