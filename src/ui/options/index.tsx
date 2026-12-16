@@ -1180,7 +1180,7 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
               {(() => {
                 if (!activeSvc) return null;
                 const defaultLimit =
-                  config.service === "google" || config.service === "bing"
+                  config.service === "google"
                     ? { concurrency: "4", rps: "5" }
                     : { concurrency: "2", rps: "2" };
                 return (
@@ -1301,7 +1301,6 @@ const SERVICE_ORDER = [
   "claude",
   "gemini",
   "google",
-  "bing",
 ];
 
 const LEGACY_PRESET_CLONES = new Set([

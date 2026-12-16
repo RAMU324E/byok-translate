@@ -82,7 +82,7 @@ afterEach(() => {
 });
 
 describe("PdfReader i18n, service selector, and form a11y", () => {
-  it("renders zh-CN by default, localizes service labels including bing, filters legacy clones, and assigns form ids/names", async () => {
+  it("renders zh-CN by default, localizes service labels, excludes deprecated bing and legacy clones, and assigns form ids/names", async () => {
     stored.services.deepseek = { kind: "openai-compatible", enabled: false };
     stored.services["custom-openai-1"] = {
       kind: "openai-compatible",
@@ -103,7 +103,7 @@ describe("PdfReader i18n, service selector, and form a11y", () => {
 
     const labels = Array.from(serviceSelect.options).map((o) => o.text);
     const values = Array.from(serviceSelect.options).map((o) => o.value);
-    expect(labels).toContain("微软翻译");
+    expect(values).not.toContain("bing");
     expect(labels).not.toContain("bing");
     expect(labels).toContain("Google 翻译");
     expect(labels).toContain("My Relay");
@@ -142,7 +142,7 @@ describe("PdfReader i18n, service selector, and form a11y", () => {
     ) as HTMLSelectElement;
     await waitFor(() =>
       expect(Array.from(serviceSelect.options).map((o) => o.text)).toContain(
-        "Microsoft Translator",
+        "Google Translate",
       ),
     );
 

@@ -1,6 +1,7 @@
 import browser from "webextension-polyfill";
 
 import { init as initPdfInterception } from "../pdf/intercept";
+import { GoogleService, lookupGoogleDictionary } from "./services/google";
 import {
   CONFIG_STORAGE_KEY,
   DEFAULT_CONFIG,
@@ -612,6 +613,32 @@ async function runAssistantRequest(
       });
     }
     return result.texts[0] ?? "";
+  }
+  if (request.kind === "dictionary" && service instanceof GoogleService) {
+    const googleCfg = config.services[request.service] ?? config.services.google;
+    const dictResult = await lookupGoogleDictionary(
+      {
+        text: request.text,
+        from: request.from ?? config.sourceLanguage,
+        to: request.to ?? config.targetLanguage,
+      },
+      signal,
+      {
+        endpoint: googleCfg?.baseUrl?.trim() || undefined,
+        timeoutMs: googleCfg?.timeoutMs,
+      },
+    );
+    if (dictResult.json) {
+      return dictResult.json;
+    }
+    if (dictResult.translation) {
+      return dictResult.translation;
+    }
+    throw new TranslateError(
+      "parse",
+      "No dictionary entries found for this term.",
+      { serviceId: request.service, retryable: false },
+    );
   }
   if (!service.completePrompt) {
     throw new TranslateError(

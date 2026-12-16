@@ -205,7 +205,7 @@ describe("selection translation", () => {
     expect(selectVoice(voices, "ja", "Japanese")?.name).toBe("Japanese");
   });
 
-  it("falls back to plain translation for single words on Google/Bing instead of failing", async () => {
+  it("uses dictionary lookup for single words on Google and falls back to plain translation on error", async () => {
     const paragraph = document.createElement("p");
     paragraph.textContent = "serendipity";
     document.body.append(paragraph);
@@ -225,7 +225,7 @@ describe("selection translation", () => {
       toString: () => "serendipity",
     } as unknown as Selection);
     const assistant = {
-      complete: vi.fn().mockRejectedValue(new Error("AI not supported")),
+      complete: vi.fn().mockRejectedValue(new Error("Dictionary unavailable")),
     };
     const translateText = vi.fn().mockResolvedValue("意外之喜");
     const dispose = init(
@@ -251,17 +251,87 @@ describe("selection translation", () => {
       { assistant },
     );
 
-    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    const host = document.querySelector<HTMLElement>('[data-imt="selection"]')!;
-    expect(host.dataset.theme).toBe("dark");
-    await vi.waitFor(() =>
-      expect(host.shadowRoot!.querySelector(".result")!.textContent).toBe(
-        "意外之喜",
-      ),
+    try {
+      paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      const host = document.querySelector<HTMLElement>('[data-imt="selection"]')!;
+      expect(host.dataset.theme).toBe("dark");
+      await vi.waitFor(() =>
+        expect(host.shadowRoot!.querySelector(".result")!.textContent).toBe(
+          "意外之喜",
+        ),
+      );
+      expect(assistant.complete).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "dictionary",
+          text: "serendipity",
+          service: "google",
+        }),
+      );
+      expect(translateText).toHaveBeenCalledWith("serendipity", "en", "zh-CN");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("honors site rule service override and skips Google dictionary for non-AI non-Google services like DeepL", async () => {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = "ephemeral";
+    document.body.append(paragraph);
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      anchorNode: paragraph.firstChild,
+      focusNode: paragraph.firstChild,
+      rangeCount: 1,
+      getRangeAt: () =>
+        ({
+          getBoundingClientRect: () => ({
+            right: 60,
+            bottom: 30,
+            width: 40,
+            height: 12,
+          }),
+        }) as unknown as Range,
+      toString: () => "ephemeral",
+    } as unknown as Selection);
+    const assistant = { complete: vi.fn() };
+    const translateText = vi.fn().mockResolvedValue("短暂的");
+    const dispose = init(
+      {
+        config: {
+          sourceLanguage: "en",
+          targetLanguage: "zh-CN",
+          service: "google",
+          services: {
+            google: { kind: "google", enabled: true },
+            deepl: { kind: "deepl", enabled: true, apiKey: "dp-key" },
+          },
+          selection: {
+            enabled: true,
+            dictionary: true,
+            triggerMode: "direct",
+          },
+        } as unknown as FeatureContext["config"],
+        rule: { matches: ["<all_urls>"], service: "deepl" },
+        translateText,
+        translateParagraph: vi.fn(),
+        toggleTranslate: vi.fn(),
+        isTranslated: vi.fn(),
+      },
+      { assistant },
     );
-    expect(assistant.complete).not.toHaveBeenCalled();
-    expect(translateText).toHaveBeenCalledWith("serendipity", "en", "zh-CN");
-    dispose();
+
+    try {
+      paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      const host = document.querySelector<HTMLElement>('[data-imt="selection"]')!;
+      await vi.waitFor(() =>
+        expect(host.shadowRoot!.querySelector(".result")!.textContent).toBe(
+          "短暂的",
+        ),
+      );
+      expect(assistant.complete).not.toHaveBeenCalled();
+      expect(translateText).toHaveBeenCalledWith("ephemeral", "en", "zh-CN");
+    } finally {
+      dispose();
+    }
   });
 
   it("falls back to plain translation when AI dictionary assistant throws a non-auth error, and stops retry cascade on 401/429", async () => {

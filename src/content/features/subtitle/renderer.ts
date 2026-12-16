@@ -72,6 +72,10 @@ const CONTROL_BAR_CANDIDATE_SELECTORS: readonly string[] = [
 
 const CONTROL_BAR_CLEARANCE_GAP_PX = 10;
 const CONTROL_BAR_MAX_RATIO = 0.36;
+const DRAG_THRESHOLD_PX = 3;
+const DRAG_CLICK_SUPPRESS_MS = 400;
+const YOUTUBE_CAPTION_Z_INDEX = "41";
+const OVERLAY_DEFAULT_Z_INDEX = "2147483646";
 
 function clampSubtitleMaxWidth(value: number | undefined): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -269,6 +273,8 @@ export class SubtitleRenderer {
   private cues: readonly BilingualSubtitleCue[] = [];
   private style: SubtitleConfig;
   private playerFontScale = 1;
+  private hostScaleX = 1;
+  private hostScaleY = 1;
   private lastHostHeight = 0;
   private controlBarClearance = 0;
   private validFrom = Number.NaN;
@@ -280,6 +286,8 @@ export class SubtitleRenderer {
   private disposed = false;
   private nativeCaptionsSuppressed = false;
   private displayedOffsetFromBaseY = 0;
+  private suppressNextClick = false;
+  private suppressClickTimer?: ReturnType<typeof setTimeout>;
   private drag?: {
     pointerId: number;
     startX: number;
@@ -288,6 +296,7 @@ export class SubtitleRenderer {
     offsetY: number;
     originalOffsetX: number;
     originalOffsetY: number;
+    active: boolean;
     movedY: boolean;
   };
 
@@ -364,6 +373,7 @@ export class SubtitleRenderer {
     this.closeButton.addEventListener("pointerdown", this.onClosePointerDown);
     this.closeButton.addEventListener("click", this.onCloseClick);
     this.box.addEventListener("pointerdown", this.onPointerDown);
+    this.box.addEventListener("click", this.onBoxClick);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
     window.addEventListener("pointercancel", this.onPointerCancel);
@@ -510,7 +520,13 @@ export class SubtitleRenderer {
     this.closeButton.removeEventListener("pointerdown", this.onClosePointerDown);
     this.closeButton.removeEventListener("click", this.onCloseClick);
     if (this.drag) this.finishDrag(false);
+    if (this.suppressClickTimer !== undefined) {
+      clearTimeout(this.suppressClickTimer);
+      this.suppressClickTimer = undefined;
+    }
+    this.suppressNextClick = false;
     this.box.removeEventListener("pointerdown", this.onPointerDown);
+    this.box.removeEventListener("click", this.onBoxClick);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("pointercancel", this.onPointerCancel);
@@ -555,11 +571,26 @@ export class SubtitleRenderer {
     this.options.onClose?.();
   };
 
+  private readonly onBoxClick = (event: MouseEvent): void => {
+    if (!this.suppressNextClick) return;
+    this.suppressNextClick = false;
+    if (this.suppressClickTimer !== undefined) {
+      clearTimeout(this.suppressClickTimer);
+      this.suppressClickTimer = undefined;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+  };
+
   private readonly onPointerDown = (event: PointerEvent): void => {
+    if (this.suppressClickTimer !== undefined) {
+      clearTimeout(this.suppressClickTimer);
+      this.suppressClickTimer = undefined;
+    }
+    this.suppressNextClick = false;
     if (this.drag || event.button !== 0 || event.target === this.closeButton) {
       return;
     }
-    event.preventDefault();
     const pointerId =
       typeof event.pointerId === "number" ? event.pointerId : -1;
     if (
@@ -572,7 +603,6 @@ export class SubtitleRenderer {
         // Synthetic or detached pointer events may reject capture.
       }
     }
-    this.box.dataset.dragging = "true";
     this.drag = {
       pointerId,
       startX: event.clientX,
@@ -581,6 +611,7 @@ export class SubtitleRenderer {
       offsetY: this.displayedOffsetFromBaseY,
       originalOffsetX: this.style.offsetX,
       originalOffsetY: this.style.offsetY,
+      active: false,
       movedY: false,
     };
   };
@@ -594,11 +625,17 @@ export class SubtitleRenderer {
     ) {
       return;
     }
-    const dy = event.clientY - this.drag.startY;
+    const dx = (event.clientX - this.drag.startX) / this.hostScaleX;
+    const dy = (event.clientY - this.drag.startY) / this.hostScaleY;
+    if (!this.drag.active) {
+      if (Math.hypot(event.clientX - this.drag.startX, event.clientY - this.drag.startY) < DRAG_THRESHOLD_PX) return;
+      this.drag.active = true;
+      this.box.dataset.dragging = "true";
+    }
     if (dy !== 0) {
       this.drag.movedY = true;
     }
-    const rawX = this.drag.offsetX + (event.clientX - this.drag.startX);
+    const rawX = this.drag.offsetX + dx;
     const bounds = this.getDragBounds();
     this.style.offsetX =
       Math.round(Math.min(bounds.maxX, Math.max(bounds.minX, rawX)) * 10) / 10;
@@ -627,7 +664,16 @@ export class SubtitleRenderer {
     }
     delete this.box.dataset.dragging;
     this.drag = undefined;
+    if (!drag.active) return;
     if (commit) {
+      this.suppressNextClick = true;
+      if (this.suppressClickTimer !== undefined) {
+        clearTimeout(this.suppressClickTimer);
+      }
+      this.suppressClickTimer = setTimeout(() => {
+        this.suppressNextClick = false;
+        this.suppressClickTimer = undefined;
+      }, DRAG_CLICK_SUPPRESS_MS);
       this.applyStyle();
       this.options.onStyleChange?.({ ...this.style });
     } else {
@@ -671,13 +717,17 @@ export class SubtitleRenderer {
     const parsedWidth = Number.parseFloat(this.host.style.width) || 0;
     const parsedHeight = Number.parseFloat(this.host.style.height) || 0;
     const hostWidth =
-      hostRect.width || parsedWidth || Math.max(200, window.innerWidth);
+      hostRect.width / this.hostScaleX ||
+      parsedWidth ||
+      Math.max(200, window.innerWidth);
     const hostHeight =
-      hostRect.height || parsedHeight || Math.max(120, window.innerHeight);
+      hostRect.height / this.hostScaleY ||
+      parsedHeight ||
+      Math.max(120, window.innerHeight);
 
     const boxRect = this.box.getBoundingClientRect();
-    const boxWidth = Math.min(boxRect.width || 0, hostWidth);
-    const boxHeight = Math.min(boxRect.height || 0, hostHeight);
+    const boxWidth = Math.min(boxRect.width / this.hostScaleX || 0, hostWidth);
+    const boxHeight = Math.min(boxRect.height / this.hostScaleY || 0, hostHeight);
 
     const marginRatio =
       clampSubtitleVerticalMargin(this.style.verticalMargin) / 100;
@@ -767,7 +817,7 @@ export class SubtitleRenderer {
     const marginPct = clampSubtitleVerticalMargin(this.style.verticalMargin);
     const boxHeight = this.box.hidden
       ? 0
-      : this.box.getBoundingClientRect().height || 0;
+      : this.box.getBoundingClientRect().height / this.hostScaleY || 0;
     if (this.style.position === "top") {
       this.box.style.top = `${marginPct}%`;
       if (this.lastHostHeight > 0) {
@@ -794,7 +844,7 @@ export class SubtitleRenderer {
         this.lastHostHeight > 0 ? this.lastHostHeight * (marginPct / 100) : 0;
       const restingBottomPx = baseBottomPx - this.style.offsetY;
       const needsClearance =
-        (!this.drag || !this.drag.movedY) &&
+        (!this.drag || !this.drag.active || !this.drag.movedY) &&
         this.controlBarClearance > 0 &&
         (this.lastHostHeight <= 0
           ? this.style.offsetY >= 0
@@ -910,11 +960,12 @@ export class SubtitleRenderer {
     if (ytPlayer) {
       const chromeBottom = ytPlayer.querySelector(".ytp-chrome-bottom");
       const progressBar = ytPlayer.querySelector(".ytp-progress-bar-container");
+      const progressPadding = ytPlayer.querySelector(".ytp-progress-bar-padding");
       if (ytPlayer.classList.contains("ytp-autohide")) {
         return { clearance: 0, playerRoot: ytPlayer, controlEl: chromeBottom };
       }
       let barHeight = 0;
-      for (const el of [chromeBottom, progressBar]) {
+      for (const el of [chromeBottom, progressBar, progressPadding]) {
         if (!el || !isElementLayoutPresent(el, ytPlayer)) continue;
         const cr = el.getBoundingClientRect();
         if (cr.height > 0 && cr.top < hostRect.bottom) {
@@ -996,15 +1047,38 @@ export class SubtitleRenderer {
   private updatePlacement(): void {
     const doc = this.media.ownerDocument ?? document;
     const fullscreen = getFullscreenElement(doc);
-    const container =
-      fullscreen &&
-      fullscreen !== this.media &&
-      isDescendantThroughShadow(fullscreen, this.media)
+    const audioOnly = this.media instanceof HTMLAudioElement;
+    const ytPlayer = !audioOnly
+      ? this.media.closest(".html5-video-player")
+      : null;
+    let mountInYtPlayer = false;
+    if (
+      ytPlayer &&
+      ytPlayer !== this.media &&
+      (!fullscreen ||
+        fullscreen === ytPlayer ||
+        isDescendantThroughShadow(fullscreen, ytPlayer))
+    ) {
+      try {
+        const pos = (doc.defaultView ?? window).getComputedStyle(ytPlayer).position;
+        mountInYtPlayer =
+          pos === "relative" ||
+          pos === "absolute" ||
+          pos === "fixed" ||
+          pos === "sticky";
+      } catch {
+        mountInYtPlayer = false;
+      }
+    }
+    const container = mountInYtPlayer
+      ? ytPlayer!
+      : fullscreen &&
+          fullscreen !== this.media &&
+          isDescendantThroughShadow(fullscreen, this.media)
         ? fullscreen
         : doc.documentElement;
     if (this.host.parentElement !== container) container.append(this.host);
     const rect = this.media.getBoundingClientRect();
-    const audioOnly = this.media instanceof HTMLAudioElement;
     // Use the displayed player size, independent of stream resolution. Scale
     // two thirds of the way from the 1280×720 baseline, bounded for mini/4K players.
     const ratio = !audioOnly && rect.width > 0 && rect.height > 0
@@ -1015,13 +1089,42 @@ export class SubtitleRenderer {
       this.playerFontScale = scale;
       if (this.style.autoScaleFont) this.applyFontSize();
     }
-    this.lastHostHeight = audioOnly ? window.innerHeight : rect.height;
-    this.host.style.left = `${audioOnly ? 0 : rect.left}px`;
-    this.host.style.top = `${audioOnly ? 0 : rect.top}px`;
-    this.host.style.width = `${audioOnly ? window.innerWidth : rect.width}px`;
-    this.host.style.height = `${this.lastHostHeight}px`;
+    let scaleX = 1;
+    let scaleY = 1;
+    if (mountInYtPlayer) {
+      const playerRect = ytPlayer!.getBoundingClientRect();
+      const layoutW = (ytPlayer as HTMLElement).offsetWidth;
+      const layoutH = (ytPlayer as HTMLElement).offsetHeight;
+      scaleX =
+        layoutW > 0 && playerRect.width > 0 ? playerRect.width / layoutW : 1;
+      scaleY =
+        layoutH > 0 && playerRect.height > 0 ? playerRect.height / layoutH : 1;
+      const borderLeft = (ytPlayer as HTMLElement).clientLeft || 0;
+      const borderTop = (ytPlayer as HTMLElement).clientTop || 0;
+      this.hostScaleX = scaleX;
+      this.hostScaleY = scaleY;
+      this.lastHostHeight = rect.height / scaleY;
+      this.host.style.position = "absolute";
+      this.host.style.zIndex = YOUTUBE_CAPTION_Z_INDEX;
+      this.host.style.left = `${(rect.left - playerRect.left) / scaleX - borderLeft}px`;
+      this.host.style.top = `${(rect.top - playerRect.top) / scaleY - borderTop}px`;
+      this.host.style.width = `${rect.width / scaleX}px`;
+      this.host.style.height = `${this.lastHostHeight}px`;
+    } else {
+      this.hostScaleX = 1;
+      this.hostScaleY = 1;
+      this.lastHostHeight = audioOnly ? window.innerHeight : rect.height;
+      this.host.style.position = "fixed";
+      this.host.style.zIndex = OVERLAY_DEFAULT_Z_INDEX;
+      this.host.style.left = `${audioOnly ? 0 : rect.left}px`;
+      this.host.style.top = `${audioOnly ? 0 : rect.top}px`;
+      this.host.style.width = `${audioOnly ? window.innerWidth : rect.width}px`;
+      this.host.style.height = `${this.lastHostHeight}px`;
+    }
 
-    const { clearance, playerRoot, controlEl } = this.measureControlBarClearance(rect);
+    const { clearance: rawClearance, playerRoot, controlEl } =
+      this.measureControlBarClearance(rect);
+    const clearance = rawClearance / scaleY;
     this.ensureControlBarObservers(playerRoot, controlEl);
     if (Math.abs(clearance - this.controlBarClearance) >= 1) {
       this.controlBarClearance = clearance;

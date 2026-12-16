@@ -441,10 +441,27 @@ const AI_DICTIONARY_KINDS = new Set([
   "azure-openai",
 ]);
 
-function supportsAiDictionary(config: ReturnType<typeof withKDefaults>): boolean {
-  const serviceId = config.service ?? "google";
+function resolveSelectionServiceId(
+  config: ReturnType<typeof withKDefaults>,
+  ruleService?: string,
+): string {
+  return ruleService?.trim() || config.service || "google";
+}
+
+function supportsAiDictionary(
+  config: ReturnType<typeof withKDefaults>,
+  serviceId: string,
+): boolean {
   const kind = config.services?.[serviceId]?.kind ?? serviceId;
   return AI_DICTIONARY_KINDS.has(kind);
+}
+
+function supportsGoogleDictionary(
+  config: ReturnType<typeof withKDefaults>,
+  serviceId: string,
+): boolean {
+  const kind = config.services?.[serviceId]?.kind ?? serviceId;
+  return kind === "google";
 }
 
 /** Install selection translation and its isolated mini panel. */
@@ -813,9 +830,12 @@ export function init(
       let timedOut = false;
       const isStale = (): boolean =>
         timedOut || host !== selectionHost || requestNumber !== currentRequest;
-      const isAi = supportsAiDictionary(config);
+      const effectiveService = resolveSelectionServiceId(config, ctx.rule?.service);
+      const isAi = supportsAiDictionary(config, effectiveService);
       const useDictionary =
-        config.selection.dictionary && isSingleWord(text) && isAi;
+        config.selection.dictionary &&
+        isSingleWord(text) &&
+        (isAi || supportsGoogleDictionary(config, effectiveService));
       const useStreamingTranslate =
         !useDictionary &&
         isAi &&
@@ -847,7 +867,7 @@ export function init(
       const runStreaming = async (): Promise<string> => {
         let canStream: boolean;
         try {
-          canStream = await assistant.supportsStreaming!(config.service);
+          canStream = await assistant.supportsStreaming!(effectiveService);
         } catch (err) {
           if (shouldNotFallback(err)) throw err;
           return fallbackTranslate();
@@ -861,7 +881,7 @@ export function init(
         const request: AssistantRequest = {
           kind: "translate",
           text,
-          service: config.service,
+          service: effectiveService,
           from: config.sourceLanguage,
           to: config.targetLanguage,
         };
@@ -891,7 +911,7 @@ export function init(
               kind: "dictionary",
               text,
               instruction: `${DICTIONARY_PROMPT} Target language: ${targetLabel}. Write "partOfSpeech", every definition, and every parenthetical example translation strictly in ${targetLabel}.`,
-              service: config.service,
+              service: effectiveService,
               from: config.sourceLanguage,
               to: config.targetLanguage,
             })

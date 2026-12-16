@@ -130,4 +130,44 @@ describe("configuration migration", () => {
       "tech",
     );
   });
+
+  it("removes deprecated free bing service and migrates active pointers to google", () => {
+    const migrated = migrateConfig({
+      ...DEFAULT_CONFIG,
+      service: "bing",
+      sidePanel: { service: "bing" },
+      aiWriting: { service: "bing" },
+      services: {
+        ...DEFAULT_CONFIG.services,
+        bing: { kind: "bing", enabled: true },
+        "openai-compatible": {
+          kind: "openai-compatible",
+          enabled: true,
+          fallbackService: "bing",
+        },
+      },
+      userRules: [{ matches: ["example.com"], service: "bing" }],
+    });
+
+    expect(migrated.services.bing).toBeUndefined();
+    expect(migrated.service).toBe("google");
+    expect(migrated.sidePanel.service).toBe("google");
+    expect(migrated.aiWriting.service).toBe("google");
+    expect(migrated.services["openai-compatible"]?.fallbackService).toBe("google");
+    expect(migrated.userRules[0]?.service).toBe("google");
+
+    // When google is disabled and another provider is enabled, migrate bing to the enabled provider
+    const migratedToClaude = migrateConfig({
+      ...DEFAULT_CONFIG,
+      service: "bing",
+      services: {
+        ...DEFAULT_CONFIG.services,
+        google: { kind: "google", enabled: false },
+        bing: { kind: "bing", enabled: true },
+        claude: { kind: "claude", enabled: true, apiKey: "sk-ant-test" },
+      },
+    });
+    expect(migratedToClaude.services.bing).toBeUndefined();
+    expect(migratedToClaude.service).toBe("claude");
+  });
 });

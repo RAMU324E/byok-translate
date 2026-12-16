@@ -246,7 +246,6 @@ export const DEFAULT_SERVICES: Record<string, ServiceConfig> = {
   claude: { kind: "claude", enabled: false },
   gemini: { kind: "gemini", enabled: false, reasoningEffort: "medium" },
   google: { kind: "google", enabled: true },
-  bing: { kind: "bing", enabled: true },
 };
 
 const DEFAULT_SHORTCUTS: Record<string, string> = {
@@ -741,6 +740,50 @@ function ensureDefaultServices(parsed: Config): Config {
   for (const [id, fallback] of Object.entries(DEFAULT_SERVICES)) {
     if (!(id in parsed.services)) {
       parsed.services[id] = { ...fallback };
+    }
+  }
+  // Remove deprecated free Bing Edge translator (endpoint returns 404) and migrate active pointers to Google.
+  const deprecatedBingIds = new Set<string>();
+  for (const [id, svc] of Object.entries(parsed.services)) {
+    if (id === "bing" || svc.kind === "bing") {
+      deprecatedBingIds.add(id);
+      delete parsed.services[id];
+    }
+  }
+  const replacementServiceId = (() => {
+    if (parsed.services.google?.enabled === true) return "google";
+    const enabledOther = Object.entries(parsed.services).find(
+      ([, svc]) => svc.enabled === true,
+    )?.[0];
+    if (enabledOther) return enabledOther;
+    if (parsed.services.google) {
+      parsed.services.google.enabled = true;
+    }
+    return "google";
+  })();
+  const replaceDeprecated = (id: string | undefined): string | undefined =>
+    id && (id === "bing" || deprecatedBingIds.has(id))
+      ? replacementServiceId
+      : id;
+  if (parsed.service === "bing" || deprecatedBingIds.has(parsed.service)) {
+    parsed.service = replacementServiceId;
+  }
+  for (const svc of Object.values(parsed.services)) {
+    if (svc.fallbackService) {
+      svc.fallbackService = replaceDeprecated(svc.fallbackService);
+    }
+  }
+  if (parsed.sidePanel?.service) {
+    parsed.sidePanel.service = replaceDeprecated(parsed.sidePanel.service);
+  }
+  if (parsed.aiWriting?.service) {
+    parsed.aiWriting.service = replaceDeprecated(parsed.aiWriting.service);
+  }
+  if (parsed.userRules) {
+    for (const rule of parsed.userRules) {
+      if (rule.service) {
+        rule.service = replaceDeprecated(rule.service);
+      }
     }
   }
   return parsed;

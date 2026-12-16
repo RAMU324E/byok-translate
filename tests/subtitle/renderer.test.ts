@@ -336,7 +336,8 @@ describe("SubtitleRenderer", () => {
       });
       caption.dispatchEvent(down);
       expect(setCapture).toHaveBeenCalledWith(7);
-      expect(caption.dataset.dragging).toBe("true");
+      // Below 4px threshold: does not activate dragging yet
+      expect(caption.dataset.dragging).toBeUndefined();
 
       // Secondary finger (pointerId 8) is ignored
       const otherMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
@@ -348,7 +349,7 @@ describe("SubtitleRenderer", () => {
       window.dispatchEvent(otherMove);
       expect(caption.style.transform).toBe("translate(-50%, 0px)");
 
-      // Active finger moves up 30px
+      // Active finger moves up 30px (past 4px threshold -> activates drag)
       const move = new Event("pointermove", { bubbles: true }) as PointerEvent;
       Object.defineProperties(move, {
         pointerId: { value: 7 },
@@ -356,6 +357,7 @@ describe("SubtitleRenderer", () => {
         clientY: { value: 170 },
       });
       window.dispatchEvent(move);
+      expect(caption.dataset.dragging).toBe("true");
       expect(caption.style.transform).toBe("translate(-50%, -30px)");
 
       // Browser fires pointercancel -> reverts position, releases capture, does not persist
@@ -522,6 +524,120 @@ describe("SubtitleRenderer", () => {
       window.dispatchEvent(up);
       expect(onStyleChange).toHaveBeenCalledWith(
         expect.objectContaining({ offsetY: -54.4 }),
+      );
+    } finally {
+      renderer.dispose();
+    }
+  });
+
+  it("mounts inside positioned YouTube player below progress bar z-index, clears .ytp-progress-bar-padding, and suppresses post-drag click", async () => {
+    const player = document.createElement("div");
+    player.className = "html5-video-player";
+    player.style.position = "relative";
+    player.getBoundingClientRect = () => new DOMRect(20, 80, 800, 450);
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(20, 80, 800, 450);
+    const chromeBottom = document.createElement("div");
+    chromeBottom.className = "ytp-chrome-bottom";
+    chromeBottom.getBoundingClientRect = () => new DOMRect(20, 471, 800, 59);
+    const progressBar = document.createElement("div");
+    progressBar.className = "ytp-progress-bar-container";
+    progressBar.getBoundingClientRect = () => new DOMRect(20, 468, 800, 6);
+    const progressPadding = document.createElement("div");
+    progressPadding.className = "ytp-progress-bar-padding";
+    // Invisible hit zone extends 10px above the visible bar (top: 458 -> 72px above video bottom 530)
+    progressPadding.getBoundingClientRect = () => new DOMRect(20, 458, 800, 16);
+    progressBar.append(progressPadding);
+    chromeBottom.append(progressBar);
+    player.append(video, chromeBottom);
+    document.body.append(player);
+
+    const onPlayerClick = vi.fn();
+    player.addEventListener("click", onPlayerClick);
+    const onStyleChange = vi.fn();
+    const renderer = new SubtitleRenderer(video, DEFAULT_SUBTITLE_CONFIG, {
+      onStyleChange,
+    });
+    try {
+      // Mounted directly inside #movie_player with z-index 41 (below progress bar 60 & settings 2300)
+      expect(renderer.host.parentElement).toBe(player);
+      expect(renderer.host.style.position).toBe("absolute");
+      expect(renderer.host.style.zIndex).toBe("41");
+      expect(renderer.host.style.left).toBe("0px");
+      expect(renderer.host.style.top).toBe("0px");
+
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      // Clears .ytp-progress-bar-padding (72px) + 10px gap = 82px
+      expect(caption.style.bottom).toBe("82px");
+
+      // Small click (< 4px jitter): does NOT trigger drag or persist style, and lets click bubble to player
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(down, {
+        button: { value: 0 },
+        pointerId: { value: 1 },
+        clientX: { value: 200 },
+        clientY: { value: 300 },
+      });
+      const tinyMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(tinyMove, {
+        pointerId: { value: 1 },
+        clientX: { value: 202 },
+        clientY: { value: 301 },
+      });
+      const up = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(up, "pointerId", { value: 1 });
+      caption.dispatchEvent(down);
+      window.dispatchEvent(tinyMove);
+      window.dispatchEvent(up);
+      expect(onStyleChange).not.toHaveBeenCalled();
+      caption.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+      expect(onPlayerClick).toHaveBeenCalledTimes(1);
+
+      // Actual drag (>= 3px): commits style and suppresses delayed synthetic touch click
+      const realMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(realMove, {
+        pointerId: { value: 1 },
+        clientX: { value: 220 },
+        clientY: { value: 300 },
+      });
+      caption.dispatchEvent(down);
+      window.dispatchEvent(realMove);
+      window.dispatchEvent(up);
+      expect(onStyleChange).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 25));
+      caption.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+      expect(onPlayerClick).toHaveBeenCalledTimes(1);
+
+      // Scaled YouTube player (offsetWidth=800, rect.width=400 -> 0.5x scale) keeps 800x450 local coordinates
+      Object.defineProperty(player, "offsetWidth", { configurable: true, value: 800 });
+      Object.defineProperty(player, "offsetHeight", { configurable: true, value: 450 });
+      player.getBoundingClientRect = () => new DOMRect(20, 80, 400, 225);
+      video.getBoundingClientRect = () => new DOMRect(20, 80, 400, 225);
+      renderer.setVisible(true);
+      expect(renderer.host.style.width).toBe("800px");
+      expect(renderer.host.style.height).toBe("450px");
+
+      // Dragging 40 viewport pixels horizontally at 0.5x scale moves 80 local pixels (+20 existing -> 100)
+      const scaledDown = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(scaledDown, {
+        button: { value: 0 },
+        pointerId: { value: 2 },
+        clientX: { value: 100 },
+        clientY: { value: 150 },
+      });
+      const scaledMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(scaledMove, {
+        pointerId: { value: 2 },
+        clientX: { value: 140 },
+        clientY: { value: 150 },
+      });
+      const scaledUp = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(scaledUp, "pointerId", { value: 2 });
+      caption.dispatchEvent(scaledDown);
+      window.dispatchEvent(scaledMove);
+      window.dispatchEvent(scaledUp);
+      expect(onStyleChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offsetX: 100 }),
       );
     } finally {
       renderer.dispose();

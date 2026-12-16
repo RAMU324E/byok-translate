@@ -32,7 +32,6 @@ export function phase3Services(): TranslationService[] {
     new GeminiService(),
     new DeepLService(),
     new DeepLService({ id: "deepl-pro", name: "DeepL Pro", pro: true }),
-    new BingService(),
     new AzureTranslatorService(),
     new VolcService(),
     new TencentService(),

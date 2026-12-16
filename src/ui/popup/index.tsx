@@ -730,7 +730,6 @@ export function Popup(): preact.JSX.Element {
               const svc = config.services[nextService];
               const keyFreeKinds = new Set([
                 "google",
-                "bing",
                 "ollama",
                 "yandex-free",
                 "transmart",

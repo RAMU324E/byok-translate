@@ -151,6 +151,11 @@ describe("SubtitleFilePage i18n", () => {
       };
     });
 
+    stored.services["openai-compatible"] = {
+      kind: "openai-compatible",
+      enabled: true,
+      apiKey: "sk-test",
+    };
     const { container } = render(<SubtitleFilePage />);
 
     const serviceSelect = (await screen.findByLabelText(
@@ -184,13 +189,13 @@ describe("SubtitleFilePage i18n", () => {
     expect(screen.getByText("共 2 条字幕，已翻译 0 条")).toBeTruthy();
     expect(screen.getByText("更换文件")).toBeTruthy();
 
-    fireEvent.change(serviceSelect, { target: { value: "bing" } });
+    fireEvent.change(serviceSelect, { target: { value: "openai-compatible" } });
     fireEvent.change(targetSelect, { target: { value: "ja" } });
     fireEvent.click(screen.getByRole("button", { name: "翻译全部字幕" }));
 
     await screen.findByText("共 2 条字幕，已翻译 2 条");
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].service).toBe("bing");
+    expect(sentMessages[0].service).toBe("openai-compatible");
     expect(sentMessages[0].to).toBe("ja");
     expect(screen.getByText("[ja] Hello world")).toBeTruthy();
 

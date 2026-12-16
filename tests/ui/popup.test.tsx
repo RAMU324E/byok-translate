@@ -86,6 +86,11 @@ afterEach(() => {
 
 describe("Popup", () => {
   it("renders controls, sends the tab toggle, and persists selections", async () => {
+    stored.services["openai-compatible"] = {
+      kind: "openai-compatible",
+      enabled: true,
+      apiKey: "sk-test",
+    };
     render(<Popup />);
 
     const toggle = await screen.findByRole("button", { name: "翻译" });
@@ -111,9 +116,9 @@ describe("Popup", () => {
     expect(screen.getByRole("button", { name: "显示原文" })).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("翻译服务"), {
-      target: { value: "bing" },
+      target: { value: "openai-compatible" },
     });
-    await waitFor(() => expect(stored.service).toBe("bing"));
+    await waitFor(() => expect(stored.service).toBe("openai-compatible"));
 
     fireEvent.change(screen.getByLabelText("目标语言"), {
       target: { value: "ja" },
@@ -304,7 +309,7 @@ describe("Popup", () => {
     const serviceSelect = screen.getByLabelText("翻译服务") as HTMLSelectElement;
     const optionValues = Array.from(serviceSelect.options).map((o) => o.value);
     expect(optionValues).toContain("google");
-    expect(optionValues).toContain("bing");
+    expect(optionValues).not.toContain("bing");
     expect(optionValues).toContain("openai-compatible");
     expect(optionValues).toContain("claude");
     expect(optionValues).not.toContain("gemini");
