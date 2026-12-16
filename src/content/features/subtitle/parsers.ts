@@ -7,15 +7,25 @@ import { parseAss } from "./ass";
 
 const TIMING_SEPARATOR = /\s+-->\s+/;
 const STORYBOARD_CUE_RE = /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)|#xywh=/i;
-const VTT_TIMESTAMP_TAG_RE = /<\d{2}:\d{2}[:.]\d{2,3}(?:\.\d{3})?>/g;
-const VTT_CUE_TAG_RE = /<\/?(?:c|i|b|u|v|lang|ruby|rt)\b[^>]*>/gi;
-const HTML_ENTITY_RE = /&(?:amp|lt|gt|quot|#39|apos|nbsp);/gi;
+const VTT_TIMESTAMP_TAG_RE = /<\d{1,2}:\d{2}(?:[:.]\d{2,3})?(?:\.\d{1,3})?>/g;
+const BR_TAG_RE = /<br\s*\/?>/gi;
+const KNOWN_CUE_TAG_RE =
+  /<\/?(?:c|i|b|u|v|s|lang|ruby|rt|rb|rp|font|span|div|p|tt|em|strong|small|mark|sup|sub|style)(?:[\s.\/][^<>]*)?>/gi;
+const KNOWN_CAPTION_NS_TAG_RE =
+  /<\/?(?:tt|tts|ttp|ebutts|ebuttm):[a-zA-Z][a-zA-Z0-9._-]*(?:[\s\/][^<>]*)?>/gi;
+const ATTR_TAG_RE =
+  /<[a-zA-Z][a-zA-Z0-9._:-]*\s+[a-zA-Z_:][a-zA-Z0-9._:-]*\s*=\s*[^<>]*\/?>/g;
+const PAIRED_CUSTOM_TAG_RE =
+  /<([a-zA-Z][a-zA-Z0-9]*-[a-zA-Z0-9._-]*)>([\s\S]*?)<\/\1\s*>/g;
+const CLOSING_TAG_RE = /<\/[a-zA-Z][a-zA-Z0-9._:-]*\s*>/g;
+const ASS_OVERRIDE_TAG_RE = /\{\\[^}]*\}/g;
+const HTML_ENTITY_RE =
+  /&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi;
 const HTML_ENTITIES: Readonly<Record<string, string>> = {
   "&amp;": "&",
   "&lt;": "<",
   "&gt;": ">",
   "&quot;": '"',
-  "&#39;": "'",
   "&apos;": "'",
   "&nbsp;": " ",
 };
@@ -24,16 +34,56 @@ function normalizeLines(value: string): string {
   return value.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
-/** Strip inline WebVTT cue markup tags and decode common HTML entities. */
-export function cleanSubtitleText(value: string): string {
+function decodeHtmlEntities(value: string): string {
+  return value.replace(HTML_ENTITY_RE, (entity) => {
+    const lower = entity.toLowerCase();
+    const named = HTML_ENTITIES[lower];
+    if (named !== undefined) return named;
+    if (lower.startsWith("&#x")) {
+      const cp = Number.parseInt(lower.slice(3, -1), 16);
+      if (Number.isInteger(cp) && cp >= 0x20 && cp <= 0x10ffff) {
+        return cp === 0xa0 ? " " : String.fromCodePoint(cp);
+      }
+      return entity;
+    }
+    if (lower.startsWith("&#")) {
+      const cp = Number.parseInt(lower.slice(2, -1), 10);
+      if (Number.isInteger(cp) && cp >= 0x20 && cp <= 0x10ffff) {
+        return cp === 0xa0 ? " " : String.fromCodePoint(cp);
+      }
+      return entity;
+    }
+    return entity;
+  });
+}
+
+function stripSubtitleMarkup(value: string): string {
   return value
+    .replace(BR_TAG_RE, "\n")
     .replace(VTT_TIMESTAMP_TAG_RE, "")
-    .replace(VTT_CUE_TAG_RE, "")
-    .replace(
-      HTML_ENTITY_RE,
-      (entity) => HTML_ENTITIES[entity.toLowerCase()] ?? entity,
-    )
-    .trim();
+    .replace(KNOWN_CUE_TAG_RE, "")
+    .replace(KNOWN_CAPTION_NS_TAG_RE, "")
+    .replace(ATTR_TAG_RE, "")
+    .replace(PAIRED_CUSTOM_TAG_RE, "$2")
+    .replace(CLOSING_TAG_RE, "")
+    .replace(ASS_OVERRIDE_TAG_RE, "");
+}
+
+/** Strip inline WebVTT/HTML/vendor/ASS cue markup tags and decode HTML entities safely. */
+export function cleanSubtitleText(value: string): string {
+  let cleaned = stripSubtitleMarkup(normalizeLines(value));
+  if (cleaned.includes("&")) {
+    cleaned = decodeHtmlEntities(cleaned);
+    // Second pass strips tags that arrived HTML-escaped (e.g. &lt;font ...&gt;, &lt;X-word-ms ...&gt;).
+    if (cleaned.includes("<") || cleaned.includes("{\\")) {
+      cleaned = stripSubtitleMarkup(cleaned);
+    }
+  }
+  return cleaned
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
 }
 
 /** Parse WebVTT, SRT, and TTML clock values into seconds. */
@@ -183,9 +233,7 @@ export function parseTtml(input: string): SubtitleCue[] {
     const end =
       explicitEnd ??
       (start === null || duration === null ? null : start + duration);
-    const text = nodeText(paragraph)
-      .replace(/[ \t]+/g, " ")
-      .trim();
+    const text = cleanSubtitleText(nodeText(paragraph));
     if (start === null || end === null || end <= start || !text) return [];
     return [{ id: paragraph.id || String(index + 1), start, end, text }];
   });
@@ -233,12 +281,13 @@ export function parseYouTubeJson3(input: string | unknown): SubtitleCue[] {
     const event = events[index]!;
     const startMs = Number(event.tStartMs);
     const text = Array.isArray(event.segs)
-      ? event.segs
-          .map((segment) =>
-            typeof segment.utf8 === "string" ? segment.utf8 : "",
-          )
-          .join("")
-          .trim()
+      ? cleanSubtitleText(
+          event.segs
+            .map((segment) =>
+              typeof segment.utf8 === "string" ? segment.utf8 : "",
+            )
+            .join(""),
+        )
       : "";
     if (!Number.isFinite(startMs) || !text) continue;
     const rawDuration =
@@ -286,7 +335,8 @@ export function parseBilibiliJson(input: string | unknown): SubtitleCue[] {
   return body.flatMap((cue, index) => {
     const start = Number(cue.from);
     const end = Number(cue.to);
-    const text = typeof cue.content === "string" ? cue.content.trim() : "";
+    const text =
+      typeof cue.content === "string" ? cleanSubtitleText(cue.content) : "";
     return Number.isFinite(start) && Number.isFinite(end) && end > start && text
       ? [{ id: String(index + 1), start, end, text }]
       : [];
@@ -315,9 +365,7 @@ export function parseYouTubeXml(input: string): SubtitleCue[] {
       const startMs = Number(paragraph.getAttribute("t"));
       const rawDuration = paragraph.getAttribute("d");
       const durationMs = rawDuration !== null ? Number(rawDuration) : 2_000;
-      const text = nodeText(paragraph)
-        .replace(/[ \t]+/g, " ")
-        .trim();
+      const text = cleanSubtitleText(nodeText(paragraph));
       if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || !text) {
         return [];
       }
@@ -339,9 +387,7 @@ export function parseYouTubeXml(input: string): SubtitleCue[] {
     const start = Number(node.getAttribute("start"));
     const rawDur = node.getAttribute("dur");
     const dur = rawDur !== null ? Number(rawDur) : 2;
-    const text = nodeText(node)
-      .replace(/[ \t]+/g, " ")
-      .trim();
+    const text = cleanSubtitleText(nodeText(node));
     if (!Number.isFinite(start) || !Number.isFinite(dur) || !text) return [];
     return [
       {

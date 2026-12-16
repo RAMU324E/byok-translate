@@ -17,6 +17,9 @@ export type SubtitlePosition = "top" | "center" | "bottom";
 
 export const SUBTITLE_FONT_SIZE_MIN = 10;
 export const SUBTITLE_FONT_SIZE_MAX = 72;
+export const SUBTITLE_MAX_WIDTH_MIN = 40;
+export const SUBTITLE_MAX_WIDTH_MAX = 100;
+export const DEFAULT_SUBTITLE_MAX_WIDTH = 90;
 
 /** Persisted subtitle settings requested by workstream H. */
 export interface SubtitleConfig {
@@ -25,6 +28,7 @@ export interface SubtitleConfig {
   preTranslation: boolean;
   fontSize: number;
   autoScaleFont: boolean;
+  maxWidth: number;
   sourceColor: string;
   translationColor: string;
   backgroundColor: string;
@@ -48,6 +52,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   preTranslation: true,
   fontSize: 24,
   autoScaleFont: true,
+  maxWidth: DEFAULT_SUBTITLE_MAX_WIDTH,
   sourceColor: "#ffffff",
   translationColor: "#ffffff",
   backgroundColor: "#080808",

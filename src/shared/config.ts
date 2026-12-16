@@ -8,8 +8,11 @@ import {
 import { LANGUAGE_CODES } from "./lang";
 import {
   DEFAULT_SUBTITLE_CONFIG,
+  DEFAULT_SUBTITLE_MAX_WIDTH,
   SUBTITLE_FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN,
+  SUBTITLE_MAX_WIDTH_MAX,
+  SUBTITLE_MAX_WIDTH_MIN,
   type SubtitleConfig,
 } from "./subtitle-types";
 import type { Config, ConfigPatch, Rule, ServiceConfig } from "./types";
@@ -304,6 +307,11 @@ const subtitleObjectSchema = z.object({
   preTranslation: z.boolean().default(true),
   fontSize: z.number().min(SUBTITLE_FONT_SIZE_MIN).max(SUBTITLE_FONT_SIZE_MAX).default(24),
   autoScaleFont: z.boolean().default(true),
+  maxWidth: z
+    .number()
+    .min(SUBTITLE_MAX_WIDTH_MIN)
+    .max(SUBTITLE_MAX_WIDTH_MAX)
+    .default(DEFAULT_SUBTITLE_MAX_WIDTH),
   sourceColor: z
     .string()
     .regex(/^#[0-9a-f]{6}$/i)
@@ -584,6 +592,12 @@ function migrateSubtitle(config: Record<string, unknown>): SubtitleConfig {
             : "dual",
     offsetX: typeof raw.offsetX === "number" ? raw.offsetX : 0,
     offsetY: typeof raw.offsetY === "number" ? raw.offsetY : 0,
+    maxWidth:
+      typeof raw.maxWidth === "number" &&
+      raw.maxWidth >= SUBTITLE_MAX_WIDTH_MIN &&
+      raw.maxWidth <= SUBTITLE_MAX_WIDTH_MAX
+        ? Math.round(raw.maxWidth)
+        : DEFAULT_SUBTITLE_MAX_WIDTH,
   };
 }
 

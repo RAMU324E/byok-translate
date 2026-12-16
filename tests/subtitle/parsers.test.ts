@@ -190,4 +190,45 @@ Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Second line
       },
     ]);
   });
+
+  it("strips X/Twitter vendor timing tags, HTML/ASS tags, and escaped markup while preserving math/generics", () => {
+    const xVtt = `WEBVTT
+
+00:00:03.221 --> 00:00:04.461
+<X-word-ms ms=140,60,160,179,20,139,160 index=2 character_ranges=0-4,5-8,9-16,17-24,25-26,27-33,34-36>like, I'm getting better, I think, at</X-word-ms>
+
+00:00:05.000 --> 00:00:07.000
+<font color="#FFFFFF">{\\an8}Line 1<br/><span>Line 2</span></font>
+
+00:00:08.000 --> 00:00:10.000
+&lt;X-word-ms ms=10&gt;Escaped &amp; &#x27;quoted&#8217; &lt;font color="#ff0"&gt;text&lt;/font&gt;&lt;/X-word-ms&gt;
+
+00:00:11.000 --> 00:00:13.000
+2 &lt; 3 and Array&lt;string&gt; and I &lt;3 code
+
+00:00:14.000 --> 00:00:16.000
+<i>5 > 3</i> and std::vector&lt;std::string&gt; and #include &lt;my-header.h&gt;
+`;
+    const cues = parseWebVtt(xVtt);
+    expect(cues.map((c) => c.text)).toEqual([
+      "like, I'm getting better, I think, at",
+      "Line 1\nLine 2",
+      "Escaped & 'quoted’ text",
+      "2 < 3 and Array<string> and I <3 code",
+      "5 > 3 and std::vector<std::string> and #include <my-header.h>",
+    ]);
+
+    const ytJson3 = JSON.stringify({
+      events: [
+        {
+          tStartMs: 1000,
+          dDurationMs: 2000,
+          segs: [{ utf8: "<font color=\"#fff\">Clean</font> &#x27;YT&#x27;" }],
+        },
+      ],
+    });
+    expect(parseYouTubeJson3(ytJson3).map((c) => c.text)).toEqual([
+      "Clean 'YT'",
+    ]);
+  });
 });

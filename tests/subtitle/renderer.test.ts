@@ -148,4 +148,110 @@ describe("SubtitleRenderer", () => {
     );
     renderer.dispose();
   });
+
+  it("applies and clamps configurable maxWidth and hides native video::cue", () => {
+    const video = document.createElement("video");
+    document.body.append(video);
+    const renderer = new SubtitleRenderer(video, {
+      ...DEFAULT_SUBTITLE_CONFIG,
+      maxWidth: 70,
+    });
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      expect(caption.style.maxWidth).toBe("70%");
+
+      renderer.updateStyle({ maxWidth: 120 });
+      expect(caption.style.maxWidth).toBe("100%");
+
+      renderer.updateStyle({ maxWidth: 20 });
+      expect(caption.style.maxWidth).toBe("40%");
+
+      const hideStyle = document.querySelector<HTMLStyleElement>(
+        'style[data-imt="hide-native-captions"]',
+      );
+      expect(hideStyle?.textContent).toContain('video[data-imt-hide-cue="true"]::cue');
+      expect(video.getAttribute("data-imt-hide-cue")).toBe("true");
+    } finally {
+      renderer.dispose();
+    }
+    expect(video.hasAttribute("data-imt-hide-cue")).toBe(false);
+  });
+
+  it("automatically lifts bottom subtitles above visible YouTube and generic control bars and lowers on autohide", async () => {
+    const player = document.createElement("div");
+    player.className = "html5-video-player";
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 960, 540);
+    const chromeBottom = document.createElement("div");
+    chromeBottom.className = "ytp-chrome-bottom";
+    chromeBottom.getBoundingClientRect = () => new DOMRect(0, 480, 960, 60);
+    player.append(video, chromeBottom);
+    document.body.append(player);
+
+    // Initialize at top, then switch to bottom to confirm observers & clearance activate dynamically
+    const renderer = new SubtitleRenderer(video, {
+      ...DEFAULT_SUBTITLE_CONFIG,
+      position: "top",
+    });
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      expect(caption.style.top).toBe("8%");
+      renderer.updateStyle({ position: "bottom" });
+      // Controls visible (no ytp-autohide): 60px bar + 10px gap = 70px > 8% of 540px (43.2px)
+      expect(caption.style.bottom).toBe("70px");
+
+      // Dragged offset near bottom edge stays clamped inside host when controls autohide
+      renderer.updateStyle({ offsetY: 70 });
+      expect(caption.style.transform).toBe("translate(-50%, 70px)");
+
+      // Controls auto-hide -> MutationObserver schedules rAF to drop back to 8% and clamp transform
+      player.classList.add("ytp-autohide");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(caption.style.bottom).toBe("8%");
+      expect(caption.style.transform).toBe("translate(-50%, 43.2px)");
+
+      // Controls reappear -> lifts back to 70px
+      player.classList.remove("ytp-autohide");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(caption.style.bottom).toBe("70px");
+
+      // Switching to top position clears bottom avoidance
+      renderer.updateStyle({ position: "top" });
+      expect(caption.style.top).toBe("8%");
+      expect(caption.style.bottom).toBe("");
+    } finally {
+      renderer.dispose();
+    }
+  });
+
+  it("skips hidden generic control-bar candidates and remeasures after opacity transitionend", async () => {
+    const wrap = document.createElement("div");
+    wrap.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    const hiddenControls = document.createElement("div");
+    hiddenControls.className = "player-controls";
+    hiddenControls.style.display = "none";
+    const slider = document.createElement("div");
+    slider.setAttribute("role", "slider");
+    slider.style.opacity = "1";
+    slider.getBoundingClientRect = () => new DOMRect(0, 300, 620, 24);
+    wrap.append(video, hiddenControls, slider);
+    document.body.append(wrap);
+
+    const renderer = new SubtitleRenderer(video, DEFAULT_SUBTITLE_CONFIG);
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      // Found visible slider past hidden .player-controls: (360 - 300) + 10 = 70px
+      expect(caption.style.bottom).toBe("70px");
+
+      // Simulate CSS opacity transition finishing at 0 without class mutation
+      slider.style.opacity = "0";
+      slider.dispatchEvent(new Event("transitionend", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 40));
+      expect(caption.style.bottom).toBe("8%");
+    } finally {
+      renderer.dispose();
+    }
+  });
 });

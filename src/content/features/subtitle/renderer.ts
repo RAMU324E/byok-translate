@@ -1,6 +1,9 @@
-import type {
-  BilingualSubtitleCue,
-  SubtitleConfig,
+import {
+  DEFAULT_SUBTITLE_MAX_WIDTH,
+  SUBTITLE_MAX_WIDTH_MAX,
+  SUBTITLE_MAX_WIDTH_MIN,
+  type BilingualSubtitleCue,
+  type SubtitleConfig,
 } from "../../../shared/subtitle-types";
 
 export const NATIVE_DOM_CAPTION_SELECTORS: readonly string[] = [
@@ -44,10 +47,96 @@ export const NATIVE_DOM_CAPTION_SELECTORS: readonly string[] = [
 
 const NATIVE_CAPTIONS_STYLE_ATTR = "hide-native-captions";
 const NATIVE_CAPTIONS_HTML_ATTR = "data-imt-hide-native-captions";
+const NATIVE_CUE_MEDIA_ATTR = "data-imt-hide-cue";
 
 const NATIVE_DOM_CAPTION_HIDE_CSS = `${NATIVE_DOM_CAPTION_SELECTORS.map(
   (selector) => `html[${NATIVE_CAPTIONS_HTML_ATTR}="true"] ${selector}`,
-).join(",\n")} {\n  opacity: 0 !important;\n  visibility: hidden !important;\n  pointer-events: none !important;\n}`;
+).join(",\n")} {\n  opacity: 0 !important;\n  visibility: hidden !important;\n  pointer-events: none !important;\n}\nvideo[${NATIVE_CUE_MEDIA_ATTR}="true"]::cue {\n  opacity: 0 !important;\n  color: transparent !important;\n  background: transparent !important;\n  text-shadow: none !important;\n}`;
+
+const PLAYER_ROOT_SELECTORS =
+  ".html5-video-player, .bpx-player-container, .bilibili-player-area, .video-js, .vp-player-inner, .video-player, .plyr, .jwplayer";
+
+const CONTROL_BAR_CANDIDATE_SELECTORS: readonly string[] = [
+  ".bpx-player-control-wrap",
+  ".bpx-player-control-bottom",
+  ".vp-controls",
+  ".player-controls",
+  ".plyr__controls",
+  ".jw-controlbar",
+  '[role="group"]:has([role="slider"])',
+  '[role="slider"]',
+];
+
+const CONTROL_BAR_CLEARANCE_GAP_PX = 10;
+const CONTROL_BAR_MAX_RATIO = 0.36;
+
+function clampSubtitleMaxWidth(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_SUBTITLE_MAX_WIDTH;
+  }
+  return Math.max(
+    SUBTITLE_MAX_WIDTH_MIN,
+    Math.min(SUBTITLE_MAX_WIDTH_MAX, Math.round(value)),
+  );
+}
+
+function isElementVisiblyRendered(
+  element: Element,
+  stopAt: Element | null,
+): boolean {
+  const view = element.ownerDocument?.defaultView ?? window;
+  let current: Element | null = element;
+  while (current) {
+    try {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+      const opacity = Number.parseFloat(style.opacity);
+      if (Number.isFinite(opacity) && opacity <= 0.05) {
+        return false;
+      }
+    } catch {
+      // Detached or unsupported node; assume visible unless hidden attr is set.
+    }
+    if ((current as HTMLElement).hidden || current.getAttribute("aria-hidden") === "true") {
+      return false;
+    }
+    if (current === stopAt) break;
+    current = current.parentElement;
+  }
+  return true;
+}
+
+function findPlayerRootForMedia(media: HTMLMediaElement): Element | null {
+  try {
+    const known = media.closest(PLAYER_ROOT_SELECTORS);
+    if (known) return known;
+  } catch {
+    // Ignore selector errors.
+  }
+  const doc = media.ownerDocument ?? document;
+  const mediaRect = media.getBoundingClientRect();
+  let best: Element | null = media.parentElement;
+  let current = media.parentElement;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    if (current === doc.body || current === doc.documentElement) break;
+    const rect = current.getBoundingClientRect();
+    if (
+      mediaRect.height > 0 &&
+      rect.height > Math.max(mediaRect.height * 1.35, mediaRect.height + 120)
+    ) {
+      break;
+    }
+    best = current;
+    current = current.parentElement;
+  }
+  return best;
+}
 
 const nativeDomSuppressionCounts = new WeakMap<Document, number>();
 
@@ -133,9 +222,14 @@ export class SubtitleRenderer {
   private readonly badge: HTMLElement;
   private readonly nativeTrackModes = new Map<TextTrack, TextTrackMode>();
   private readonly resizeObserver?: ResizeObserver;
+  private controlBarObserver?: MutationObserver;
+  private observedPlayerRoot: Element | null = null;
+  private observedControlEl: Element | null = null;
   private cues: readonly BilingualSubtitleCue[] = [];
   private style: SubtitleConfig;
   private playerFontScale = 1;
+  private lastHostHeight = 0;
+  private controlBarClearance = 0;
   private validFrom = Number.NaN;
   private validUntil = Number.NaN;
   private lastRenderKey = "";
@@ -167,7 +261,8 @@ export class SubtitleRenderer {
     sheet.textContent = `
       :host { all: initial; }
       .frame { position: absolute; inset: 0; pointer-events: none; font-family: system-ui, sans-serif; }
-      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 92%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; }
+      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; transition: bottom 160ms ease; }
+      .caption[data-dragging="true"] { transition: none; }
       .caption[hidden] { display: none; }
       .source, .translation { display: block; }
       .source[hidden], .translation[hidden] { display: none; }
@@ -255,6 +350,7 @@ export class SubtitleRenderer {
     const doc = this.media.ownerDocument ?? document;
     const textTracks = this.media.textTracks;
     if (suppressed) {
+      this.media.setAttribute(NATIVE_CUE_MEDIA_ATTR, "true");
       this.hideNativeTracks();
       if (textTracks && typeof textTracks.addEventListener === "function") {
         textTracks.addEventListener("addtrack", this.onTextTracksChanged);
@@ -262,6 +358,7 @@ export class SubtitleRenderer {
       }
       acquireNativeDomCaptionSuppression(doc);
     } else {
+      this.media.removeAttribute(NATIVE_CUE_MEDIA_ATTR);
       if (textTracks && typeof textTracks.removeEventListener === "function") {
         textTracks.removeEventListener("addtrack", this.onTextTracksChanged);
         textTracks.removeEventListener("change", this.onTextTracksChanged);
@@ -280,7 +377,12 @@ export class SubtitleRenderer {
   }
 
   updateStyle(patch: Partial<SubtitleConfig>): void {
+    const positionChanged =
+      patch.position !== undefined && patch.position !== this.style.position;
     this.style = { ...this.style, ...patch };
+    if (positionChanged) {
+      this.updatePlacement();
+    }
     this.applyStyle();
     this.lastRenderKey = "";
     this.renderAt(this.media.currentTime, true);
@@ -344,6 +446,7 @@ export class SubtitleRenderer {
       this.placementFrame = undefined;
     }
     this.resizeObserver?.disconnect();
+    this.detachControlBarObservers();
     this.media.removeEventListener("timeupdate", this.onTimeUpdate);
     this.media.removeEventListener("seeking", this.onTimeUpdate);
     this.media.removeEventListener("play", this.onPlay);
@@ -370,9 +473,13 @@ export class SubtitleRenderer {
 
   private readonly onPlay = (): void => {
     this.startFrame();
+    this.onPlacementChange();
   };
 
-  private readonly onPause = (): void => this.stopFrame();
+  private readonly onPause = (): void => {
+    this.stopFrame();
+    this.onPlacementChange();
+  };
 
   private readonly onPlacementChange = (): void => {
     if (this.disposed || this.placementFrame !== undefined) return;
@@ -400,6 +507,7 @@ export class SubtitleRenderer {
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0 || event.target === this.closeButton) return;
     event.preventDefault();
+    this.box.dataset.dragging = "true";
     this.drag = {
       startX: event.clientX,
       startY: event.clientY,
@@ -420,6 +528,7 @@ export class SubtitleRenderer {
 
   private readonly onPointerUp = (): void => {
     if (!this.drag) return;
+    delete this.box.dataset.dragging;
     this.drag = undefined;
     this.options.onStyleChange?.({ ...this.style });
   };
@@ -454,7 +563,7 @@ export class SubtitleRenderer {
       minY = -anchorY;
       maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
     } else {
-      const bottomMargin = hostHeight * 0.08;
+      const bottomMargin = Math.max(hostHeight * 0.08, this.controlBarClearance);
       maxY = bottomMargin;
       minY = Math.min(maxY, -(hostHeight - bottomMargin - boxHeight));
     }
@@ -521,8 +630,35 @@ export class SubtitleRenderer {
     this.box.style.fontSize = `${Math.max(10, size)}px`;
   }
 
+  private applyBottomPosition(): void {
+    this.box.style.top = "";
+    this.box.style.bottom = "";
+    let effectiveOffsetY = this.style.offsetY;
+    if (this.style.position === "top") {
+      this.box.style.top = "8%";
+    } else if (this.style.position === "center") {
+      this.box.style.top = "46%";
+    } else {
+      const baseBottomPx = this.lastHostHeight > 0 ? this.lastHostHeight * 0.08 : 0;
+      const activeBottomPx =
+        this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx
+          ? Math.round(this.controlBarClearance)
+          : baseBottomPx;
+      if (this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx) {
+        this.box.style.bottom = `${activeBottomPx}px`;
+      } else {
+        this.box.style.bottom = "8%";
+      }
+      if (this.lastHostHeight > 0 && effectiveOffsetY > activeBottomPx) {
+        effectiveOffsetY = activeBottomPx;
+      }
+    }
+    this.box.style.transform = `translate(-50%, ${effectiveOffsetY}px)`;
+  }
+
   private applyStyle(): void {
     this.applyFontSize();
+    this.box.style.maxWidth = `${clampSubtitleMaxWidth(this.style.maxWidth)}%`;
     this.box.style.backgroundColor = hexToRgba(
       this.style.backgroundColor,
       this.style.backgroundOpacity,
@@ -530,12 +666,153 @@ export class SubtitleRenderer {
     this.sourceLine.style.color = this.style.sourceColor;
     this.translationLine.style.color = this.style.translationColor;
     this.box.style.left = `calc(50% + ${this.style.offsetX}px)`;
-    this.box.style.transform = `translate(-50%, ${this.style.offsetY}px)`;
-    this.box.style.top = "";
-    this.box.style.bottom = "";
-    if (this.style.position === "top") this.box.style.top = "8%";
-    else if (this.style.position === "center") this.box.style.top = "46%";
-    else this.box.style.bottom = "8%";
+    this.applyBottomPosition();
+  }
+
+  private detachControlBarObservers(): void {
+    this.controlBarObserver?.disconnect();
+    this.controlBarObserver = undefined;
+    if (this.observedPlayerRoot) {
+      this.observedPlayerRoot.removeEventListener("pointerenter", this.onPlacementChange);
+      this.observedPlayerRoot.removeEventListener("pointerleave", this.onPlacementChange);
+      this.observedPlayerRoot.removeEventListener("pointermove", this.onPlacementChange);
+      this.observedPlayerRoot.removeEventListener("transitionend", this.onPlacementChange);
+      this.observedPlayerRoot.removeEventListener("animationend", this.onPlacementChange);
+      this.observedPlayerRoot = null;
+    }
+    if (this.observedControlEl) {
+      this.observedControlEl.removeEventListener("transitionend", this.onPlacementChange);
+      this.observedControlEl.removeEventListener("animationend", this.onPlacementChange);
+      this.observedControlEl = null;
+    }
+  }
+
+  private ensureControlBarObservers(playerRoot: Element | null, controlEl: Element | null): void {
+    if (playerRoot === this.observedPlayerRoot && controlEl === this.observedControlEl) {
+      return;
+    }
+    this.detachControlBarObservers();
+    if (!playerRoot) return;
+    this.observedPlayerRoot = playerRoot;
+    this.observedControlEl = controlEl;
+    playerRoot.addEventListener("pointerenter", this.onPlacementChange, { passive: true });
+    playerRoot.addEventListener("pointerleave", this.onPlacementChange, { passive: true });
+    playerRoot.addEventListener("pointermove", this.onPlacementChange, { passive: true });
+    playerRoot.addEventListener("transitionend", this.onPlacementChange, { passive: true });
+    playerRoot.addEventListener("animationend", this.onPlacementChange, { passive: true });
+    if (controlEl && controlEl !== playerRoot) {
+      controlEl.addEventListener("transitionend", this.onPlacementChange, { passive: true });
+      controlEl.addEventListener("animationend", this.onPlacementChange, { passive: true });
+    }
+    if (typeof MutationObserver !== "undefined") {
+      this.controlBarObserver = new MutationObserver(() => this.onPlacementChange());
+      this.controlBarObserver.observe(playerRoot, {
+        attributes: true,
+        attributeFilter: ["class", "style"],
+      });
+      if (controlEl && controlEl !== playerRoot) {
+        this.controlBarObserver.observe(controlEl, {
+          attributes: true,
+          attributeFilter: ["class", "style", "hidden", "aria-hidden"],
+        });
+      }
+    }
+  }
+
+  private measureControlBarClearance(
+    hostRect: DOMRect,
+  ): { clearance: number; playerRoot: Element | null; controlEl: Element | null } {
+    if (
+      this.style.position !== "bottom" ||
+      this.media instanceof HTMLAudioElement ||
+      hostRect.height <= 0
+    ) {
+      return { clearance: 0, playerRoot: null, controlEl: null };
+    }
+
+    const maxClearance = hostRect.height * CONTROL_BAR_MAX_RATIO;
+
+    // 1. YouTube player: mirrors native `.ytp-caption-window-bottom` autohide transitions.
+    const ytPlayer = this.media.closest(".html5-video-player");
+    if (ytPlayer) {
+      const chromeBottom = ytPlayer.querySelector(".ytp-chrome-bottom");
+      if (ytPlayer.classList.contains("ytp-autohide")) {
+        return { clearance: 0, playerRoot: ytPlayer, controlEl: chromeBottom };
+      }
+      let barHeight = 56;
+      if (chromeBottom && isElementVisiblyRendered(chromeBottom, ytPlayer)) {
+        const cr = chromeBottom.getBoundingClientRect();
+        if (cr.height > 0 && cr.top < hostRect.bottom) {
+          barHeight = Math.max(cr.height, hostRect.bottom - cr.top);
+        }
+      }
+      return {
+        clearance: Math.min(maxClearance, barHeight + CONTROL_BAR_CLEARANCE_GAP_PX),
+        playerRoot: ytPlayer,
+        controlEl: chromeBottom,
+      };
+    }
+
+    // 2. Video.js player: lifts above `.vjs-control-bar` while user is active or paused.
+    const vjsPlayer = this.media.closest(".video-js");
+    if (vjsPlayer) {
+      const controlBar = vjsPlayer.querySelector(".vjs-control-bar");
+      if (
+        vjsPlayer.classList.contains("vjs-user-inactive") &&
+        vjsPlayer.classList.contains("vjs-playing")
+      ) {
+        return { clearance: 0, playerRoot: vjsPlayer, controlEl: controlBar };
+      }
+      if (controlBar && isElementVisiblyRendered(controlBar, vjsPlayer)) {
+        const cr = controlBar.getBoundingClientRect();
+        if (cr.height > 0 && cr.top < hostRect.bottom) {
+          const dist = Math.max(cr.height, hostRect.bottom - cr.top);
+          return {
+            clearance: Math.min(maxClearance, dist + CONTROL_BAR_CLEARANCE_GAP_PX),
+            playerRoot: vjsPlayer,
+            controlEl: controlBar,
+          };
+        }
+      }
+      return { clearance: 0, playerRoot: vjsPlayer, controlEl: controlBar };
+    }
+
+    // 3. Generic player bottom control bars (Bilibili, Vimeo, Twitch, Plyr, JW, X/Twitter, etc.).
+    const playerRoot = findPlayerRootForMedia(this.media);
+    if (!playerRoot) {
+      return { clearance: 0, playerRoot: null, controlEl: null };
+    }
+
+    let fallbackControlEl: Element | null = null;
+    for (const selector of CONTROL_BAR_CANDIDATE_SELECTORS) {
+      let candidates: NodeListOf<Element>;
+      try {
+        candidates = playerRoot.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+      for (const candidate of candidates) {
+        if (!fallbackControlEl) fallbackControlEl = candidate;
+        if (!isElementVisiblyRendered(candidate, playerRoot)) {
+          continue;
+        }
+        const cr = candidate.getBoundingClientRect();
+        if (
+          cr.height > 0 &&
+          cr.top >= hostRect.top + hostRect.height * 0.5 &&
+          cr.top < hostRect.bottom
+        ) {
+          const dist = Math.max(0, hostRect.bottom - cr.top);
+          return {
+            clearance: Math.min(maxClearance, dist + CONTROL_BAR_CLEARANCE_GAP_PX),
+            playerRoot,
+            controlEl: candidate,
+          };
+        }
+      }
+    }
+
+    return { clearance: 0, playerRoot, controlEl: fallbackControlEl };
   }
 
   private updatePlacement(): void {
@@ -560,9 +837,17 @@ export class SubtitleRenderer {
       this.playerFontScale = scale;
       if (this.style.autoScaleFont) this.applyFontSize();
     }
+    this.lastHostHeight = audioOnly ? window.innerHeight : rect.height;
     this.host.style.left = `${audioOnly ? 0 : rect.left}px`;
     this.host.style.top = `${audioOnly ? 0 : rect.top}px`;
     this.host.style.width = `${audioOnly ? window.innerWidth : rect.width}px`;
-    this.host.style.height = `${audioOnly ? window.innerHeight : rect.height}px`;
+    this.host.style.height = `${this.lastHostHeight}px`;
+
+    const { clearance, playerRoot, controlEl } = this.measureControlBarClearance(rect);
+    this.ensureControlBarObservers(playerRoot, controlEl);
+    if (Math.abs(clearance - this.controlBarClearance) >= 1) {
+      this.controlBarClearance = clearance;
+    }
+    this.applyBottomPosition();
   }
 }

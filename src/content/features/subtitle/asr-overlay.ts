@@ -11,8 +11,11 @@
 
 import "./byok-video.js";
 import {
+  DEFAULT_SUBTITLE_MAX_WIDTH,
   SUBTITLE_FONT_SIZE_MAX as FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN as FONT_SIZE_MIN,
+  SUBTITLE_MAX_WIDTH_MAX as MAX_WIDTH_MAX,
+  SUBTITLE_MAX_WIDTH_MIN as MAX_WIDTH_MIN,
   type SubtitleConfig,
   type SubtitleCue,
   type SubtitleDisplayMode,
@@ -59,10 +62,16 @@ const LONG_PRESS_MS = 450;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const FONT_SIZE_STEP = 2;
 const DEFAULT_MENU_FONT_SIZE = 24;
+const MAX_WIDTH_STEP = 5;
 
 function clampFontSize(size: number): number {
   if (!Number.isFinite(size)) return DEFAULT_MENU_FONT_SIZE;
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(size)));
+}
+
+function clampMaxWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_SUBTITLE_MAX_WIDTH;
+  return Math.min(MAX_WIDTH_MAX, Math.max(MAX_WIDTH_MIN, Math.round(width)));
 }
 
 type ControlBarTheme =
@@ -433,9 +442,11 @@ export interface AsrOverlayOptions {
   getCurrentCues?: (
     media: HTMLMediaElement,
   ) => readonly (SubtitleCue & { translation?: string })[];
-  getSubtitleStyle?: () => Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont">;
+  getSubtitleStyle?: () => Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont"> & {
+    maxWidth?: number;
+  };
   onStylePatch?: (
-    patch: Partial<Pick<SubtitleConfig, "mode" | "fontSize">>,
+    patch: Partial<Pick<SubtitleConfig, "mode" | "fontSize" | "maxWidth">>,
   ) => void;
   onExportSrt?: (media: HTMLMediaElement) => boolean;
 }
@@ -454,6 +465,10 @@ interface ShadowMenuRefs {
   fontDecBtn: HTMLButtonElement;
   fontValueEl: HTMLSpanElement;
   fontIncBtn: HTMLButtonElement;
+  widthLabelEl: HTMLSpanElement;
+  widthDecBtn: HTMLButtonElement;
+  widthValueEl: HTMLSpanElement;
+  widthIncBtn: HTMLButtonElement;
   toggleActionBtn: HTMLButtonElement;
   exportSrtBtn: HTMLButtonElement;
   forceAsrBtn: HTMLButtonElement;
@@ -469,6 +484,7 @@ interface MountedAsrState {
   menuOpenSource: "hover" | "explicit" | null;
   localMode: SubtitleDisplayMode;
   localFontSize: number;
+  localMaxWidth: number;
   baseCues: SubtitleCue[];
   status: "idle" | "busy" | "active" | "hidden";
   mediaKey: string;
@@ -1110,6 +1126,40 @@ function buildShadowUi(
   fontControls.append(fontDecBtn, fontValueEl, fontIncBtn);
   fontRow.append(fontLabelEl, fontControls);
 
+  // Section 2b: Line width row
+  const widthRow = document.createElement("div");
+  widthRow.className = "asr-font-row";
+
+  const widthLabelEl = document.createElement("span");
+  widthLabelEl.className = "asr-menu-label";
+  widthLabelEl.textContent = t("subtitle.menuMaxWidth");
+
+  const widthControls = document.createElement("div");
+  widthControls.className = "asr-font-controls";
+
+  const widthDecBtn = document.createElement("button");
+  widthDecBtn.className = "asr-font-btn";
+  widthDecBtn.type = "button";
+  widthDecBtn.dataset.widthAction = "decrease";
+  widthDecBtn.textContent = "−";
+  widthDecBtn.title = t("subtitle.menuMaxWidthDecrease");
+  widthDecBtn.setAttribute("aria-label", t("subtitle.menuMaxWidthDecrease"));
+
+  const widthValueEl = document.createElement("span");
+  widthValueEl.className = "asr-font-value";
+  widthValueEl.textContent = `${DEFAULT_SUBTITLE_MAX_WIDTH}%`;
+
+  const widthIncBtn = document.createElement("button");
+  widthIncBtn.className = "asr-font-btn";
+  widthIncBtn.type = "button";
+  widthIncBtn.dataset.widthAction = "increase";
+  widthIncBtn.textContent = "+";
+  widthIncBtn.title = t("subtitle.menuMaxWidthIncrease");
+  widthIncBtn.setAttribute("aria-label", t("subtitle.menuMaxWidthIncrease"));
+
+  widthControls.append(widthDecBtn, widthValueEl, widthIncBtn);
+  widthRow.append(widthLabelEl, widthControls);
+
   const divider = document.createElement("div");
   divider.className = "asr-menu-divider";
 
@@ -1144,7 +1194,7 @@ function buildShadowUi(
   );
 
   actionsWrap.append(toggleActionBtn, exportSrtBtn, forceAsrBtn);
-  menu.append(modeSection, fontRow, divider, actionsWrap);
+  menu.append(modeSection, fontRow, widthRow, divider, actionsWrap);
 
   portalShadow.append(portalStyle, menu);
   return {
@@ -1158,6 +1208,10 @@ function buildShadowUi(
       fontDecBtn,
       fontValueEl,
       fontIncBtn,
+      widthLabelEl,
+      widthDecBtn,
+      widthValueEl,
+      widthIncBtn,
       toggleActionBtn,
       exportSrtBtn,
       forceAsrBtn,
@@ -1333,19 +1387,21 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
 
   const getEffectiveStyle = (
     state: MountedAsrState,
-  ): Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont"> => {
+  ): Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont" | "maxWidth"> => {
     const provided = opts.getSubtitleStyle?.();
     if (provided) {
       return {
         mode: provided.mode,
         fontSize: clampFontSize(provided.fontSize),
         autoScaleFont: provided.autoScaleFont,
+        maxWidth: clampMaxWidth(provided.maxWidth ?? state.localMaxWidth),
       };
     }
     return {
       mode: state.localMode,
       fontSize: clampFontSize(state.localFontSize),
       autoScaleFont: false,
+      maxWidth: clampMaxWidth(state.localMaxWidth),
     };
   };
 
@@ -1360,14 +1416,19 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       fontDecBtn,
       fontValueEl,
       fontIncBtn,
+      widthLabelEl,
+      widthDecBtn,
+      widthValueEl,
+      widthIncBtn,
       toggleActionBtn,
       exportSrtBtn,
       forceAsrBtn,
     } = state.menuRefs;
 
-    const { mode, fontSize, autoScaleFont } = getEffectiveStyle(state);
+    const { mode, fontSize, autoScaleFont, maxWidth } = getEffectiveStyle(state);
     state.localMode = mode;
     state.localFontSize = fontSize;
+    state.localMaxWidth = maxWidth;
 
     modeHeadingEl.textContent = t("subtitle.menuMode");
     modeButtons.dual.textContent = t("subtitle.menuDual");
@@ -1393,6 +1454,17 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     fontIncBtn.setAttribute("aria-label", incLabel);
     fontDecBtn.disabled = fontSize <= FONT_SIZE_MIN;
     fontIncBtn.disabled = fontSize >= FONT_SIZE_MAX;
+
+    widthLabelEl.textContent = t("subtitle.menuMaxWidth");
+    widthValueEl.textContent = `${maxWidth}%`;
+    const widthDecLabel = t("subtitle.menuMaxWidthDecrease");
+    const widthIncLabel = t("subtitle.menuMaxWidthIncrease");
+    widthDecBtn.title = widthDecLabel;
+    widthDecBtn.setAttribute("aria-label", widthDecLabel);
+    widthIncBtn.title = widthIncLabel;
+    widthIncBtn.setAttribute("aria-label", widthIncLabel);
+    widthDecBtn.disabled = maxWidth <= MAX_WIDTH_MIN;
+    widthIncBtn.disabled = maxWidth >= MAX_WIDTH_MAX;
 
     if (state.status === "busy") {
       toggleActionBtn.textContent = t("subtitle.asrTranscribing");
@@ -1899,6 +1971,9 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       localFontSize: clampFontSize(
         initialStyle?.fontSize ?? DEFAULT_MENU_FONT_SIZE,
       ),
+      localMaxWidth: clampMaxWidth(
+        initialStyle?.maxWidth ?? DEFAULT_SUBTITLE_MAX_WIDTH,
+      ),
       baseCues: [],
       status: "idle",
       mediaKey: getVideoSourceKey(video),
@@ -2342,6 +2417,25 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     menuRefs.fontIncBtn.addEventListener("click", (e) => {
       e.preventDefault();
       adjustFontSize(FONT_SIZE_STEP);
+    });
+
+    // Section 2b: Line width - / +
+    const adjustMaxWidth = (delta: number): void => {
+      const current = getEffectiveStyle(state).maxWidth;
+      const next = clampMaxWidth(current + delta);
+      if (next === current) return;
+      state.localMaxWidth = next;
+      opts.onStylePatch?.({ maxWidth: next });
+      syncMenuUi(video, state);
+    };
+
+    menuRefs.widthDecBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustMaxWidth(-MAX_WIDTH_STEP);
+    });
+    menuRefs.widthIncBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustMaxWidth(MAX_WIDTH_STEP);
     });
 
     // Section 3: Quick action buttons

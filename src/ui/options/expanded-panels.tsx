@@ -14,7 +14,12 @@ import type {
   TranslationThemePatterns,
 } from "../../shared/k-types";
 import { LANGUAGE_CODES } from "../../shared/lang";
-import { SUBTITLE_FONT_SIZE_MAX, SUBTITLE_FONT_SIZE_MIN } from "../../shared/subtitle-types";
+import {
+  SUBTITLE_FONT_SIZE_MAX,
+  SUBTITLE_FONT_SIZE_MIN,
+  SUBTITLE_MAX_WIDTH_MAX,
+  SUBTITLE_MAX_WIDTH_MIN,
+} from "../../shared/subtitle-types";
 import type { LangCode } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { languageName, serviceName, t } from "../shared/i18n";
@@ -42,6 +47,16 @@ export function VideoSubtitlePanel({
     const fontSize = Number(raw);
     if (fontSize >= SUBTITLE_FONT_SIZE_MIN && fontSize <= SUBTITLE_FONT_SIZE_MAX) {
       patchSubtitle(onPatch, { fontSize: Math.round(fontSize) });
+    }
+  });
+  const maxWidthField = useDebouncedField(String(sub.maxWidth), (raw) => {
+    const maxWidth = Number(raw);
+    if (
+      Number.isFinite(maxWidth) &&
+      maxWidth >= SUBTITLE_MAX_WIDTH_MIN &&
+      maxWidth <= SUBTITLE_MAX_WIDTH_MAX
+    ) {
+      patchSubtitle(onPatch, { maxWidth: Math.round(maxWidth) });
     }
   });
   const opacityField = useDebouncedField(
@@ -156,7 +171,7 @@ export function VideoSubtitlePanel({
         <div class="subtitle-preview-stage" data-pos={sub.position}>
           <div
             class="subtitle-preview-box"
-            style={{ backgroundColor: previewBg }}
+            style={{ backgroundColor: previewBg, maxWidth: `${sub.maxWidth}%` }}
           >
             {sub.mode !== "translation-only" && (
               <span
@@ -306,6 +321,24 @@ export function VideoSubtitlePanel({
                     fontSizeField.onInput(event.currentTarget.value)
                   }
                   onBlur={fontSizeField.onBlur}
+                />
+              </Field>
+              <Field
+                label={t("features.subtitleMaxWidth")}
+                htmlFor="subtitle-max-width"
+              >
+                <input
+                  id="subtitle-max-width"
+                  type="number"
+                  min={SUBTITLE_MAX_WIDTH_MIN}
+                  max={SUBTITLE_MAX_WIDTH_MAX}
+                  step="5"
+                  value={maxWidthField.value}
+                  onFocus={maxWidthField.onFocus}
+                  onInput={(event) =>
+                    maxWidthField.onInput(event.currentTarget.value)
+                  }
+                  onBlur={maxWidthField.onBlur}
                 />
               </Field>
               <Field label={t("video.backgroundOpacity")} htmlFor="subtitle-opacity">

@@ -2708,6 +2708,29 @@ describe("subtitle feature initialization", () => {
         expect(captionEl.style.fontSize).toBe("10px");
         expect(fontDecBtn.disabled).toBe(true);
 
+        const widthDecBtn = menu.querySelector<HTMLButtonElement>(
+          'button[data-width-action="decrease"]',
+        )!;
+        const widthIncBtn = menu.querySelector<HTMLButtonElement>(
+          'button[data-width-action="increase"]',
+        )!;
+        const widthValueEl = widthDecBtn.parentElement!.querySelector<HTMLElement>(
+          ".asr-font-value",
+        )!;
+        expect(widthValueEl.textContent).toBe("90%");
+        expect(captionEl.style.maxWidth).toBe("90%");
+        widthDecBtn.click();
+        expect(widthValueEl.textContent).toBe("85%");
+        expect(captionEl.style.maxWidth).toBe("85%");
+        for (let i = 0; i < 4; i += 1) widthIncBtn.click();
+        expect(widthValueEl.textContent).toBe("100%");
+        expect(captionEl.style.maxWidth).toBe("100%");
+        expect(widthIncBtn.disabled).toBe(true);
+        for (let i = 0; i < 15; i += 1) widthDecBtn.click();
+        expect(widthValueEl.textContent).toBe("40%");
+        expect(captionEl.style.maxWidth).toBe("40%");
+        expect(widthDecBtn.disabled).toBe(true);
+
         // .refresh() syncs updated mode & fontSize from Options into popover UI
         ctx.config.subtitle = {
           ...ctx.config.subtitle,
