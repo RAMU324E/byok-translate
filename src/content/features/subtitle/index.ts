@@ -1142,6 +1142,8 @@ export function initSubtitles(ctx: FeatureContext): SubtitleDisposer {
       fontSize: config.fontSize,
       autoScaleFont: config.autoScaleFont,
       maxWidth: config.maxWidth,
+      verticalMargin: config.verticalMargin,
+      position: config.position,
     }),
     onStylePatch: (patch) => {
       config = { ...config, ...patch };

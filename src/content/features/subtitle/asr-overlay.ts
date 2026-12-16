@@ -12,10 +12,13 @@
 import "./byok-video.js";
 import {
   DEFAULT_SUBTITLE_MAX_WIDTH,
+  DEFAULT_SUBTITLE_VERTICAL_MARGIN,
   SUBTITLE_FONT_SIZE_MAX as FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN as FONT_SIZE_MIN,
   SUBTITLE_MAX_WIDTH_MAX as MAX_WIDTH_MAX,
   SUBTITLE_MAX_WIDTH_MIN as MAX_WIDTH_MIN,
+  SUBTITLE_VERTICAL_MARGIN_MAX as VERTICAL_MARGIN_MAX,
+  SUBTITLE_VERTICAL_MARGIN_MIN as VERTICAL_MARGIN_MIN,
   type SubtitleConfig,
   type SubtitleCue,
   type SubtitleDisplayMode,
@@ -63,6 +66,7 @@ const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const FONT_SIZE_STEP = 2;
 const DEFAULT_MENU_FONT_SIZE = 24;
 const MAX_WIDTH_STEP = 5;
+const VERTICAL_MARGIN_STEP = 2;
 
 function clampFontSize(size: number): number {
   if (!Number.isFinite(size)) return DEFAULT_MENU_FONT_SIZE;
@@ -72,6 +76,14 @@ function clampFontSize(size: number): number {
 function clampMaxWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_SUBTITLE_MAX_WIDTH;
   return Math.min(MAX_WIDTH_MAX, Math.max(MAX_WIDTH_MIN, Math.round(width)));
+}
+
+function clampVerticalMargin(margin: number): number {
+  if (!Number.isFinite(margin)) return DEFAULT_SUBTITLE_VERTICAL_MARGIN;
+  return Math.min(
+    VERTICAL_MARGIN_MAX,
+    Math.max(VERTICAL_MARGIN_MIN, Math.round(margin)),
+  );
 }
 
 type ControlBarTheme =
@@ -444,9 +456,16 @@ export interface AsrOverlayOptions {
   ) => readonly (SubtitleCue & { translation?: string })[];
   getSubtitleStyle?: () => Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont"> & {
     maxWidth?: number;
+    verticalMargin?: number;
+    position?: SubtitleConfig["position"];
   };
   onStylePatch?: (
-    patch: Partial<Pick<SubtitleConfig, "mode" | "fontSize" | "maxWidth">>,
+    patch: Partial<
+      Pick<
+        SubtitleConfig,
+        "mode" | "fontSize" | "maxWidth" | "verticalMargin" | "offsetY"
+      >
+    >,
   ) => void;
   onExportSrt?: (media: HTMLMediaElement) => boolean;
 }
@@ -469,6 +488,11 @@ interface ShadowMenuRefs {
   widthDecBtn: HTMLButtonElement;
   widthValueEl: HTMLSpanElement;
   widthIncBtn: HTMLButtonElement;
+  marginRow: HTMLDivElement;
+  marginLabelEl: HTMLSpanElement;
+  marginDecBtn: HTMLButtonElement;
+  marginValueEl: HTMLSpanElement;
+  marginIncBtn: HTMLButtonElement;
   toggleActionBtn: HTMLButtonElement;
   exportSrtBtn: HTMLButtonElement;
   forceAsrBtn: HTMLButtonElement;
@@ -485,6 +509,7 @@ interface MountedAsrState {
   localMode: SubtitleDisplayMode;
   localFontSize: number;
   localMaxWidth: number;
+  localVerticalMargin: number;
   baseCues: SubtitleCue[];
   status: "idle" | "busy" | "active" | "hidden";
   mediaKey: string;
@@ -877,6 +902,10 @@ const MENU_PORTAL_STYLES = `
   gap: 8px;
 }
 
+.asr-font-row[hidden] {
+  display: none;
+}
+
 .asr-menu-label {
   font-size: 12px;
   color: rgba(247, 239, 232, 0.84);
@@ -1160,6 +1189,46 @@ function buildShadowUi(
   widthControls.append(widthDecBtn, widthValueEl, widthIncBtn);
   widthRow.append(widthLabelEl, widthControls);
 
+  // Section 2c: Vertical height / margin row
+  const marginRow = document.createElement("div");
+  marginRow.className = "asr-font-row";
+
+  const marginLabelEl = document.createElement("span");
+  marginLabelEl.className = "asr-menu-label";
+  marginLabelEl.textContent = t("subtitle.menuVerticalMargin");
+
+  const marginControls = document.createElement("div");
+  marginControls.className = "asr-font-controls";
+
+  const marginDecBtn = document.createElement("button");
+  marginDecBtn.className = "asr-font-btn";
+  marginDecBtn.type = "button";
+  marginDecBtn.dataset.marginAction = "decrease";
+  marginDecBtn.textContent = "−";
+  marginDecBtn.title = t("subtitle.menuVerticalMarginDecrease");
+  marginDecBtn.setAttribute(
+    "aria-label",
+    t("subtitle.menuVerticalMarginDecrease"),
+  );
+
+  const marginValueEl = document.createElement("span");
+  marginValueEl.className = "asr-font-value";
+  marginValueEl.textContent = `${DEFAULT_SUBTITLE_VERTICAL_MARGIN}%`;
+
+  const marginIncBtn = document.createElement("button");
+  marginIncBtn.className = "asr-font-btn";
+  marginIncBtn.type = "button";
+  marginIncBtn.dataset.marginAction = "increase";
+  marginIncBtn.textContent = "+";
+  marginIncBtn.title = t("subtitle.menuVerticalMarginIncrease");
+  marginIncBtn.setAttribute(
+    "aria-label",
+    t("subtitle.menuVerticalMarginIncrease"),
+  );
+
+  marginControls.append(marginDecBtn, marginValueEl, marginIncBtn);
+  marginRow.append(marginLabelEl, marginControls);
+
   const divider = document.createElement("div");
   divider.className = "asr-menu-divider";
 
@@ -1194,7 +1263,7 @@ function buildShadowUi(
   );
 
   actionsWrap.append(toggleActionBtn, exportSrtBtn, forceAsrBtn);
-  menu.append(modeSection, fontRow, widthRow, divider, actionsWrap);
+  menu.append(modeSection, fontRow, widthRow, marginRow, divider, actionsWrap);
 
   portalShadow.append(portalStyle, menu);
   return {
@@ -1212,6 +1281,11 @@ function buildShadowUi(
       widthDecBtn,
       widthValueEl,
       widthIncBtn,
+      marginRow,
+      marginLabelEl,
+      marginDecBtn,
+      marginValueEl,
+      marginIncBtn,
       toggleActionBtn,
       exportSrtBtn,
       forceAsrBtn,
@@ -1387,7 +1461,10 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
 
   const getEffectiveStyle = (
     state: MountedAsrState,
-  ): Pick<SubtitleConfig, "mode" | "fontSize" | "autoScaleFont" | "maxWidth"> => {
+  ): Pick<
+    SubtitleConfig,
+    "mode" | "fontSize" | "autoScaleFont" | "maxWidth" | "verticalMargin" | "position"
+  > => {
     const provided = opts.getSubtitleStyle?.();
     if (provided) {
       return {
@@ -1395,6 +1472,10 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
         fontSize: clampFontSize(provided.fontSize),
         autoScaleFont: provided.autoScaleFont,
         maxWidth: clampMaxWidth(provided.maxWidth ?? state.localMaxWidth),
+        verticalMargin: clampVerticalMargin(
+          provided.verticalMargin ?? state.localVerticalMargin,
+        ),
+        position: provided.position ?? "bottom",
       };
     }
     return {
@@ -1402,6 +1483,8 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       fontSize: clampFontSize(state.localFontSize),
       autoScaleFont: false,
       maxWidth: clampMaxWidth(state.localMaxWidth),
+      verticalMargin: clampVerticalMargin(state.localVerticalMargin),
+      position: "bottom",
     };
   };
 
@@ -1420,15 +1503,22 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       widthDecBtn,
       widthValueEl,
       widthIncBtn,
+      marginRow,
+      marginLabelEl,
+      marginDecBtn,
+      marginValueEl,
+      marginIncBtn,
       toggleActionBtn,
       exportSrtBtn,
       forceAsrBtn,
     } = state.menuRefs;
 
-    const { mode, fontSize, autoScaleFont, maxWidth } = getEffectiveStyle(state);
+    const { mode, fontSize, autoScaleFont, maxWidth, verticalMargin, position } =
+      getEffectiveStyle(state);
     state.localMode = mode;
     state.localFontSize = fontSize;
     state.localMaxWidth = maxWidth;
+    state.localVerticalMargin = verticalMargin;
 
     modeHeadingEl.textContent = t("subtitle.menuMode");
     modeButtons.dual.textContent = t("subtitle.menuDual");
@@ -1465,6 +1555,26 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     widthIncBtn.setAttribute("aria-label", widthIncLabel);
     widthDecBtn.disabled = maxWidth <= MAX_WIDTH_MIN;
     widthIncBtn.disabled = maxWidth >= MAX_WIDTH_MAX;
+
+    marginRow.hidden = position === "center";
+    marginLabelEl.textContent = t("subtitle.menuVerticalMargin");
+    marginValueEl.textContent = `${verticalMargin}%`;
+    const marginDecLabel = t(
+      position === "top"
+        ? "subtitle.menuVerticalMarginIncrease"
+        : "subtitle.menuVerticalMarginDecrease",
+    );
+    const marginIncLabel = t(
+      position === "top"
+        ? "subtitle.menuVerticalMarginDecrease"
+        : "subtitle.menuVerticalMarginIncrease",
+    );
+    marginDecBtn.title = marginDecLabel;
+    marginDecBtn.setAttribute("aria-label", marginDecLabel);
+    marginIncBtn.title = marginIncLabel;
+    marginIncBtn.setAttribute("aria-label", marginIncLabel);
+    marginDecBtn.disabled = verticalMargin <= VERTICAL_MARGIN_MIN;
+    marginIncBtn.disabled = verticalMargin >= VERTICAL_MARGIN_MAX;
 
     if (state.status === "busy") {
       toggleActionBtn.textContent = t("subtitle.asrTranscribing");
@@ -1974,6 +2084,9 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       localMaxWidth: clampMaxWidth(
         initialStyle?.maxWidth ?? DEFAULT_SUBTITLE_MAX_WIDTH,
       ),
+      localVerticalMargin: clampVerticalMargin(
+        initialStyle?.verticalMargin ?? DEFAULT_SUBTITLE_VERTICAL_MARGIN,
+      ),
       baseCues: [],
       status: "idle",
       mediaKey: getVideoSourceKey(video),
@@ -2436,6 +2549,25 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     menuRefs.widthIncBtn.addEventListener("click", (e) => {
       e.preventDefault();
       adjustMaxWidth(MAX_WIDTH_STEP);
+    });
+
+    // Section 2c: Vertical height / margin - / +
+    const adjustVerticalMargin = (delta: number): void => {
+      const current = getEffectiveStyle(state).verticalMargin;
+      const next = clampVerticalMargin(current + delta);
+      if (next === current) return;
+      state.localVerticalMargin = next;
+      opts.onStylePatch?.({ verticalMargin: next, offsetY: 0 });
+      syncMenuUi(video, state);
+    };
+
+    menuRefs.marginDecBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustVerticalMargin(-VERTICAL_MARGIN_STEP);
+    });
+    menuRefs.marginIncBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      adjustVerticalMargin(VERTICAL_MARGIN_STEP);
     });
 
     // Section 3: Quick action buttons

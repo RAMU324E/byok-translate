@@ -254,4 +254,182 @@ describe("SubtitleRenderer", () => {
       renderer.dispose();
     }
   });
+
+  it("applies configurable verticalMargin and combines with control-bar clearance", async () => {
+    const player = document.createElement("div");
+    player.className = "html5-video-player";
+    player.getBoundingClientRect = () => new DOMRect(0, 0, 800, 450);
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 800, 450);
+    const chromeBottom = document.createElement("div");
+    chromeBottom.className = "ytp-chrome-bottom";
+    chromeBottom.getBoundingClientRect = () => new DOMRect(0, 390, 800, 60);
+    player.append(video, chromeBottom);
+    document.body.append(player);
+
+    const renderer = new SubtitleRenderer(video, {
+      ...DEFAULT_SUBTITLE_CONFIG,
+      verticalMargin: 2,
+    });
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      // Low verticalMargin (2% = 9px) still lifts above visible 60px control bar (+10px gap = 70px)
+      expect(caption.style.bottom).toBe("70px");
+
+      // Controls auto-hide -> settles down to user's configured 2%
+      player.classList.add("ytp-autohide");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(caption.style.bottom).toBe("2%");
+
+      // High verticalMargin (22% = 99px > 70px) stays at 22% even when controls reappear
+      renderer.updateStyle({ verticalMargin: 22 });
+      player.classList.remove("ytp-autohide");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(caption.style.bottom).toBe("22%");
+
+      // Out-of-range verticalMargin clamps to 0%–45% and applies to top position as well
+      renderer.updateStyle({ verticalMargin: 80, position: "top" });
+      expect(caption.style.top).toBe("45%");
+      renderer.updateStyle({ verticalMargin: -10 });
+      expect(caption.style.top).toBe("0%");
+    } finally {
+      renderer.dispose();
+    }
+  });
+
+  it("supports mobile touch dragging with touch-action: none, pointer capture, and pointercancel revert", () => {
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    document.body.append(video);
+
+    const onStyleChange = vi.fn();
+    const renderer = new SubtitleRenderer(video, DEFAULT_SUBTITLE_CONFIG, {
+      onStyleChange,
+    });
+    try {
+      const sheetText = renderer.host.shadowRoot!.querySelector("style")!.textContent ?? "";
+      expect(sheetText).toContain("touch-action: none");
+
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      const setCapture = vi.fn();
+      const releaseCapture = vi.fn();
+      caption.setPointerCapture = setCapture;
+      caption.releasePointerCapture = releaseCapture;
+      caption.hasPointerCapture = vi.fn(() => true);
+
+      // Start touch drag with pointerId 7
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(down, {
+        button: { value: 0 },
+        pointerId: { value: 7 },
+        clientX: { value: 100 },
+        clientY: { value: 200 },
+      });
+      caption.dispatchEvent(down);
+      expect(setCapture).toHaveBeenCalledWith(7);
+      expect(caption.dataset.dragging).toBe("true");
+
+      // Secondary finger (pointerId 8) is ignored
+      const otherMove = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(otherMove, {
+        pointerId: { value: 8 },
+        clientX: { value: 300 },
+        clientY: { value: 100 },
+      });
+      window.dispatchEvent(otherMove);
+      expect(caption.style.transform).toBe("translate(-50%, 0px)");
+
+      // Active finger moves up 30px
+      const move = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(move, {
+        pointerId: { value: 7 },
+        clientX: { value: 110 },
+        clientY: { value: 170 },
+      });
+      window.dispatchEvent(move);
+      expect(caption.style.transform).toBe("translate(-50%, -30px)");
+
+      // Browser fires pointercancel -> reverts position, releases capture, does not persist
+      const cancel = new Event("pointercancel", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(cancel, "pointerId", { value: 7 });
+      window.dispatchEvent(cancel);
+      expect(releaseCapture).toHaveBeenCalledWith(7);
+      expect(caption.dataset.dragging).toBeUndefined();
+      expect(caption.style.transform).toBe("translate(-50%, 0px)");
+      expect(onStyleChange).not.toHaveBeenCalled();
+
+      // Normal pointerup commits style
+      caption.dispatchEvent(down);
+      window.dispatchEvent(move);
+      const up = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(up, "pointerId", { value: 7 });
+      window.dispatchEvent(up);
+      expect(caption.dataset.dragging).toBeUndefined();
+      expect(onStyleChange).toHaveBeenCalledWith(
+        expect.objectContaining({ offsetX: 10, offsetY: -30 }),
+      );
+    } finally {
+      renderer.dispose();
+    }
+  });
+
+  it("clamps tall captions inside player at large verticalMargin and starts drag from displayed offset after resize", () => {
+    const video = document.createElement("video");
+    let hostHeight = 200;
+    video.getBoundingClientRect = () => new DOMRect(0, 0, 640, hostHeight);
+    document.body.append(video);
+
+    const onStyleChange = vi.fn();
+    const renderer = new SubtitleRenderer(
+      video,
+      {
+        ...DEFAULT_SUBTITLE_CONFIG,
+        position: "bottom",
+        verticalMargin: 45,
+      },
+      { onStyleChange },
+    );
+    try {
+      const caption = renderer.host.shadowRoot!.querySelector<HTMLElement>(".caption")!;
+      // 120px tall caption in a 200px player at bottom: 45% (90px) would clip 10px at top -> pushed down by +10px
+      caption.getBoundingClientRect = () => new DOMRect(0, 0, 300, 120);
+      renderer.setCues([{ id: "1", start: 0, end: 10, text: "Line 1\nLine 2\nLine 3" }]);
+      expect(caption.style.bottom).toBe("45%");
+      expect(caption.style.transform).toBe("translate(-50%, 10px)");
+
+      // Top-anchored caption shrunk from 720px to 360px with saved offsetY = -320 displays at -162px;
+      // dragging downward by 100px must move immediately from -162px to -62px.
+      hostHeight = 360;
+      caption.getBoundingClientRect = () => new DOMRect(0, 0, 300, 40);
+      renderer.setVisible(true);
+      renderer.updateStyle({ position: "top", verticalMargin: 45, offsetY: -320 });
+      expect(caption.style.transform).toBe("translate(-50%, -162px)");
+
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(down, {
+        button: { value: 0 },
+        pointerId: { value: 3 },
+        clientX: { value: 100 },
+        clientY: { value: 100 },
+      });
+      const move = new Event("pointermove", { bubbles: true }) as PointerEvent;
+      Object.defineProperties(move, {
+        pointerId: { value: 3 },
+        clientX: { value: 100 },
+        clientY: { value: 200 },
+      });
+      const up = new Event("pointerup", { bubbles: true }) as PointerEvent;
+      Object.defineProperty(up, "pointerId", { value: 3 });
+
+      caption.dispatchEvent(down);
+      window.dispatchEvent(move);
+      expect(caption.style.transform).toBe("translate(-50%, -62px)");
+      window.dispatchEvent(up);
+      expect(onStyleChange).toHaveBeenCalledWith(
+        expect.objectContaining({ offsetY: -62 }),
+      );
+    } finally {
+      renderer.dispose();
+    }
+  });
 });

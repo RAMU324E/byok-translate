@@ -9,10 +9,13 @@ import { LANGUAGE_CODES } from "./lang";
 import {
   DEFAULT_SUBTITLE_CONFIG,
   DEFAULT_SUBTITLE_MAX_WIDTH,
+  DEFAULT_SUBTITLE_VERTICAL_MARGIN,
   SUBTITLE_FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN,
   SUBTITLE_MAX_WIDTH_MAX,
   SUBTITLE_MAX_WIDTH_MIN,
+  SUBTITLE_VERTICAL_MARGIN_MAX,
+  SUBTITLE_VERTICAL_MARGIN_MIN,
   type SubtitleConfig,
 } from "./subtitle-types";
 import type { Config, ConfigPatch, Rule, ServiceConfig } from "./types";
@@ -312,6 +315,11 @@ const subtitleObjectSchema = z.object({
     .min(SUBTITLE_MAX_WIDTH_MIN)
     .max(SUBTITLE_MAX_WIDTH_MAX)
     .default(DEFAULT_SUBTITLE_MAX_WIDTH),
+  verticalMargin: z
+    .number()
+    .min(SUBTITLE_VERTICAL_MARGIN_MIN)
+    .max(SUBTITLE_VERTICAL_MARGIN_MAX)
+    .default(DEFAULT_SUBTITLE_VERTICAL_MARGIN),
   sourceColor: z
     .string()
     .regex(/^#[0-9a-f]{6}$/i)
@@ -598,6 +606,12 @@ function migrateSubtitle(config: Record<string, unknown>): SubtitleConfig {
       raw.maxWidth <= SUBTITLE_MAX_WIDTH_MAX
         ? Math.round(raw.maxWidth)
         : DEFAULT_SUBTITLE_MAX_WIDTH,
+    verticalMargin:
+      typeof raw.verticalMargin === "number" &&
+      raw.verticalMargin >= SUBTITLE_VERTICAL_MARGIN_MIN &&
+      raw.verticalMargin <= SUBTITLE_VERTICAL_MARGIN_MAX
+        ? Math.round(raw.verticalMargin)
+        : DEFAULT_SUBTITLE_VERTICAL_MARGIN,
   };
 }
 

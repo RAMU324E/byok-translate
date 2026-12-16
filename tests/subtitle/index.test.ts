@@ -2731,6 +2731,33 @@ describe("subtitle feature initialization", () => {
         expect(captionEl.style.maxWidth).toBe("40%");
         expect(widthDecBtn.disabled).toBe(true);
 
+        const marginDecBtn = menu.querySelector<HTMLButtonElement>(
+          'button[data-margin-action="decrease"]',
+        )!;
+        const marginIncBtn = menu.querySelector<HTMLButtonElement>(
+          'button[data-margin-action="increase"]',
+        )!;
+        const marginValueEl = marginDecBtn.parentElement!.querySelector<HTMLElement>(
+          ".asr-font-value",
+        )!;
+        expect(marginValueEl.textContent).toBe("8%");
+        expect(captionEl.style.bottom).toBe("8%");
+        marginIncBtn.click();
+        expect(marginValueEl.textContent).toBe("10%");
+        expect(captionEl.style.bottom).toBe("10%");
+        for (let i = 0; i < 6; i += 1) marginDecBtn.click();
+        expect(marginValueEl.textContent).toBe("0%");
+        expect(captionEl.style.bottom).toBe("0%");
+        expect(marginDecBtn.disabled).toBe(true);
+        for (let i = 0; i < 25; i += 1) marginIncBtn.click();
+        expect(marginValueEl.textContent).toBe("45%");
+        expect(captionEl.style.bottom).toBe("45%");
+        expect(marginIncBtn.disabled).toBe(true);
+        const menuRoot = menu.getRootNode() as ShadowRoot;
+        expect(menuRoot.querySelector("style")!.textContent).toContain(
+          ".asr-font-row[hidden]",
+        );
+
         // .refresh() syncs updated mode & fontSize from Options into popover UI
         ctx.config.subtitle = {
           ...ctx.config.subtitle,

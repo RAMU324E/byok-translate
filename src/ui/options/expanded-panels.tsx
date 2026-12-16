@@ -19,6 +19,8 @@ import {
   SUBTITLE_FONT_SIZE_MIN,
   SUBTITLE_MAX_WIDTH_MAX,
   SUBTITLE_MAX_WIDTH_MIN,
+  SUBTITLE_VERTICAL_MARGIN_MAX,
+  SUBTITLE_VERTICAL_MARGIN_MIN,
 } from "../../shared/subtitle-types";
 import type { LangCode } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
@@ -59,6 +61,22 @@ export function VideoSubtitlePanel({
       patchSubtitle(onPatch, { maxWidth: Math.round(maxWidth) });
     }
   });
+  const verticalMarginField = useDebouncedField(
+    String(sub.verticalMargin),
+    (raw) => {
+      const verticalMargin = Number(raw);
+      if (
+        Number.isFinite(verticalMargin) &&
+        verticalMargin >= SUBTITLE_VERTICAL_MARGIN_MIN &&
+        verticalMargin <= SUBTITLE_VERTICAL_MARGIN_MAX
+      ) {
+        patchSubtitle(onPatch, {
+          verticalMargin: Math.round(verticalMargin),
+          offsetY: 0,
+        });
+      }
+    },
+  );
   const opacityField = useDebouncedField(
     String(sub.backgroundOpacity),
     (raw) => {
@@ -171,7 +189,18 @@ export function VideoSubtitlePanel({
         <div class="subtitle-preview-stage" data-pos={sub.position}>
           <div
             class="subtitle-preview-box"
-            style={{ backgroundColor: previewBg, maxWidth: `${sub.maxWidth}%` }}
+            style={{
+              backgroundColor: previewBg,
+              maxWidth: `${sub.maxWidth}%`,
+              marginBottom:
+                sub.position === "bottom"
+                  ? `${Math.round((sub.verticalMargin / SUBTITLE_VERTICAL_MARGIN_MAX) * 36)}px`
+                  : undefined,
+              marginTop:
+                sub.position === "top"
+                  ? `${Math.round((sub.verticalMargin / SUBTITLE_VERTICAL_MARGIN_MAX) * 36)}px`
+                  : undefined,
+            }}
           >
             {sub.mode !== "translation-only" && (
               <span
@@ -339,6 +368,25 @@ export function VideoSubtitlePanel({
                     maxWidthField.onInput(event.currentTarget.value)
                   }
                   onBlur={maxWidthField.onBlur}
+                />
+              </Field>
+              <Field
+                label={t("features.subtitleVerticalMargin")}
+                htmlFor="subtitle-vertical-margin"
+              >
+                <input
+                  id="subtitle-vertical-margin"
+                  type="number"
+                  min={SUBTITLE_VERTICAL_MARGIN_MIN}
+                  max={SUBTITLE_VERTICAL_MARGIN_MAX}
+                  step="1"
+                  disabled={sub.position === "center"}
+                  value={verticalMarginField.value}
+                  onFocus={verticalMarginField.onFocus}
+                  onInput={(event) =>
+                    verticalMarginField.onInput(event.currentTarget.value)
+                  }
+                  onBlur={verticalMarginField.onBlur}
                 />
               </Field>
               <Field label={t("video.backgroundOpacity")} htmlFor="subtitle-opacity">

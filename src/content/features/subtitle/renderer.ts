@@ -1,7 +1,10 @@
 import {
   DEFAULT_SUBTITLE_MAX_WIDTH,
+  DEFAULT_SUBTITLE_VERTICAL_MARGIN,
   SUBTITLE_MAX_WIDTH_MAX,
   SUBTITLE_MAX_WIDTH_MIN,
+  SUBTITLE_VERTICAL_MARGIN_MAX,
+  SUBTITLE_VERTICAL_MARGIN_MIN,
   type BilingualSubtitleCue,
   type SubtitleConfig,
 } from "../../../shared/subtitle-types";
@@ -77,6 +80,16 @@ function clampSubtitleMaxWidth(value: number | undefined): number {
   return Math.max(
     SUBTITLE_MAX_WIDTH_MIN,
     Math.min(SUBTITLE_MAX_WIDTH_MAX, Math.round(value)),
+  );
+}
+
+function clampSubtitleVerticalMargin(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_SUBTITLE_VERTICAL_MARGIN;
+  }
+  return Math.max(
+    SUBTITLE_VERTICAL_MARGIN_MIN,
+    Math.min(SUBTITLE_VERTICAL_MARGIN_MAX, Math.round(value)),
   );
 }
 
@@ -238,11 +251,15 @@ export class SubtitleRenderer {
   private visible = true;
   private disposed = false;
   private nativeCaptionsSuppressed = false;
+  private effectiveOffsetY = 0;
   private drag?: {
+    pointerId: number;
     startX: number;
     startY: number;
     offsetX: number;
     offsetY: number;
+    originalOffsetX: number;
+    originalOffsetY: number;
   };
 
   constructor(
@@ -261,7 +278,7 @@ export class SubtitleRenderer {
     sheet.textContent = `
       :host { all: initial; }
       .frame { position: absolute; inset: 0; pointer-events: none; font-family: system-ui, sans-serif; }
-      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; transition: bottom 160ms ease; }
+      .caption { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90%; box-sizing: border-box; border-radius: 6px; padding: .24em .55em; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; text-shadow: 0 1px 2px #000; pointer-events: auto; cursor: move; user-select: none; touch-action: none; transition: bottom 160ms ease; }
       .caption[data-dragging="true"] { transition: none; }
       .caption[hidden] { display: none; }
       .source, .translation { display: block; }
@@ -320,6 +337,7 @@ export class SubtitleRenderer {
     this.box.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerCancel);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.updatePlacement());
       this.resizeObserver.observe(media);
@@ -334,6 +352,7 @@ export class SubtitleRenderer {
     this.host.style.display = visible ? "" : "none";
     this.setNativeCaptionsSuppressed(visible);
     if (!visible) {
+      if (this.drag) this.finishDrag(false);
       this.stopFrame();
       return;
     }
@@ -436,6 +455,7 @@ export class SubtitleRenderer {
     this.translationLine.textContent = translationText;
     this.sourceLine.hidden = hideSource;
     this.translationLine.hidden = hideTranslation;
+    this.applyBottomPosition();
   }
 
   dispose(): void {
@@ -460,9 +480,11 @@ export class SubtitleRenderer {
     );
     this.closeButton.removeEventListener("pointerdown", this.onClosePointerDown);
     this.closeButton.removeEventListener("click", this.onCloseClick);
+    if (this.drag) this.finishDrag(false);
     this.box.removeEventListener("pointerdown", this.onPointerDown);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
+    window.removeEventListener("pointercancel", this.onPointerCancel);
     this.setNativeCaptionsSuppressed(false);
     this.host.remove();
   }
@@ -505,19 +527,43 @@ export class SubtitleRenderer {
   };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || event.target === this.closeButton) return;
+    if (this.drag || event.button !== 0 || event.target === this.closeButton) {
+      return;
+    }
     event.preventDefault();
+    const pointerId =
+      typeof event.pointerId === "number" ? event.pointerId : -1;
+    if (
+      pointerId !== -1 &&
+      typeof this.box.setPointerCapture === "function"
+    ) {
+      try {
+        this.box.setPointerCapture(pointerId);
+      } catch {
+        // Synthetic or detached pointer events may reject capture.
+      }
+    }
     this.box.dataset.dragging = "true";
     this.drag = {
+      pointerId,
       startX: event.clientX,
       startY: event.clientY,
       offsetX: this.style.offsetX,
-      offsetY: this.style.offsetY,
+      offsetY: this.effectiveOffsetY,
+      originalOffsetX: this.style.offsetX,
+      originalOffsetY: this.style.offsetY,
     };
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (!this.drag) return;
+    if (
+      this.drag.pointerId !== -1 &&
+      typeof event.pointerId === "number" &&
+      event.pointerId !== this.drag.pointerId
+    ) {
+      return;
+    }
     const rawX = this.drag.offsetX + event.clientX - this.drag.startX;
     const rawY = this.drag.offsetY + event.clientY - this.drag.startY;
     const bounds = this.getDragBounds();
@@ -526,11 +572,54 @@ export class SubtitleRenderer {
     this.applyStyle();
   };
 
-  private readonly onPointerUp = (): void => {
-    if (!this.drag) return;
+  private finishDrag(commit: boolean): void {
+    const drag = this.drag;
+    if (!drag) return;
+    if (
+      drag.pointerId !== -1 &&
+      typeof this.box.releasePointerCapture === "function"
+    ) {
+      try {
+        if (this.box.hasPointerCapture?.(drag.pointerId) !== false) {
+          this.box.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Pointer capture may already have been released.
+      }
+    }
     delete this.box.dataset.dragging;
     this.drag = undefined;
-    this.options.onStyleChange?.({ ...this.style });
+    if (commit) {
+      this.options.onStyleChange?.({ ...this.style });
+    } else {
+      this.style.offsetX = drag.originalOffsetX;
+      this.style.offsetY = drag.originalOffsetY;
+      this.applyStyle();
+    }
+  }
+
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    if (!this.drag) return;
+    if (
+      this.drag.pointerId !== -1 &&
+      typeof event.pointerId === "number" &&
+      event.pointerId !== this.drag.pointerId
+    ) {
+      return;
+    }
+    this.finishDrag(true);
+  };
+
+  private readonly onPointerCancel = (event: PointerEvent): void => {
+    if (!this.drag) return;
+    if (
+      this.drag.pointerId !== -1 &&
+      typeof event.pointerId === "number" &&
+      event.pointerId !== this.drag.pointerId
+    ) {
+      return;
+    }
+    this.finishDrag(false);
   };
 
   private getDragBounds(): {
@@ -551,11 +640,13 @@ export class SubtitleRenderer {
     const boxWidth = Math.min(boxRect.width || 0, hostWidth);
     const boxHeight = Math.min(boxRect.height || 0, hostHeight);
 
+    const marginRatio =
+      clampSubtitleVerticalMargin(this.style.verticalMargin) / 100;
     const maxHalfX = Math.max(0, (hostWidth - boxWidth) / 2);
     let minY: number;
     let maxY: number;
     if (this.style.position === "top") {
-      const anchorY = hostHeight * 0.08;
+      const anchorY = hostHeight * marginRatio;
       minY = -anchorY;
       maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
     } else if (this.style.position === "center") {
@@ -563,7 +654,10 @@ export class SubtitleRenderer {
       minY = -anchorY;
       maxY = Math.max(minY, hostHeight - anchorY - boxHeight);
     } else {
-      const bottomMargin = Math.max(hostHeight * 0.08, this.controlBarClearance);
+      const bottomMargin = Math.max(
+        hostHeight * marginRatio,
+        this.controlBarClearance,
+      );
       maxY = bottomMargin;
       minY = Math.min(maxY, -(hostHeight - bottomMargin - boxHeight));
     }
@@ -634,25 +728,52 @@ export class SubtitleRenderer {
     this.box.style.top = "";
     this.box.style.bottom = "";
     let effectiveOffsetY = this.style.offsetY;
+    const marginPct = clampSubtitleVerticalMargin(this.style.verticalMargin);
+    const boxHeight = this.box.hidden
+      ? 0
+      : this.box.getBoundingClientRect().height || 0;
     if (this.style.position === "top") {
-      this.box.style.top = "8%";
+      this.box.style.top = `${marginPct}%`;
+      if (this.lastHostHeight > 0) {
+        const anchorY = this.lastHostHeight * (marginPct / 100);
+        const minY = -anchorY;
+        const maxY =
+          boxHeight > 0
+            ? Math.max(minY, this.lastHostHeight - anchorY - boxHeight)
+            : Number.POSITIVE_INFINITY;
+        effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
+      }
     } else if (this.style.position === "center") {
       this.box.style.top = "46%";
+      if (this.lastHostHeight > 0 && boxHeight > 0) {
+        const anchorY = this.lastHostHeight * 0.46;
+        const minY = -anchorY;
+        const maxY = Math.max(minY, this.lastHostHeight - anchorY - boxHeight);
+        effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
+      }
     } else {
-      const baseBottomPx = this.lastHostHeight > 0 ? this.lastHostHeight * 0.08 : 0;
-      const activeBottomPx =
-        this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx
-          ? Math.round(this.controlBarClearance)
-          : baseBottomPx;
-      if (this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx) {
+      const baseBottomPx =
+        this.lastHostHeight > 0 ? this.lastHostHeight * (marginPct / 100) : 0;
+      const lifted =
+        this.controlBarClearance > 0 && this.controlBarClearance > baseBottomPx;
+      const activeBottomPx = lifted
+        ? Math.round(this.controlBarClearance)
+        : baseBottomPx;
+      if (lifted) {
         this.box.style.bottom = `${activeBottomPx}px`;
       } else {
-        this.box.style.bottom = "8%";
+        this.box.style.bottom = `${marginPct}%`;
       }
-      if (this.lastHostHeight > 0 && effectiveOffsetY > activeBottomPx) {
-        effectiveOffsetY = activeBottomPx;
+      if (this.lastHostHeight > 0) {
+        const maxY = activeBottomPx;
+        const minY =
+          boxHeight > 0
+            ? Math.min(maxY, -(this.lastHostHeight - activeBottomPx - boxHeight))
+            : Number.NEGATIVE_INFINITY;
+        effectiveOffsetY = Math.min(maxY, Math.max(minY, effectiveOffsetY));
       }
     }
+    this.effectiveOffsetY = effectiveOffsetY;
     this.box.style.transform = `translate(-50%, ${effectiveOffsetY}px)`;
   }
 

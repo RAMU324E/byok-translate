@@ -20,6 +20,9 @@ export const SUBTITLE_FONT_SIZE_MAX = 72;
 export const SUBTITLE_MAX_WIDTH_MIN = 40;
 export const SUBTITLE_MAX_WIDTH_MAX = 100;
 export const DEFAULT_SUBTITLE_MAX_WIDTH = 90;
+export const SUBTITLE_VERTICAL_MARGIN_MIN = 0;
+export const SUBTITLE_VERTICAL_MARGIN_MAX = 45;
+export const DEFAULT_SUBTITLE_VERTICAL_MARGIN = 8;
 
 /** Persisted subtitle settings requested by workstream H. */
 export interface SubtitleConfig {
@@ -29,6 +32,7 @@ export interface SubtitleConfig {
   fontSize: number;
   autoScaleFont: boolean;
   maxWidth: number;
+  verticalMargin: number;
   sourceColor: string;
   translationColor: string;
   backgroundColor: string;
@@ -53,6 +57,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   fontSize: 24,
   autoScaleFont: true,
   maxWidth: DEFAULT_SUBTITLE_MAX_WIDTH,
+  verticalMargin: DEFAULT_SUBTITLE_VERTICAL_MARGIN,
   sourceColor: "#ffffff",
   translationColor: "#ffffff",
   backgroundColor: "#080808",
