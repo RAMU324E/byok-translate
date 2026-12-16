@@ -113,12 +113,12 @@
 ### 1. 安装扩展（桌面 Chrome / Edge / Firefox & 安卓手机 / 平板）
 
 **桌面端（Chrome / Edge / Firefox）**：
-1. **Chrome / Edge**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.9.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
-2. **Firefox（桌面 140+ / 安卓 142+）**：下载 `byok-translate-v0.4.9-firefox.xpi`（待 AMO 签名上架后可直接安装，开发阶段可在 `about:debugging` 临时加载）；首次安装后请在 Popup / 设置页顶部引导条或扩展权限页授予站点访问权限。
+1. **Chrome / Edge**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.10.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
+2. **Firefox（桌面 140+ / 安卓 142+）**：下载 `byok-translate-v0.4.10-firefox.xpi`（待 AMO 签名上架后可直接安装，开发阶段可在 `about:debugging` 临时加载）；首次安装后请在 Popup / 设置页顶部引导条或扩展权限页授予站点访问权限。
 
 **安卓手机 / 平板（通用触屏适配）**：
-- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.9.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
-- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.9.zip` 或 `.crx` 离线加载。
+- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.10.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
+- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.10.zip` 或 `.crx` 离线加载。
 - 触屏操作：单击悬浮球翻译、**长按悬浮球**展开快捷菜单（也可在 `设置 → 基本` 开启悬浮条底部 **`···` 菜单按钮** 与 **`2×` 超分快捷按钮**）、已翻漫画图**双击**切换原图对比、弹窗点 **文本** 自动在新标签页打开文本快译；手机/平板运行时会自动收敛漫画并发（手机上限 3、平板上限 5）防爆内存，且可从电脑端导出配置 JSON 一键导入。
 
 如需从源码构建（Node.js 20+ / pnpm）：
@@ -137,8 +137,8 @@ corepack pnpm pack:firefox   # 独立构建到 dist-firefox/ 并生成 .xpi 与 
 
 > **请勿卸载旧版本**——直接覆盖更新即可保留全部 API Key、术语表、站点规则与本地缓存。
 
-- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.9.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
-- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.9.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
+- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.10.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
+- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.10.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ### 2. 配置自己的 API Key
 
