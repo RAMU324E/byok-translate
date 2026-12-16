@@ -60,7 +60,7 @@ const COMMON_PLAYER_CONTAINER_SELECTOR = [
 ].join(", ");
 
 const FLOATING_AUTO_HIDE_MS = 2500;
-const MENU_CLOSE_DELAY_MS = 180;
+const MENU_CLOSE_DELAY_MS = 450;
 const LONG_PRESS_MS = 450;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const FONT_SIZE_STEP = 2;
@@ -823,10 +823,10 @@ const MENU_PORTAL_STYLES = `
 .asr-menu::after {
   content: "";
   position: absolute;
-  left: -4px;
-  right: -4px;
+  left: -16px;
+  right: -16px;
   top: 100%;
-  height: 12px;
+  height: 32px;
   background: transparent;
   pointer-events: auto;
 }
@@ -1293,9 +1293,25 @@ function buildShadowUi(
   };
 }
 
-function getPortalMountRoot(): HTMLElement {
+function getPortalMountRoot(video?: HTMLVideoElement): HTMLElement {
   const fsEl = getFullscreenElement();
-  return fsEl instanceof HTMLElement ? fsEl : document.documentElement;
+  if (fsEl instanceof HTMLElement) return fsEl;
+  const ytPlayer = video?.closest(".html5-video-player");
+  if (ytPlayer instanceof HTMLElement && ytPlayer.isConnected) {
+    try {
+      const style = window.getComputedStyle(ytPlayer);
+      const rect = ytPlayer.getBoundingClientRect();
+      if (
+        (style.transform === "none" || !style.transform) &&
+        (rect.height === 0 || rect.height >= 280)
+      ) {
+        return ytPlayer;
+      }
+    } catch {
+      // Fall back to documentElement if computed style is unavailable.
+    }
+  }
+  return document.documentElement;
 }
 
 function isEventInsideElement(el: HTMLElement, event: Event): boolean {
@@ -1332,10 +1348,10 @@ function positionMenuInViewport(
   const menuRect = menu.getBoundingClientRect();
   const menuWidth = menuRect.width || 228;
   const menuHeight = menuRect.height || 180;
-  const gap = 8;
+  const gap = 6;
   const margin = 8;
 
-  let left = hostRect.right + gap - menuWidth;
+  let left = hostRect.right + 20 - menuWidth;
   if (vw > 0) {
     const maxLeft = Math.max(margin, vw - menuWidth - margin);
     left = Math.min(maxLeft, Math.max(margin, left));
@@ -1873,7 +1889,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     menuPortal.style.cssText =
       "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;overflow:visible;";
     const { btn, labelEl, menuRefs } = buildShadowUi(host, menuPortal);
-    getPortalMountRoot().append(menuPortal);
+    getPortalMountRoot(video).append(menuPortal);
 
     const dockMode: "control-bar" | "floating" = controlBar
       ? "control-bar"
@@ -2007,7 +2023,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
           other.closeMenu();
         }
       }
-      const mountRoot = getPortalMountRoot();
+      const mountRoot = getPortalMountRoot(video);
       if (menuPortal.parentElement !== mountRoot) {
         mountRoot.append(menuPortal);
       }
@@ -2031,9 +2047,15 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       clearCloseMenuTimer();
       closeMenuTimer = setTimeout(() => {
         closeMenuTimer = undefined;
-        if (state.menuOpen && state.menuOpenSource === "hover") {
-          closeMenu();
+        if (!state.menuOpen || state.menuOpenSource !== "hover") return;
+        try {
+          if (host.matches(":hover") || menuRefs.menu.matches(":hover")) {
+            return;
+          }
+        } catch {
+          // Ignore :hover pseudo-class errors in headless/synthetic DOMs.
         }
+        closeMenu();
       }, MENU_CLOSE_DELAY_MS);
     };
 
@@ -2054,19 +2076,35 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
         openMenu("hover");
       }
     };
-    const onHostMenuMouseLeave = (): void => {
+    const onHostMenuMouseLeave = (e: MouseEvent): void => {
+      const related = e.relatedTarget;
+      if (
+        related instanceof Node &&
+        (isDescendantThroughShadow(menuPortal, related) ||
+          isDescendantThroughShadow(menuRefs.menu, related))
+      ) {
+        return;
+      }
       scheduleHoverClose();
     };
     const onMenuMouseEnter = (): void => {
       clearCloseMenuTimer();
     };
-    const onMenuMouseLeave = (): void => {
+    const onMenuPointerMove = (): void => {
+      clearCloseMenuTimer();
+    };
+    const onMenuMouseLeave = (e: MouseEvent): void => {
+      const related = e.relatedTarget;
+      if (related instanceof Node && isDescendantThroughShadow(host, related)) {
+        return;
+      }
       scheduleHoverClose();
     };
 
     host.addEventListener("mouseenter", onHostMenuMouseEnter);
     host.addEventListener("mouseleave", onHostMenuMouseLeave);
     menuRefs.menu.addEventListener("mouseenter", onMenuMouseEnter);
+    menuRefs.menu.addEventListener("pointermove", onMenuPointerMove);
     menuRefs.menu.addEventListener("mouseleave", onMenuMouseLeave);
 
     const state: MountedAsrState = {
@@ -2101,6 +2139,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
         host.removeEventListener("mouseenter", onHostMenuMouseEnter);
         host.removeEventListener("mouseleave", onHostMenuMouseLeave);
         menuRefs.menu.removeEventListener("mouseenter", onMenuMouseEnter);
+        menuRefs.menu.removeEventListener("pointermove", onMenuPointerMove);
         menuRefs.menu.removeEventListener("mouseleave", onMenuMouseLeave);
         video.removeEventListener("emptied", onSourceChange);
         video.removeEventListener("loadstart", onSourceChange);

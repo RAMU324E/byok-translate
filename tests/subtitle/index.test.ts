@@ -2380,7 +2380,7 @@ describe("subtitle feature initialization", () => {
           '[data-byok="video-asr-menu-portal"]',
         )!;
         expect(menuPortal).not.toBeNull();
-        expect(menuPortal.parentElement).toBe(document.documentElement);
+        expect(menuPortal.parentElement).toBe(player);
         expect(Number(menuPortal.style.zIndex)).toBe(2147483647);
         const menuShadow = menuPortal.shadowRoot!;
         const menu = menuShadow.querySelector<HTMLDivElement>(".asr-menu")!;
@@ -2421,16 +2421,17 @@ describe("subtitle feature initialization", () => {
         expect(menu.style.left).toBe("8px");
         expect(menu.style.right).toBe("auto");
 
-        // 2. Mouseleave uses ~180ms grace delay; entering portal menu cancels close, leaving portal menu closes after 180ms
+        // 2. Mouseleave uses 450ms grace delay; entering portal menu cancels close, leaving portal menu closes after 450ms
+        expect(menuPortal.parentElement).toBe(player);
         host.dispatchEvent(new MouseEvent("mouseleave"));
-        vi.advanceTimersByTime(100);
+        vi.advanceTimersByTime(300);
         expect(menu.hidden).toBe(false);
         menu.dispatchEvent(new MouseEvent("mouseenter"));
-        vi.advanceTimersByTime(200);
+        vi.advanceTimersByTime(500);
         expect(menu.hidden).toBe(false);
 
         menu.dispatchEvent(new MouseEvent("mouseleave"));
-        vi.advanceTimersByTime(200);
+        vi.advanceTimersByTime(500);
         expect(menu.hidden).toBe(true);
 
         // 3. Right-click (contextmenu) opens menu and prevents default
