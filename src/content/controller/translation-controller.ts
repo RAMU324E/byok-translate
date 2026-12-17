@@ -629,6 +629,14 @@ export class TranslationController implements PageControllerActions {
     });
   }
 
+  /**
+   * Replace only the resolved rule (e.g., after re-evaluating `selectorMatches`
+   * on a hydrated SPA) without resetting runtime toggles or enhanced page language.
+   */
+  updateRule(rule: Rule): void {
+    this.rule = rule as AdvancedPageRule;
+  }
+
   update(config: Config, rule: Rule): void {
     const nextConfig = config as AdvancedPageConfig;
     const nextRule = rule as AdvancedPageRule;
@@ -987,13 +995,17 @@ export class TranslationController implements PageControllerActions {
       return this.rule;
     }
     const skipControls = this.config.translateWholePageControls !== true;
+    const hasExplicitExcludes = Array.isArray(this.rule.excludeSelectors);
     const existingSafe = (this.rule.excludeSelectors ?? []).filter(
       (selector) =>
         WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS.has(selector) ||
         (skipControls && WHOLE_PAGE_CONTROL_EXCLUDE_SELECTORS.has(selector)),
     );
+    const baseSafety = hasExplicitExcludes
+      ? ['[contenteditable]:not([contenteditable="false"])']
+      : WHOLE_PAGE_CORE_SAFETY_SELECTORS;
     const excludeSelectors = Array.from(
-      new Set([...WHOLE_PAGE_CORE_SAFETY_SELECTORS, ...existingSafe]),
+      new Set([...baseSafety, ...existingSafe]),
     );
     return {
       ...this.rule,

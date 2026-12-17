@@ -49,6 +49,7 @@ const browserMock = vi.hoisted(() => ({
 vi.mock("webextension-polyfill", () => ({ default: browserMock }));
 
 import { generalRule } from "../../src/background/rules/defaults";
+import { applySelectorCandidates, matchRule } from "../../src/background/rules/match";
 import { DEFAULT_CONFIG } from "../../src/shared/config";
 import {
   resolveEffectiveFrameUrl,
@@ -79,6 +80,10 @@ afterEach(() => {
   vi.clearAllMocks();
   document.documentElement.lang = "";
   document.documentElement.removeAttribute("data-imt-mode");
+  document.documentElement.removeAttribute("class");
+  document.documentElement.removeAttribute("translate");
+  document.body.removeAttribute("translate");
+  document.body.removeAttribute("class");
   document.head.replaceChildren();
   document.body.replaceChildren();
 });
@@ -1317,6 +1322,85 @@ describe("TranslationController", () => {
       expect(joined).not.toContain("const x = 1");
     } finally {
       controller.destroy();
+    }
+  });
+
+  it("respects v1-notranslate excludeSelectorsRemove in whole-page mode on <body translate='no'> and <body translate='NO'> while keeping contenteditable protected", async () => {
+    vi.useFakeTimers();
+    for (const attrVal of ["no", "NO"]) {
+      portPosts.length = 0;
+      document.body.setAttribute("translate", attrVal);
+      document.body.innerHTML = `
+        <div class="lf-app-header"><span class="lf-app-header__title-text">Domain Manager</span></div>
+        <table>
+          <thead><tr><th>Expires on</th><th>Auto-renew</th><th>Privacy</th></tr></thead>
+          <tbody><tr><td>07210325.xyz</td><td>Oct 27, 2028</td><td>Private</td></tr></tbody>
+        </table>
+        <div contenteditable="true"><p>Editable draft should stay untouched.</p></div>`;
+
+      const rawRule = matchRule(
+        "https://www.spaceship.com/application/domain-list-application/",
+      );
+      const resolvedRule = applySelectorCandidates(rawRule, document);
+      const controller = new TranslationController(
+        { ...config(), translateMainOnly: false },
+        { ...resolvedRule, isTranslateTitle: false },
+      );
+      try {
+        controller.start("whole");
+        await vi.advanceTimersByTimeAsync(150);
+
+        const req = portPosts.find(
+          (
+            item,
+          ): item is {
+            type: "translate";
+            paragraphs: Array<{ id: string; text: string }>;
+          } => (item as { type?: string }).type === "translate",
+        );
+        expect(req, `attr=${attrVal} should emit translate request`).toBeDefined();
+        const joined = req!.paragraphs.map((p) => p.text).join(" | ");
+        expect(joined).toContain("Domain Manager");
+        expect(joined).toContain("Expires on");
+        expect(joined).toContain("Auto-renew");
+        expect(joined).toContain("Privacy");
+        expect(joined).not.toContain("Editable draft should stay untouched.");
+      } finally {
+        controller.destroy();
+      }
+    }
+
+    // Selector-only updateRule() must preserve runtime toggles and enhanced pageLanguage.
+    const cfg = {
+      ...config(),
+      translationModeLanguagePattern: {
+        translationMatches: ["fr"],
+        dualMatches: [],
+      },
+    };
+    document.body.removeAttribute("translate");
+    document.body.innerHTML = "<p>Bonjour le monde rapide</p>";
+    const rawRule = matchRule("https://www.spaceship.com/application/domain-list-application/");
+    const ctrl = new TranslationController(cfg, { ...rawRule, isTranslateTitle: false });
+    const internal = ctrl as unknown as { hoverDirectly: boolean; mask: boolean };
+    try {
+      ctrl.setPageLanguage("fr");
+      ctrl.toggleHoverDirectly();
+      ctrl.toggleMask();
+      expect(internal.hoverDirectly).toBe(true);
+      expect(internal.mask).toBe(true);
+
+      document.body.setAttribute("translate", "NO");
+      const reevaluated = applySelectorCandidates(rawRule, document);
+      ctrl.updateRule({ ...reevaluated, isTranslateTitle: false });
+
+      expect(internal.hoverDirectly).toBe(true);
+      expect(internal.mask).toBe(true);
+
+      ctrl.start("whole");
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("translation");
+    } finally {
+      ctrl.destroy();
     }
   });
 

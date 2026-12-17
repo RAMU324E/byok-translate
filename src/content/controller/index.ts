@@ -506,6 +506,7 @@ export async function init(): Promise<() => void> {
   let liteTranslator: LiteTranslator | undefined;
   let currentConfig: Config | undefined;
   let currentRule: Rule | undefined;
+  let currentRawRule: Rule | undefined;
   const mountedFeatures = new Map<FeatureId, MountedFeature>();
   let refreshQueue = Promise.resolve();
   let urlChangeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -601,6 +602,9 @@ export async function init(): Promise<() => void> {
     translateParagraph: (container) =>
       controller ? controller.translateParagraph(container) : Promise.resolve(),
     toggleTranslate: () => {
+      if (controller && !controller.isTranslated()) {
+        syncSelectorRuleBeforeCommand();
+      }
       controller?.toggleTranslate();
     },
     isTranslated: () => controller?.isTranslated() ?? false,
@@ -677,8 +681,34 @@ export async function init(): Promise<() => void> {
       // Extension context invalidated.
     }
   };
+  const NON_TRANSLATION_START_COMMANDS = new Set<PageCommandId>([
+    "toggleTranslationMask",
+    "toggleMouseHoverTranslateDirectly",
+    "toggleVideoSubtitlePreTranslation",
+    "retryAllFailed",
+  ]);
+  const syncSelectorRuleBeforeCommand = (): void => {
+    if (
+      !controller ||
+      !currentRawRule ||
+      !hasSelectorCandidates(currentRawRule)
+    ) {
+      return;
+    }
+    const reevaluated = applySelectorCandidates(currentRawRule, document);
+    if (JSON.stringify(reevaluated) !== JSON.stringify(controller.rule)) {
+      currentRule = reevaluated;
+      controller.updateRule(reevaluated);
+    }
+  };
   const runCommand = (command: PageCommandId): void => {
     if (!controller) return;
+    if (
+      !controller.isTranslated() &&
+      !NON_TRANSLATION_START_COMMANDS.has(command)
+    ) {
+      syncSelectorRuleBeforeCommand();
+    }
     runPageCommand(command, controller);
     debugState.active = controller.isTranslated();
   };
@@ -920,6 +950,7 @@ export async function init(): Promise<() => void> {
     if (disposed) return;
     setUiLocaleOverride(config.uiLanguage);
     clearDomReadyListener();
+    currentRawRule = rawRule;
     const rule = applySelectorCandidates(rawRule, document);
     if (document.readyState === "loading" && hasSelectorCandidates(rawRule)) {
       const capturedHref = window.location.href;
