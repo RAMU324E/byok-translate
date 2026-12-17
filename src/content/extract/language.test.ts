@@ -72,4 +72,37 @@ describe("detectPageLanguage and extract language helpers", () => {
       isParagraphTargetLanguage("这是一个简体中文段落。", "zh-TW", []),
     ).toBe(true);
   });
+
+  it("ignores stylesheet-hidden landmarks and preserves Han-only Japanese terms under Japanese context", () => {
+    document.documentElement.lang = "";
+    document.head.innerHTML = "<style>.hidden-main { display: none; }</style>";
+    document.body.innerHTML = `
+      <main class="hidden-main"><article><p>${"这是一段被样式表隐藏的中文内容，不应干扰可见主区域的语种检测结果。".repeat(3)}</p></article></main>
+      <main><p>${"This visible English main region contains substantial prose for accurate language detection. ".repeat(2)}</p></main>
+    `;
+    expect(detectPageLanguage(document)).toBe("en");
+
+    // Explicit Japanese source never skips Han-only Japanese terms as Chinese.
+    for (const term of ["取引先一覧", "注文履歴", "送料無料"]) {
+      expect(
+        isParagraphTargetLanguage(term, "zh-CN", [], {
+          sourceLanguage: "ja",
+          pageLanguage: "ja",
+        }),
+      ).toBe(false);
+    }
+    // Auto source on a Japanese page translates short Han-only terms while skipping Chinese prose.
+    expect(
+      isParagraphTargetLanguage("取引先一覧", "zh-CN", [], {
+        sourceLanguage: "auto",
+        pageLanguage: "ja",
+      }),
+    ).toBe(false);
+    expect(
+      isParagraphTargetLanguage("这个视频太好看了，谢谢分享", "zh-CN", [], {
+        sourceLanguage: "auto",
+        pageLanguage: "ja",
+      }),
+    ).toBe(true);
+  });
 });

@@ -839,4 +839,54 @@ describe("paragraph scanner rules", () => {
     expect(mixed.placeholders.get("2")?.tagName.toUpperCase()).toBe("BUTTON");
     expect(mixed.placeholders.get("2")?.textContent).toBe("Reply");
   });
+
+  it("watches temporary aria-hidden containers, traverses shadow roots under inline wrappers and selectors, and normalizes unquoted [translate=no]", () => {
+    // 1. aria-hidden="true" enters onSkippedHidden while .sr-only remains excluded.
+    const doc = load(`
+      <div id="drawer" aria-hidden="true"><p>Deferred drawer text.</p></div>
+      <span id="sr" class="sr-only">Screen reader label</span>
+    `);
+    const skipped: Element[] = [];
+    extractParagraphs(doc.body, rule(), { onSkippedHidden: (el) => skipped.push(el) });
+    expect(skipped.some((el) => el.id === "drawer")).toBe(true);
+    expect(skipped.some((el) => el.id === "sr")).toBe(false);
+
+    // 2. Shadow DOM host under inline <span> and under explicit selectors + shadowRootSelectors.
+    const shadowDoc = load('<span id="wrap"><my-app></my-app></span>');
+    const host = shadowDoc.querySelector("my-app")!;
+    const sr = host.attachShadow({ mode: "open" });
+    sr.innerHTML = '<p class="story">Shadow story paragraph.</p>';
+    const observedShadows: ShadowRoot[] = [];
+    const inlineShadowParagraphs = extractParagraphs(shadowDoc.body, rule(), {
+      onShadowRoot: (root) => observedShadows.push(root),
+    });
+    expect(inlineShadowParagraphs.map((p) => p.text)).toEqual(["Shadow story paragraph."]);
+    expect(observedShadows).toContain(sr);
+
+    const selectorShadows: ShadowRoot[] = [];
+    const selectorShadowParagraphs = extractParagraphs(
+      shadowDoc.body,
+      rule({ selectors: [".story"], shadowRootSelectors: ["my-app"] }),
+      { onShadowRoot: (root) => selectorShadows.push(root) },
+    );
+    expect(selectorShadowParagraphs.map((p) => p.text)).toEqual(["Shadow story paragraph."]);
+    expect(selectorShadows).toContain(sr);
+
+    // Matching both light-DOM ancestor and shadow descendant deduplicates across shadow boundary.
+    shadowDoc.querySelector("#wrap")!.className = "story";
+    const dedupedShadowParagraphs = extractParagraphs(
+      shadowDoc.body,
+      rule({ selectors: [".story"], shadowRootSelectors: ["my-app"] }),
+    );
+    expect(dedupedShadowParagraphs.map((p) => p.text)).toEqual(["Shadow story paragraph."]);
+
+    // 3. Unquoted excludeSelectorsRemove: ["[translate=no]"] unlocks translate="no".
+    const unquotedRule = mergeRules(rule(), {
+      excludeSelectorsRemove: ["[translate=no]"],
+    });
+    const shellDoc = load('<div translate="no"><p>Unlocked by unquoted removal.</p></div>');
+    expect(extractParagraphs(shellDoc.body, unquotedRule).map((p) => p.text)).toEqual([
+      "Unlocked by unquoted removal.",
+    ]);
+  });
 });

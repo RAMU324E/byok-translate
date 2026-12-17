@@ -215,13 +215,21 @@ const SHORT_BUTTON_MAX_WORDS = 4;
 const SHORT_BUTTON_MAX_LATIN_CHARS = 36;
 const SHORT_BUTTON_MAX_COMPACT_CHARS = 10;
 const SHORT_BUTTON_SCAN_CAP = 64;
+const SHORT_BUTTON_MAX_WIDTH_PX = 300;
+const SHORT_BUTTON_MAX_HEIGHT_PX = 64;
 
 function readVisibleButtonText(root: Element): string {
   let out = "";
+  const appendSpaceIfNeeded = (): void => {
+    if (out.length > 0 && !/\s$/.test(out)) {
+      out += " ";
+    }
+  };
   const walk = (node: Node): void => {
     if (out.length > SHORT_BUTTON_SCAN_CAP) return;
     if (node.nodeType === 3) {
-      out += node.nodeValue ?? "";
+      const value = node.nodeValue ?? "";
+      if (value) out += value;
       return;
     }
     if (node.nodeType !== 1) return;
@@ -235,6 +243,9 @@ function readVisibleButtonText(root: Element): string {
     if (el !== root && !isVisible(el)) {
       return;
     }
+    if (el !== root) {
+      appendSpaceIfNeeded();
+    }
     for (const child of Array.from(el.childNodes)) {
       walk(child);
       if (out.length > SHORT_BUTTON_SCAN_CAP) return;
@@ -244,6 +255,9 @@ function readVisibleButtonText(root: Element): string {
         walk(child);
         if (out.length > SHORT_BUTTON_SCAN_CAP) return;
       }
+    }
+    if (el !== root) {
+      appendSpaceIfNeeded();
     }
   };
   walk(root);
@@ -259,6 +273,18 @@ export function isShortInteractiveButton(element: Element): boolean {
     (tag === "INPUT" &&
       /^(?:button|submit|reset)$/i.test(element.getAttribute("type") ?? ""));
   if (!isButtonLike) return false;
+
+  try {
+    const rect = element.getBoundingClientRect();
+    if (
+      rect.width >= SHORT_BUTTON_MAX_WIDTH_PX ||
+      rect.height >= SHORT_BUTTON_MAX_HEIGHT_PX
+    ) {
+      return false;
+    }
+  } catch {
+    // Ignore detached nodes without layout geometry.
+  }
 
   try {
     if (element.querySelector(SHORT_BUTTON_PROSE_CHILD_SELECTOR) !== null) {
@@ -370,6 +396,7 @@ export class TranslationController implements PageControllerActions {
   private videoSubtitlePreTranslation: boolean;
   private runtimeService?: string;
   private runtimeMode?: TranslationMode;
+  private lastEffectiveMode?: TranslationMode;
   private configuredTranslationMode: TranslationMode;
   private destroyed = false;
   private sequence = 0;
@@ -629,18 +656,53 @@ export class TranslationController implements PageControllerActions {
     });
   }
 
+  private syncMutationObserverIfNeeded(
+    prevMutationExclude: string,
+    prevAiStreaming: string,
+  ): void {
+    const nextMutationExclude = JSON.stringify(
+      this.rule.mutationExcludeSelectors ?? [],
+    );
+    const nextAiStreaming = JSON.stringify(
+      this.rule.aiStreamingSelectors ?? [],
+    );
+    if (
+      !this.stopMutation ||
+      nextMutationExclude !== prevMutationExclude ||
+      nextAiStreaming !== prevAiStreaming
+    ) {
+      this.installMutationObserver();
+    }
+  }
+
   /**
    * Replace only the resolved rule (e.g., after re-evaluating `selectorMatches`
-   * on a hydrated SPA) without resetting runtime toggles or enhanced page language.
+   * on a hydrated SPA) without resetting runtime toggles or enhanced page language,
+   * while keeping mutation observer filters in sync.
    */
   updateRule(rule: Rule): void {
+    const prevMutationExclude = JSON.stringify(
+      this.rule.mutationExcludeSelectors ?? [],
+    );
+    const prevAiStreaming = JSON.stringify(
+      this.rule.aiStreamingSelectors ?? [],
+    );
     this.rule = rule as AdvancedPageRule;
+    this.syncMutationObserverIfNeeded(prevMutationExclude, prevAiStreaming);
+  }
+
+  /** Trigger a lightweight rescan after a late rule update while active. */
+  rescanActive(): void {
+    if (!this.active) return;
+    this.injectPageStyles();
+    void this.rescan();
   }
 
   update(config: Config, rule: Rule): void {
     const nextConfig = config as AdvancedPageConfig;
     const nextRule = rule as AdvancedPageRule;
     const wasActive = this.active;
+    const prevEffectiveMode = this.lastEffectiveMode;
     const prevTranslateMainOnly = this.config.translateMainOnly;
     const prevScope = this.scope;
     const nextScope: "main" | "whole" =
@@ -707,19 +769,7 @@ export class TranslationController implements PageControllerActions {
       this.runtimeService = undefined;
     }
 
-    const nextMutationExclude = JSON.stringify(
-      this.rule.mutationExcludeSelectors ?? [],
-    );
-    const nextAiStreaming = JSON.stringify(
-      this.rule.aiStreamingSelectors ?? [],
-    );
-    if (
-      !this.stopMutation ||
-      nextMutationExclude !== prevMutationExclude ||
-      nextAiStreaming !== prevAiStreaming
-    ) {
-      this.installMutationObserver();
-    }
+    this.syncMutationObserverIfNeeded(prevMutationExclude, prevAiStreaming);
     if ((this.config.enableEditTranslation === true) !== prevEditEnabled) {
       this.installEditing();
     }
@@ -734,7 +784,19 @@ export class TranslationController implements PageControllerActions {
           : prevScope,
       );
     } else if (wasActive) {
-      this.syncModeAttribute(this.currentMode());
+      const nextEffectiveMode = this.currentMode();
+      this.syncModeAttribute(nextEffectiveMode);
+      if (
+        prevEffectiveMode !== undefined &&
+        nextEffectiveMode !== prevEffectiveMode
+      ) {
+        this.syncTitleGuard(() => {
+          setRenderedMode(document, nextEffectiveMode);
+        });
+        for (const iframeDoc of this.adoptedIframes.keys()) {
+          setRenderedMode(iframeDoc, nextEffectiveMode);
+        }
+      }
       this.injectPageStyles();
       setRenderedMask(document, this.mask);
       const styleUpdate = {
@@ -751,6 +813,14 @@ export class TranslationController implements PageControllerActions {
         this.viewport?.disconnect();
         this.viewport = undefined;
         void this.translateAllPending();
+      } else if (!this.immediate && prevImmediate) {
+        this.viewport?.disconnect();
+        const untranslated = [...this.paragraphs.values()].filter(
+          (p) => !this.pendingIds.has(p.id) && !this.renderedIds.has(p.id),
+        );
+        this.viewport = observeViewport(untranslated, (ids) => {
+          void this.translateParagraphIds(ids, "viewport");
+        });
       }
       if (urlChanged) {
         this.pruneDisconnected();
@@ -1016,6 +1086,7 @@ export class TranslationController implements PageControllerActions {
   }
 
   private syncModeAttribute(mode: TranslationMode): void {
+    this.lastEffectiveMode = mode;
     document.documentElement?.setAttribute("data-imt-mode", mode);
     for (const iframeDoc of this.adoptedIframes.keys()) {
       iframeDoc.documentElement?.setAttribute("data-imt-mode", mode);
@@ -1023,6 +1094,7 @@ export class TranslationController implements PageControllerActions {
   }
 
   private clearModeAttribute(): void {
+    this.lastEffectiveMode = undefined;
     document.documentElement?.removeAttribute("data-imt-mode");
     for (const iframeDoc of this.adoptedIframes.keys()) {
       iframeDoc.documentElement?.removeAttribute("data-imt-mode");
@@ -2050,6 +2122,10 @@ export class TranslationController implements PageControllerActions {
         paragraph.text,
         this.config.targetLanguage,
         this.config.translationLanguagePairs,
+        {
+          sourceLanguage: this.config.sourceLanguage,
+          pageLanguage: this.pageLanguage,
+        },
       )
     ) {
       return false;

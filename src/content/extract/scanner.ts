@@ -216,10 +216,11 @@ function isClippedOrOnePixelHidden(
   return false;
 }
 
-function isAccessibilityOrVisuallyHidden(element: Element): boolean {
-  if (element.getAttribute("aria-hidden")?.toLowerCase() === "true") {
-    return true;
-  }
+function isAriaHidden(element: Element): boolean {
+  return element.getAttribute("aria-hidden")?.toLowerCase() === "true";
+}
+
+function isSrOnlyOrClippedHidden(element: Element): boolean {
   for (const cls of SR_ONLY_CLASSES) {
     if (element.classList.contains(cls)) return true;
   }
@@ -237,6 +238,10 @@ function isAccessibilityOrVisuallyHidden(element: Element): boolean {
     // Detached jsdom nodes may not have a usable Window.
   }
   return false;
+}
+
+function isAccessibilityOrVisuallyHidden(element: Element): boolean {
+  return isAriaHidden(element) || isSrOnlyOrClippedHidden(element);
 }
 
 function isDynamicSkippedElement(element: Element): boolean {
@@ -358,7 +363,7 @@ function shouldSkipPreLikeElement(
 
   // Virtualized feeds can mount tweet text before revealing it via CSS.
   if (isVisible(element)) return false;
-  if (!isAccessibilityOrVisuallyHidden(element)) onSkippedHidden?.(element);
+  if (!isSrOnlyOrClippedHidden(element)) onSkippedHidden?.(element);
   return true;
 }
 
@@ -403,7 +408,7 @@ function shouldSkipElement(
     skip = isExcludedWithoutVisibility(element, rule);
   } else if (
     onSkippedHidden &&
-    !isAccessibilityOrVisuallyHidden(element) &&
+    !isSrOnlyOrClippedHidden(element) &&
     !isExcludedWithoutVisibility(element, rule)
   ) {
     onSkippedHidden(element);
@@ -563,6 +568,7 @@ function containsBlockDescendant(
   }
   for (const child of Array.from(element.children)) {
     if (
+      child.shadowRoot ||
       isBlockElement(child, rule) ||
       containsBlockDescendant(child, rule, memo)
     ) {
@@ -711,30 +717,85 @@ function stableHash(value: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function selectorRoots(root: Node, selectors: readonly string[]): Element[] {
+function selectorRoots(
+  root: Node,
+  selectors: readonly string[],
+  shadowRootSelectors?: readonly string[],
+  onShadowRoot?: (shadowRoot: ShadowRoot, host: Element) => void,
+): Element[] {
   if (!selectors.length) return [];
 
   const candidates: Element[] = [];
-  if (root.nodeType === 1 && matchesAny(root as Element, selectors)) {
-    candidates.push(root as Element);
-  }
-
-  if ("querySelectorAll" in root) {
-    for (const selector of selectors) {
-      try {
-        candidates.push(
-          ...Array.from((root as ParentNode).querySelectorAll(selector)),
-        );
-      } catch {
-        // Invalid user selectors match nothing.
+  const collectInScope = (scope: Node): void => {
+    if (scope.nodeType === 1 && matchesAny(scope as Element, selectors)) {
+      candidates.push(scope as Element);
+    }
+    if ("querySelectorAll" in scope) {
+      for (const selector of selectors) {
+        try {
+          candidates.push(
+            ...Array.from((scope as ParentNode).querySelectorAll(selector)),
+          );
+        } catch {
+          // Invalid user selectors match nothing.
+        }
       }
     }
+  };
+
+  collectInScope(root);
+
+  if (shadowRootSelectors?.length) {
+    const visitedShadows = new Set<ShadowRoot>();
+    const exploreConfiguredShadows = (scope: Node): void => {
+      const hosts: Element[] = [];
+      if (scope.nodeType === 1 && matchesAny(scope as Element, shadowRootSelectors)) {
+        hosts.push(scope as Element);
+      }
+      if ("querySelectorAll" in scope) {
+        for (const selector of shadowRootSelectors) {
+          try {
+            hosts.push(
+              ...Array.from((scope as ParentNode).querySelectorAll(selector)),
+            );
+          } catch {
+            // Invalid shadow host selector matches nothing.
+          }
+        }
+      }
+      for (const host of hosts) {
+        const sr = host.shadowRoot;
+        if (!sr || visitedShadows.has(sr)) continue;
+        visitedShadows.add(sr);
+        onShadowRoot?.(sr, host);
+        collectInScope(sr);
+        exploreConfiguredShadows(sr);
+      }
+    };
+    exploreConfiguredShadows(root);
   }
+
+  const containsCrossingShadow = (
+    ancestor: Element,
+    descendant: Element,
+  ): boolean => {
+    let cur: Element | null = parentElementCrossingShadow(descendant);
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = parentElementCrossingShadow(cur);
+    }
+    return false;
+  };
 
   const unique = Array.from(new Set(candidates));
   return unique.filter(
     (candidate) =>
-      !unique.some((other) => other !== candidate && other.contains(candidate)),
+      !unique.some(
+        (other) =>
+          other !== candidate &&
+          (other.contains(candidate) ||
+            containsCrossingShadow(other, candidate)),
+      ),
   );
 }
 
@@ -1076,7 +1137,12 @@ export function extractParagraphs(
     visitShadowRoot(element);
   };
 
-  const selectedRoots = selectorRoots(root, rule.selectors ?? []);
+  const selectedRoots = selectorRoots(
+    root,
+    rule.selectors ?? [],
+    rule.shadowRootSelectors,
+    onShadowRoot,
+  );
   if (selectedRoots.length || (rule.selectors?.length ?? 0) > 0) {
     for (const selectedRoot of selectedRoots) visitElement(selectedRoot);
   } else if (root.nodeType === 9) {

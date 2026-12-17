@@ -387,14 +387,19 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 export function shouldBailoutFrame(win: Window = window): boolean {
   let href = "";
   let hostname = "";
+  let pathname = "";
   try {
     href = win.location?.href ?? "";
     hostname = win.location?.hostname ?? "";
+    pathname = win.location?.pathname ?? "";
+    if (!pathname && href) {
+      pathname = new URL(href).pathname;
+    }
   } catch {
     return true;
   }
 
-  if (href.includes("/cdn-cgi/challenge-platform/")) {
+  if (pathname.startsWith("/cdn-cgi/challenge-platform/")) {
     return true;
   }
 
@@ -511,6 +516,11 @@ export async function init(): Promise<() => void> {
   let refreshQueue = Promise.resolve();
   let urlChangeTimer: ReturnType<typeof setTimeout> | undefined;
   let frameTextPollTimer: ReturnType<typeof setTimeout> | undefined;
+  let frameRecoveryObserver: MutationObserver | undefined;
+  let hydrationObserver: MutationObserver | undefined;
+  let hydrationDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let hydrationExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let manuallyStopped = false;
   let disposed = false;
   const clearUrlChangeTimer = (): void => {
     if (urlChangeTimer !== undefined) {
@@ -522,6 +532,22 @@ export async function init(): Promise<() => void> {
     if (frameTextPollTimer !== undefined) {
       clearTimeout(frameTextPollTimer);
       frameTextPollTimer = undefined;
+    }
+  };
+  const clearFrameRecoveryObserver = (): void => {
+    frameRecoveryObserver?.disconnect();
+    frameRecoveryObserver = undefined;
+  };
+  const clearHydrationWatcher = (): void => {
+    hydrationObserver?.disconnect();
+    hydrationObserver = undefined;
+    if (hydrationDebounceTimer !== undefined) {
+      clearTimeout(hydrationDebounceTimer);
+      hydrationDebounceTimer = undefined;
+    }
+    if (hydrationExpiryTimer !== undefined) {
+      clearTimeout(hydrationExpiryTimer);
+      hydrationExpiryTimer = undefined;
     }
   };
   const waitForFrameText = (minimum: number): Promise<boolean> => {
@@ -602,10 +628,17 @@ export async function init(): Promise<() => void> {
     translateParagraph: (container) =>
       controller ? controller.translateParagraph(container) : Promise.resolve(),
     toggleTranslate: () => {
-      if (controller && !controller.isTranslated()) {
+      if (!controller) return;
+      const wasTranslated = controller.isTranslated();
+      if (!wasTranslated) {
+        manuallyStopped = false;
         syncSelectorRuleBeforeCommand();
       }
-      controller?.toggleTranslate();
+      controller.toggleTranslate();
+      if (wasTranslated && !controller.isTranslated()) {
+        manuallyStopped = true;
+        clearHydrationWatcher();
+      }
     },
     isTranslated: () => controller?.isTranslated() ?? false,
     retryAllFailed: () => {
@@ -703,14 +736,18 @@ export async function init(): Promise<() => void> {
   };
   const runCommand = (command: PageCommandId): void => {
     if (!controller) return;
-    if (
-      !controller.isTranslated() &&
-      !NON_TRANSLATION_START_COMMANDS.has(command)
-    ) {
+    const wasTranslated = controller.isTranslated();
+    if (!wasTranslated && !NON_TRANSLATION_START_COMMANDS.has(command)) {
+      manuallyStopped = false;
       syncSelectorRuleBeforeCommand();
     }
     runPageCommand(command, controller);
-    debugState.active = controller.isTranslated();
+    const nowTranslated = controller.isTranslated();
+    if (wasTranslated && !nowTranslated) {
+      manuallyStopped = true;
+      clearHydrationWatcher();
+    }
+    debugState.active = nowTranslated;
   };
   const frameSync = createFrameSync(
     window,
@@ -950,6 +987,8 @@ export async function init(): Promise<() => void> {
     if (disposed) return;
     setUiLocaleOverride(config.uiLanguage);
     clearDomReadyListener();
+    clearFrameRecoveryObserver();
+    clearHydrationWatcher();
     currentRawRule = rawRule;
     const rule = applySelectorCandidates(rawRule, document);
     if (document.readyState === "loading" && hasSelectorCandidates(rawRule)) {
@@ -976,6 +1015,8 @@ export async function init(): Promise<() => void> {
       if (!hasEnoughText) {
         controller?.destroy();
         controller = undefined;
+        // Keep exclusive frame ownership while waiting for dynamic content so the
+        // parent controller does not simultaneously adopt and double-translate it.
         mountLiteMediaFeatures(config, rule);
         ownState = {
           status: "idle",
@@ -988,6 +1029,24 @@ export async function init(): Promise<() => void> {
         debugState.ready = true;
         debugState.active = false;
         debugState.config = config;
+        if (typeof MutationObserver === "function" && document.documentElement) {
+          const capturedHref = window.location.href;
+          frameRecoveryObserver = new MutationObserver(() => {
+            if (disposed || window.location.href !== capturedHref) {
+              clearFrameRecoveryObserver();
+              return;
+            }
+            if (frameHasEnoughText(document, minimum)) {
+              clearFrameRecoveryObserver();
+              enqueueRefresh(currentConfig);
+            }
+          });
+          frameRecoveryObserver.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          });
+        }
         return;
       }
     }
@@ -1010,8 +1069,96 @@ export async function init(): Promise<() => void> {
       controller.setPageLanguage(enhancedLang);
     }
     mountFeatures(controller);
-    if (!controller.isTranslated() && controller.shouldAutoTranslate())
+    if (!manuallyStopped && !controller.isTranslated() && controller.shouldAutoTranslate())
       controller.start();
+
+    // Bounded hydration watcher: catches late SPA mounts of selector-gated rules
+    // (e.g. `<div id="root" translate="no">` or `autoTranslate: true` candidates)
+    // and language-based auto-translate when substantial content arrives post-load.
+    const needsSelectorWatch = hasSelectorCandidates(rawRule);
+    const needsLanguageAutoWatch =
+      !manuallyStopped &&
+      !controller.isTranslated() &&
+      ((config.alwaysTranslateLangs?.length ?? 0) > 0 ||
+        (config.alwaysTranslateSites?.length ?? 0) > 0);
+    if (
+      frameSync.isTop &&
+      !manuallyStopped &&
+      (needsSelectorWatch || needsLanguageAutoWatch) &&
+      typeof MutationObserver === "function" &&
+      document.documentElement
+    ) {
+      const capturedHref = window.location.href;
+      const runHydrationCheck = (): void => {
+        hydrationDebounceTimer = undefined;
+        if (
+          disposed ||
+          manuallyStopped ||
+          !controller ||
+          window.location.href !== capturedHref
+        ) {
+          clearHydrationWatcher();
+          return;
+        }
+        let ruleChanged = false;
+        if (currentRawRule && hasSelectorCandidates(currentRawRule)) {
+          const reevaluated = applySelectorCandidates(currentRawRule, document);
+          if (JSON.stringify(reevaluated) !== JSON.stringify(controller.rule)) {
+            currentRule = reevaluated;
+            controller.updateRule(reevaluated);
+            ruleChanged = true;
+          }
+        }
+        if (controller.isTranslated()) {
+          if (ruleChanged) {
+            controller.rescanActive();
+          }
+          return;
+        }
+        if (ruleChanged && controller.shouldAutoTranslate()) {
+          controller.start();
+          return;
+        }
+        if (!needsLanguageAutoWatch) {
+          return;
+        }
+        void detectPageLanguageEnhanced(document)
+          .catch(() => "auto" as const)
+          .then((lang) => {
+            if (
+              disposed ||
+              manuallyStopped ||
+              !controller ||
+              window.location.href !== capturedHref
+            ) {
+              return;
+            }
+            if (lang !== "auto") {
+              controller.setPageLanguage(lang);
+            }
+            if (!controller.isTranslated() && controller.shouldAutoTranslate()) {
+              controller.start();
+            }
+          });
+      };
+      hydrationObserver = new MutationObserver(() => {
+        if (disposed || window.location.href !== capturedHref) {
+          clearHydrationWatcher();
+          return;
+        }
+        if (hydrationDebounceTimer !== undefined) {
+          clearTimeout(hydrationDebounceTimer);
+        }
+        hydrationDebounceTimer = setTimeout(runHydrationCheck, 150);
+      });
+      hydrationObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["translate", "class", "lang", "id"],
+      });
+      hydrationExpiryTimer = setTimeout(clearHydrationWatcher, 12_000);
+    }
     debugState.ready = true;
     debugState.error = undefined;
     debugState.config = config;
@@ -1097,6 +1244,7 @@ export async function init(): Promise<() => void> {
   };
   browser.runtime.onMessage.addListener(runtimeListener);
   const stopUrl = onUrlChange(() => {
+    manuallyStopped = false;
     frameStates.clear();
     sendState();
     clearUrlChangeTimer();
@@ -1131,6 +1279,8 @@ export async function init(): Promise<() => void> {
     clearDomReadyListener();
     clearUrlChangeTimer();
     clearFrameTextPollTimer();
+    clearFrameRecoveryObserver();
+    clearHydrationWatcher();
     browser.runtime.onMessage.removeListener(runtimeListener);
     stopUrl();
     frameSync.dispose();

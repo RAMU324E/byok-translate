@@ -112,7 +112,7 @@ function normalizeExcludeSelector(selector: string): string {
   return selector
     .trim()
     .replace(
-      /\[\s*translate\s*=\s*(['"])no\1(?:\s+i)?\s*\]/gi,
+      /\[\s*translate\s*=\s*(?:(['"])no\1|no)(?:\s+i)?\s*\]/gi,
       "[translate='no']",
     );
 }

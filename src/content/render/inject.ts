@@ -1,3 +1,4 @@
+import { isEncodedStandaloneElement } from "../extract/placeholder";
 import type { Paragraph, Rule, TranslationMode } from "../../shared/types";
 
 import themeCss from "./themes.css?raw";
@@ -1379,13 +1380,7 @@ function isPureTextParagraph(
   return true;
 }
 
-const STAY_ORIGINAL_INPLACE_TAGS = new Set([
-  "CODE",
-  "PRE",
-  "KBD",
-  "SAMP",
-  "VAR",
-  "MATH",
+const ALWAYS_SKIPPED_INPLACE_TAGS = new Set([
   "SCRIPT",
   "STYLE",
   "NOSCRIPT",
@@ -1396,26 +1391,62 @@ const STAY_ORIGINAL_INPLACE_TAGS = new Set([
   "OPTION",
 ]);
 
+const SOFT_STAY_ORIGINAL_INPLACE_TAGS = new Set([
+  "CODE",
+  "PRE",
+  "KBD",
+  "SAMP",
+  "VAR",
+  "MATH",
+]);
+
 interface AlignedTextEntry {
   node: Text;
   key: string;
   ancestorAnchorHref: string | null;
+  insideProtectedStandalone: boolean;
 }
 
-function isSkippedInPlaceElement(el: Element): boolean {
+function isAlwaysSkippedInPlaceElement(el: Element): boolean {
   const tag = el.tagName.toUpperCase();
-  if (STAY_ORIGINAL_INPLACE_TAGS.has(tag)) return true;
+  if (ALWAYS_SKIPPED_INPLACE_TAGS.has(tag)) return true;
   if (el.hasAttribute("data-imt")) return true;
-  const translateAttr = el.getAttribute("translate")?.toLowerCase();
-  if (translateAttr === "no" || el.classList.contains("notranslate")) {
-    return true;
-  }
   const editableAttr = el.getAttribute("contenteditable");
   if (
     editableAttr !== null &&
     editableAttr.toLowerCase() !== "false"
   ) {
     return true;
+  }
+  return false;
+}
+
+function isSoftSkippedInPlaceElement(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (SOFT_STAY_ORIGINAL_INPLACE_TAGS.has(tag)) return true;
+  const translateAttr = el.getAttribute("translate")?.toLowerCase();
+  if (translateAttr === "no" || el.classList.contains("notranslate")) {
+    return true;
+  }
+  return false;
+}
+
+function hasTextInsideSoftSkipped(roots: readonly Node[]): boolean {
+  const visit = (node: Node, insideSoftSkipped: boolean): boolean => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return insideSoftSkipped && (node.nodeValue ?? "").trim().length > 0;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return false;
+    const el = node as Element;
+    if (isAlwaysSkippedInPlaceElement(el)) return false;
+    const nextInside = insideSoftSkipped || isSoftSkippedInPlaceElement(el);
+    for (const child of el.childNodes) {
+      if (visit(child, nextInside)) return true;
+    }
+    return false;
+  };
+  for (const root of roots) {
+    if (visit(root, false)) return true;
   }
   return false;
 }
@@ -1430,7 +1461,10 @@ function alignmentElementSignature(el: Element): string {
   return `${tag}|${role}|${href}|${type}|${ariaLabel}|${title}`;
 }
 
-function extractAlignedTextNodes(roots: readonly Node[]): AlignedTextEntry[] {
+function extractAlignedTextNodes(
+  roots: readonly Node[],
+  skipSoftProtected: boolean,
+): AlignedTextEntry[] {
   const entries: AlignedTextEntry[] = [];
   const pathCounts = new Map<string, number>();
   let rootTidx = 0;
@@ -1439,8 +1473,12 @@ function extractAlignedTextNodes(roots: readonly Node[]): AlignedTextEntry[] {
     el: Element,
     parentPath: string,
     inheritedHref: string | null,
+    insideProtectedStandalone: boolean,
   ): void => {
-    if (isSkippedInPlaceElement(el)) return;
+    if (isAlwaysSkippedInPlaceElement(el)) return;
+    if (skipSoftProtected && isSoftSkippedInPlaceElement(el)) return;
+    const nextProtected =
+      insideProtectedStandalone || isEncodedStandaloneElement(el);
     const sig = alignmentElementSignature(el);
     const pathSig = parentPath ? `${parentPath}>${sig}` : sig;
     const eidx = pathCounts.get(pathSig) ?? 0;
@@ -1458,11 +1496,12 @@ function extractAlignedTextNodes(roots: readonly Node[]): AlignedTextEntry[] {
             node: child as Text,
             key: `${pathSig}|${eidx}|${localTidx}`,
             ancestorAnchorHref: activeHref,
+            insideProtectedStandalone: nextProtected,
           });
           localTidx += 1;
         }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
-        walkElement(child as Element, pathSig, activeHref);
+        walkElement(child as Element, pathSig, activeHref, nextProtected);
       }
     }
   };
@@ -1474,11 +1513,12 @@ function extractAlignedTextNodes(roots: readonly Node[]): AlignedTextEntry[] {
           node: root as Text,
           key: `ROOT|0|${rootTidx}`,
           ancestorAnchorHref: null,
+          insideProtectedStandalone: false,
         });
         rootTidx += 1;
       }
     } else if (root.nodeType === Node.ELEMENT_NODE) {
-      walkElement(root as Element, "", null);
+      walkElement(root as Element, "", null, false);
     }
   }
 
@@ -1489,10 +1529,27 @@ function computeRichInPlacePlan(state: RenderState): InPlaceSwap[] | null {
   const target = state.target;
   if (!target || target.dataset.imt !== "target") return null;
 
-  const sourceEntries = extractAlignedTextNodes(state.paragraph.nodes);
-  if (sourceEntries.length === 0) return null;
+  const targetChildren = Array.from(target.childNodes);
+  // First align including CODE/KBD/.notranslate/[translate=no] so unlocked
+  // inline elements keep their translated text (protected clones stay verbatim
+  // because orig === tgt and applyInPlaceSwap skips no-op writes).
+  let sourceEntries = extractAlignedTextNodes(state.paragraph.nodes, false);
+  let targetEntries = extractAlignedTextNodes(targetChildren, false);
 
-  const targetEntries = extractAlignedTextNodes(Array.from(target.childNodes));
+  // Only fall back to skipping soft-protected elements (e.g. excluded
+  // `<span translate="no">` omitted during encoding) when target has no text
+  // inside soft-protected wrappers that would be silently discarded.
+  if (
+    sourceEntries.length === 0 ||
+    targetEntries.length !== sourceEntries.length
+  ) {
+    if (hasTextInsideSoftSkipped(targetChildren)) {
+      return null;
+    }
+    sourceEntries = extractAlignedTextNodes(state.paragraph.nodes, true);
+    targetEntries = extractAlignedTextNodes(targetChildren, true);
+  }
+  if (sourceEntries.length === 0) return null;
   if (targetEntries.length !== sourceEntries.length) return null;
 
   const targetByKey = new Map<string, AlignedTextEntry>();
@@ -1513,6 +1570,9 @@ function computeRichInPlacePlan(state: RenderState): InPlaceSwap[] | null {
     if (!tgt) return null;
     const origTrimmed = (src.node.nodeValue ?? "").trim();
     const tgtTrimmed = (tgt.node.nodeValue ?? "").trim();
+    if (src.insideProtectedStandalone && origTrimmed !== tgtTrimmed) {
+      return null;
+    }
     const protectedMention = Boolean(
       src.ancestorAnchorHref &&
         origTrimmed.startsWith("@") &&

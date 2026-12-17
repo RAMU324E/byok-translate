@@ -2041,4 +2041,68 @@ describe("injectStyles", () => {
     expect(xT.querySelector('[data-imt="target"]')).toBeNull();
     expect(tabTitle.textContent).toBe("Updates");
   });
+
+  it("preserves translated text inside unlocked <code> and translate='no' spans in translation-only in-place mode while keeping excluded spans untouched", () => {
+    // 1. Unlocked <code> via stayOriginalTagsRemove keeps translated inline text.
+    document.body.innerHTML =
+      '<p id="code-p">Press <code>Enter key</code> to continue.</p>' +
+      '<p id="excl-p">Welcome to <span translate="no">Acme</span> cloud.</p>';
+
+    const codeP = document.getElementById("code-p")!;
+    const codeFrag = document.createDocumentFragment();
+    codeFrag.append(document.createTextNode("Druecken "));
+    const codeClone = document.createElement("code");
+    codeClone.textContent = "Eingabetaste";
+    codeFrag.append(codeClone);
+    codeFrag.append(document.createTextNode(" weiter."));
+
+    renderTranslation({ ...makeParagraph(codeP), id: "inplace-unlocked-code" }, codeFrag, {
+      mode: "translation",
+      theme: "none",
+      wrapperTag: "font",
+      prefix: "smart",
+    });
+    expect(codeP.textContent).toBe("Druecken Eingabetaste weiter.");
+    expect(codeP.querySelector("code")?.textContent).toBe("Eingabetaste");
+
+    // 2. Excluded <span translate="no"> omitted from target stays untouched via fallback alignment.
+    const exclP = document.getElementById("excl-p")!;
+    const exclFrag = document.createDocumentFragment();
+    exclFrag.append(document.createTextNode("欢迎来到 "), document.createTextNode(" 云。"));
+    renderTranslation({ ...makeParagraph(exclP), id: "inplace-excluded-span" }, exclFrag, {
+      mode: "translation",
+      theme: "none",
+      wrapperTag: "font",
+      prefix: "smart",
+    });
+    expect(exclP.querySelector('span[translate="no"]')?.textContent).toBe("Acme");
+    expect(exclP.textContent).toContain("欢迎来到");
+    expect(exclP.textContent).toContain("云。");
+
+    // 3. Reordered protected <code> placeholders must NOT overwrite live <code> elements in place.
+    const reorderP = document.createElement("p");
+    reorderP.innerHTML =
+      'Change <code data-copy="foo">foo</code> into <code data-copy="bar">bar</code>.';
+    document.body.append(reorderP);
+    const reorderExtracted = extractParagraphs(reorderP, matchRule("https://example.com/"));
+    expect(reorderExtracted).toHaveLength(1);
+    const reorderedFrag = decodePlaceholders(
+      "Use {2} instead of {1}.",
+      reorderExtracted[0]!.placeholders,
+      { open: "{", close: "}" },
+    );
+    renderTranslation(reorderExtracted[0]!, reorderedFrag, {
+      mode: "translation",
+      theme: "none",
+      wrapperTag: "font",
+      prefix: "smart",
+    });
+    const visibleCodes = [...reorderP.querySelectorAll("code")].filter(
+      (el) => !el.closest(".imt-source-hidden"),
+    );
+    expect(visibleCodes.map((el) => [el.getAttribute("data-copy"), el.textContent])).toEqual([
+      ["bar", "bar"],
+      ["foo", "foo"],
+    ]);
+  });
 });

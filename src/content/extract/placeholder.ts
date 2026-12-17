@@ -543,6 +543,11 @@ export function decode(
   return fragment;
 }
 
+/** Report whether an element was encoded as an immutable standalone placeholder. */
+export function isEncodedStandaloneElement(element: Element): boolean {
+  return encodedStandaloneElements.has(element);
+}
+
 /** Contract-compatible encoding name retained for other workstreams. */
 export const encodePlaceholders = encode;
 

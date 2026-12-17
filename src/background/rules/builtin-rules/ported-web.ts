@@ -3770,8 +3770,7 @@ export const portedWebRules = [
     ],
     "likePreSelectors": [
       ".highLightSearchTarget",
-      ".body-wrapper",
-      "body"
+      ".body-wrapper"
     ],
     "additionalInjectedCss": [
       "[class*='line-clamp'], h3.clamp {-webkit-line-clamp:unset!important;}",
@@ -8189,7 +8188,8 @@ export const portedWebRules = [
       "pre.highlight.def"
     ],
     "additionalMutationExcludeSelectors": [
-      "body"
+      "body > pre:only-child",
+      ".transcripts > pre"
     ],
     "isTransformPreTagNewLine": true,
     "excludeTagsRemove": [
@@ -8426,8 +8426,11 @@ export const portedWebRules = [
       "body[class=notranslate]",
       "body[class^='notranslate']",
       "#app[translate=no]",
+      "#app.notranslate",
       "#root[translate=no]",
+      "#root.notranslate",
       "#__next[translate='no' i]",
+      "#__next.notranslate",
       ".notranslate.chrome",
       "body.notranslate.rtb-desktop",
       "#mainWrapper[translate=no]",

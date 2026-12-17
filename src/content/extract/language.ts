@@ -390,8 +390,32 @@ function extractVisibleText(root: Element | null, limit: number): string {
     ) {
       return;
     }
-    if (element instanceof HTMLElement && element.style.display === "none") {
-      return;
+    if (element instanceof HTMLElement) {
+      const inline = element.style;
+      if (
+        inline.display === "none" ||
+        inline.visibility === "hidden" ||
+        inline.visibility === "collapse" ||
+        inline.opacity === "0" ||
+        inline.contentVisibility === "hidden"
+      ) {
+        return;
+      }
+      try {
+        const computed = element.ownerDocument.defaultView?.getComputedStyle(element);
+        if (
+          computed &&
+          (computed.display === "none" ||
+            computed.visibility === "hidden" ||
+            computed.visibility === "collapse" ||
+            computed.opacity === "0" ||
+            computed.contentVisibility === "hidden")
+        ) {
+          return;
+        }
+      } catch {
+        // Detached jsdom nodes may not have a usable Window.
+      }
     }
     for (const child of element.childNodes) {
       visit(child);
@@ -403,6 +427,66 @@ function extractVisibleText(root: Element | null, limit: number): string {
   return chunks.join(" ").trim().slice(0, limit);
 }
 
+function isElementHiddenForSampling(element: Element): boolean {
+  if (
+    IGNORED_SAMPLE_TAGS.has(element.tagName) ||
+    element.hasAttribute("hidden") ||
+    element.getAttribute("aria-hidden") === "true"
+  ) {
+    return true;
+  }
+  if (element instanceof HTMLElement) {
+    const inline = element.style;
+    if (
+      inline.display === "none" ||
+      inline.visibility === "hidden" ||
+      inline.visibility === "collapse" ||
+      inline.opacity === "0" ||
+      inline.contentVisibility === "hidden"
+    ) {
+      return true;
+    }
+    try {
+      const computed =
+        element.ownerDocument.defaultView?.getComputedStyle(element);
+      if (
+        computed &&
+        (computed.display === "none" ||
+          computed.visibility === "hidden" ||
+          computed.visibility === "collapse" ||
+          computed.opacity === "0" ||
+          computed.contentVisibility === "hidden")
+      ) {
+        return true;
+      }
+    } catch {
+      // Detached jsdom nodes may not have a usable Window.
+    }
+  }
+  return false;
+}
+
+function isLandmarkOrAncestorHidden(landmark: Element): boolean {
+  let current: Element | null = landmark;
+  while (current && current !== landmark.ownerDocument.documentElement) {
+    if (isElementHiddenForSampling(current)) return true;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function extractPrimaryLandmarkSample(doc: Document, sampleLimit: number): string {
+  const landmarks = doc.querySelectorAll("main, article, [role='main']");
+  let bestShort = "";
+  for (const landmark of Array.from(landmarks)) {
+    if (isLandmarkOrAncestorHidden(landmark)) continue;
+    const sample = extractVisibleText(landmark, sampleLimit);
+    if (sample.length >= PAGE_SAMPLE_MIN_CHARS) return sample;
+    if (sample.length > bestShort.length) bestShort = sample;
+  }
+  return bestShort;
+}
+
 /**
  * Detect page language without blindly short-circuiting on `<html lang>`
  * when substantial visible main/article/body text (>= 80 chars) clearly
@@ -411,8 +495,7 @@ function extractVisibleText(root: Element | null, limit: number): string {
  */
 export function detectPageLanguage(doc: Document, sampleLimit = 4000): LangCode {
   const declared = normalizeLang(doc.documentElement.lang);
-  const primaryContainer = doc.querySelector("main, article, [role='main']");
-  const primarySample = extractVisibleText(primaryContainer, sampleLimit);
+  const primarySample = extractPrimaryLandmarkSample(doc, sampleLimit);
   if (primarySample.length >= PAGE_SAMPLE_MIN_CHARS) {
     const primaryDetected = detectTextLanguage(primarySample);
     if (primaryDetected !== "auto") return primaryDetected;
@@ -434,8 +517,7 @@ export async function detectPageLanguageEnhanced(
   sampleLimit = 4000,
 ): Promise<LangCode> {
   const declared = normalizeLang(doc.documentElement.lang);
-  const primaryContainer = doc.querySelector("main, article, [role='main']");
-  const primarySample = extractVisibleText(primaryContainer, sampleLimit);
+  const primarySample = extractPrimaryLandmarkSample(doc, sampleLimit);
   if (primarySample.length >= PAGE_SAMPLE_MIN_CHARS) {
     const primaryDetected = await detectLanguageEnhanced(primarySample);
     if (primaryDetected !== "auto") return primaryDetected;
@@ -452,12 +534,48 @@ export async function detectPageLanguageEnhanced(
   return fallbackSample ? detectLanguageEnhanced(fallbackSample) : "auto";
 }
 
+const STRONG_CHINESE_PROSE_RE =
+  /[的了吗呢吧啊哦呀这那们请您咱啥嘛沒這們請]/u;
+
+export interface TargetLanguageCheckContext {
+  sourceLanguage?: LangCode;
+  pageLanguage?: LangCode;
+}
+
 /** Decide whether a paragraph already uses the configured target language. */
 export function isParagraphTargetLanguage(
   text: string,
   target: LangCode,
   configuredPairs: readonly TranslationLanguagePair[] = [],
+  context?: TargetLanguageCheckContext,
 ): boolean {
   const detected = detectTextLanguage(text);
-  return detected !== "auto" && isSameLang(detected, target, configuredPairs);
+  if (detected === "auto" || !isSameLang(detected, target, configuredPairs)) {
+    return false;
+  }
+  const isChineseTarget =
+    target === "zh-CN" ||
+    target === "zh-TW" ||
+    isSameLang(detected, "zh-CN", configuredPairs);
+  if (isChineseTarget) {
+    const cleaned = stripNoiseForDetection(text);
+    const counts = countScripts(cleaned);
+    const isHanOnlyWithoutKana =
+      counts.han > 0 && counts.kana === 0 && counts.hangul === 0;
+    if (isHanOnlyWithoutKana) {
+      if (context?.sourceLanguage === "ja") {
+        return false;
+      }
+      if (
+        context?.sourceLanguage !== "zh-CN" &&
+        context?.sourceLanguage !== "zh-TW" &&
+        context?.pageLanguage === "ja" &&
+        counts.han <= 16 &&
+        !STRONG_CHINESE_PROSE_RE.test(cleaned)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }

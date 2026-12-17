@@ -406,11 +406,17 @@ async function configuredRule(url: string): Promise<Rule> {
     loadConfig(),
     getRemoteRules(),
   ]);
+  const mainFrameMinTextCount = (
+    config as { mainFrameMinTextCount?: number }
+  ).mainFrameMinTextCount;
   return matchRule(url, config.userRules, {
     remoteRules,
     baseOverrides: {
       translationMode: config.translationMode,
       theme: config.theme,
+      ...(typeof mainFrameMinTextCount === "number"
+        ? { mainFrameMinTextCount }
+        : {}),
     },
   });
 }

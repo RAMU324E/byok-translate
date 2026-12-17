@@ -56,7 +56,10 @@ import {
   shouldBailoutFrame,
 } from "../../src/content/controller/index";
 import { createFrameSync } from "../../src/content/controller/frame-sync";
-import { TranslationController } from "../../src/content/controller/translation-controller";
+import {
+  TranslationController,
+  isShortInteractiveButton,
+} from "../../src/content/controller/translation-controller";
 import { TRANSLATION_OVERRIDES_KEY } from "../../src/content/controller/editable";
 import { extractParagraphs } from "../../src/content/extract/scanner";
 import type { AdvancedPageConfig } from "../../src/shared/j-types";
@@ -2168,6 +2171,154 @@ describe("TranslationController", () => {
       }
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles Cloudflare wide-row buttons, root .notranslate shells, immediate->viewport toggle, Cloudflare bailout pathname, Yahoo/txt rules, SPA URL mode switch, and updateRule mutation exclusions", async () => {
+    vi.useFakeTimers();
+
+    // 1. Wide list-row buttons (e.g. Cloudflare policy rows) are NOT skipped as short buttons,
+    //    and adjacent child text nodes separate words cleanly.
+    const wideBtn = document.createElement("button");
+    wideBtn.innerHTML = "<span>Start from scratch</span><span>Custom</span>";
+    vi.spyOn(wideBtn, "getBoundingClientRect").mockReturnValue({
+      width: 778,
+      height: 42,
+      top: 0,
+      left: 0,
+      right: 778,
+      bottom: 42,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    expect(isShortInteractiveButton(wideBtn)).toBe(false);
+
+    const multiWordBtn = document.createElement("button");
+    multiWordBtn.innerHTML = "<span>Create additional tokens</span><span>1 permission</span>";
+    expect(isShortInteractiveButton(multiWordBtn)).toBe(false);
+
+    const compactBtn = document.createElement("button");
+    compactBtn.textContent = "Reply";
+    vi.spyOn(compactBtn, "getBoundingClientRect").mockReturnValue({
+      width: 64,
+      height: 32,
+      top: 0,
+      left: 0,
+      right: 64,
+      bottom: 32,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    expect(isShortInteractiveButton(compactBtn)).toBe(true);
+
+    // 2. Cloudflare bailout only matches pathname, not query strings.
+    expect(
+      shouldBailoutFrame({
+        location: {
+          href: "https://example.com/search?q=/cdn-cgi/challenge-platform/",
+          hostname: "example.com",
+          pathname: "/search",
+        },
+        top: undefined,
+      } as unknown as Window),
+    ).toBe(false);
+    expect(
+      shouldBailoutFrame({
+        location: {
+          href: "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+          hostname: "example.com",
+          pathname: "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+        },
+        top: undefined,
+      } as unknown as Window),
+    ).toBe(true);
+
+    // 3. Root .notranslate wrappers (#app/#root/#__next) unlock in both main and whole modes.
+    for (const rootId of ["app", "root", "__next"]) {
+      document.body.innerHTML = `<div id="${rootId}" class="notranslate"><p>SPA root content paragraph.</p></div>`;
+      const raw = matchRule("https://unlisted-spa.example/");
+      const resolved = applySelectorCandidates(raw, document);
+      expect(extractParagraphs(document.body, resolved).map((p) => p.text)).toEqual([
+        "SPA root content paragraph.",
+      ]);
+    }
+
+    // 4. Yahoo rule does not treat <body> as pre-like, and v1-txt does not exclude all body mutations.
+    const yahooRule = matchRule("https://news.yahoo.com/story");
+    expect(yahooRule.likePreSelectors ?? []).not.toContain("body");
+    const txtRule = matchRule("https://example.com/notes.txt");
+    expect(txtRule.mutationExcludeSelectors ?? []).not.toContain("body");
+
+    // 5. Disabling immediate recreates viewport observer; SPA URL mode change re-applies rendered mode;
+    //    updateRule() syncs mutationExcludeSelectors.
+    const prevHref = window.location.href;
+    window.history.replaceState({}, "", "/page-a");
+    document.body.innerHTML = '<p id="spa-p">First visible English paragraph.</p><div class="ignore"></div>';
+    const baseCfg: Config = {
+      ...config(),
+      translateToPageEndImmediately: true,
+      translationMode: "dual",
+      translationModeUrlPattern: {
+        translationMatches: ["*/page-b*"],
+        dualMatches: [],
+      },
+    };
+    const ctrl = new TranslationController(baseCfg, { ...generalRule, isTranslateTitle: false });
+    try {
+      ctrl.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+      const req1 = portPosts.find(
+        (m): m is { type: "translate"; requestId: string; paragraphs: Array<{ id: string }> } =>
+          (m as { type?: string }).type === "translate",
+      )!;
+      portListeners[0]?.({
+        type: "translateResult",
+        requestId: req1.requestId,
+        results: req1.paragraphs.map(({ id }) => ({ id, text: "第一段译文" })),
+        done: true,
+      });
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("dual");
+
+      // Navigate to /page-b (translation-only URL pattern) & disable immediate translation.
+      window.history.replaceState({}, "", "/page-b");
+      ctrl.update(
+        { ...baseCfg, translateToPageEndImmediately: false },
+        { ...generalRule, isTranslateTitle: false },
+      );
+      expect(document.documentElement.getAttribute("data-imt-mode")).toBe("translation");
+      expect(document.getElementById("spa-p")?.textContent).toBe("第一段译文");
+
+      // After disabling immediate, viewport observer must be recreated and dispatch newly added paragraphs.
+      portPosts.length = 0;
+      const p2 = document.createElement("p");
+      p2.textContent = "Second dynamically appended paragraph.";
+      document.body.append(p2);
+      await vi.advanceTimersByTimeAsync(400);
+      const sentAfterToggle = portPosts
+        .filter((m): m is { type: "translate"; paragraphs: Array<{ text: string }> } => (m as { type?: string }).type === "translate")
+        .flatMap((m) => m.paragraphs.map((p) => p.text));
+      expect(sentAfterToggle).toContain("Second dynamically appended paragraph.");
+
+      // updateRule() reinstalls mutation observer with new mutationExcludeSelectors.
+      portPosts.length = 0;
+      ctrl.updateRule({
+        ...generalRule,
+        isTranslateTitle: false,
+        mutationExcludeSelectors: [".ignore"],
+      });
+      const ignoredP = document.createElement("p");
+      ignoredP.textContent = "Ignored mutation text inside excluded container.";
+      document.querySelector(".ignore")!.append(ignoredP);
+      await vi.advanceTimersByTimeAsync(400);
+      const sentIgnored = portPosts
+        .filter((m): m is { type: "translate"; paragraphs: Array<{ text: string }> } => (m as { type?: string }).type === "translate")
+        .flatMap((m) => m.paragraphs.map((p) => p.text));
+      expect(sentIgnored).not.toContain("Ignored mutation text inside excluded container.");
+    } finally {
+      ctrl.destroy();
+      window.history.replaceState({}, "", prevHref);
     }
   });
 });
