@@ -298,6 +298,17 @@ const CLAMP_SKIP_TAGS = new Set([
   "STYLE",
 ]);
 
+const TABLE_CELL_OR_ROW_TAGS = new Set(["TD", "TH", "TR"]);
+const TABLE_CELL_OR_ROW_ROLES = new Set([
+  "cell",
+  "gridcell",
+  "row",
+  "columnheader",
+  "rowheader",
+]);
+const TABLE_CELL_OR_ROW_SELECTOR =
+  "td, th, tr, [role='cell'], [role='gridcell'], [role='row'], [role='columnheader'], [role='rowheader']";
+
 const RTL_LANG_PREFIXES = new Set([
   "ar",
   "he",
@@ -706,6 +717,79 @@ function isFlexOrGridDisplay(display: string | undefined): boolean {
   );
 }
 
+function hasPositiveCssLength(value: string | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed === "normal" || trimmed === "0" || trimmed === "0px") {
+    return false;
+  }
+  const match = /^(\d+(?:\.\d+)?|\.\d+)(px|em|rem|ch|%|vw|vh)$/.exec(trimmed);
+  return Boolean(match && Number.parseFloat(match[1]!) > 0);
+}
+
+function hasPositiveFlexGridGap(hostEl: Element): boolean {
+  const inlineStyle = (hostEl as HTMLElement).style;
+  const computed = getSafeComputedStyle(hostEl);
+  const display = (
+    inlineStyle?.display ||
+    computed?.display ||
+    ""
+  ).toLowerCase();
+  const flexDir = (
+    inlineStyle?.flexDirection ||
+    computed?.flexDirection ||
+    "row"
+  ).toLowerCase();
+  const isColumnFlex =
+    (display === "flex" || display === "inline-flex") &&
+    (flexDir === "column" || flexDir === "column-reverse");
+  const axisGap = isColumnFlex
+    ? inlineStyle?.rowGap || computed?.rowGap
+    : inlineStyle?.columnGap || computed?.columnGap;
+  if (hasPositiveCssLength(axisGap)) return true;
+  const shorthandGap = inlineStyle?.gap || computed?.gap;
+  if (shorthandGap) {
+    const parts = shorthandGap.trim().split(/\s+/);
+    const relevant = isColumnFlex ? parts[0] : (parts[1] ?? parts[0]);
+    if (hasPositiveCssLength(relevant)) return true;
+  }
+  return false;
+}
+
+function hasNonImtElementSibling(parent: Element, self: Element): boolean {
+  for (const child of Array.from(parent.children)) {
+    if (child === self) continue;
+    if (child.hasAttribute("data-imt")) continue;
+    return true;
+  }
+  return false;
+}
+
+function isTableCellOrRowFlexItem(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  const role = el.getAttribute("role")?.toLowerCase() ?? "";
+  if (TABLE_CELL_OR_ROW_TAGS.has(tag) || TABLE_CELL_OR_ROW_ROLES.has(role)) {
+    return true;
+  }
+  try {
+    if (el.closest(TABLE_CELL_OR_ROW_SELECTOR) !== null) {
+      return true;
+    }
+  } catch {
+    // Ignore selector errors on unusual nodes.
+  }
+  const parent = el.parentElement;
+  if (!parent) return false;
+  const parentStyle = getSafeComputedStyle(parent);
+  if (
+    isRowFlexOrMultiColGrid(parentStyle) &&
+    hasNonImtElementSibling(parent, el)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isFlexOrGridWithElementSiblings(
   container: Element,
   targetParent: Node,
@@ -1015,7 +1099,10 @@ function detectUnlockableClamp(
         (computed?.display || inlineStyle?.display || "").toLowerCase(),
       ));
   const hasEllipsisClip =
-    textOverflow === "ellipsis" && isNowrap && isBlockHeadingOrCardTitle;
+    textOverflow === "ellipsis" &&
+    isNowrap &&
+    isBlockHeadingOrCardTitle &&
+    !isTableCellOrRowFlexItem(el);
 
   if (!hasLineClamp && !hasMaxHeightClip && !hasEllipsisClip) {
     return null;
@@ -1051,6 +1138,9 @@ function hasUnunlockableConstrainedContainer(
   }
 
   const doc = container.ownerDocument;
+  const containerComputed = getSafeComputedStyle(container);
+  const allowsStackedDual =
+    containerComputed?.getPropertyValue("--imt-stacked-dual").trim() === "1";
   let current: Element | null = container;
   for (let depth = 0; current && depth <= 3; depth += 1) {
     const el: Element = current;
@@ -1075,16 +1165,44 @@ function hasUnunlockableConstrainedContainer(
       inlineStyle?.overflow ||
       ""
     ).toLowerCase();
+    const overflowX = (
+      computed?.overflowX ||
+      inlineStyle?.overflowX ||
+      ""
+    ).toLowerCase();
     const overflowY = (
       computed?.overflowY ||
       inlineStyle?.overflowY ||
       ""
     ).toLowerCase();
+    const isHiddenOverflowX =
+      overflow === "hidden" ||
+      overflow === "clip" ||
+      overflowX === "hidden" ||
+      overflowX === "clip";
     const isHiddenOverflowY =
       overflow === "hidden" ||
       overflow === "clip" ||
       overflowY === "hidden" ||
       overflowY === "clip";
+
+    // Fixed-width table cells and row-flex items that already horizontally truncate
+    // their source text cannot be ellipsis-unlocked without breaking row layout;
+    // downgrade to in-place translation so the translation stays visible unless
+    // the site rule explicitly stacks dual translations on a dedicated second line.
+    if (!allowsStackedDual && isHiddenOverflowX && isNowrapStyle(el, computed)) {
+      const textOverflow = (
+        computed?.textOverflow ||
+        inlineStyle?.textOverflow ||
+        ""
+      ).toLowerCase();
+      if (textOverflow === "ellipsis" && isTableCellOrRowFlexItem(el)) {
+        const htmlEl = el as HTMLElement;
+        if (htmlEl.scrollWidth > htmlEl.clientWidth + 2) {
+          return true;
+        }
+      }
+    }
 
     // Only inspect authored inline fixed height (computed height is always resolved to px in Chrome).
     const inlineHeightVal = inlineStyle?.height || "";
@@ -1841,9 +1959,19 @@ function attachTargetToDom(
     target.dataset.imt === "target" &&
     isFlexOrGridWithElementSiblings(state.paragraph.container, anchor.parent)
   ) {
+    const flexHostEl =
+      anchor.parent.nodeType === Node.ELEMENT_NODE
+        ? (anchor.parent as Element)
+        : state.paragraph.container;
     target.setAttribute("data-imt-flex-child", "true");
+    if (hasPositiveFlexGridGap(flexHostEl)) {
+      target.setAttribute("data-imt-flex-gap", "true");
+    } else {
+      target.removeAttribute("data-imt-flex-gap");
+    }
   } else {
     target.removeAttribute("data-imt-flex-child");
+    target.removeAttribute("data-imt-flex-gap");
   }
 
   if (!target.isConnected) {

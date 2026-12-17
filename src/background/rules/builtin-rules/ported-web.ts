@@ -1419,8 +1419,32 @@ export const portedWebRules = [
     "matches": [
       "*://mail.google.com/*"
     ],
+    "excludeSelectors": [
+      "tr.zA td.xW",
+      "tr.zA td.yX",
+      "tr.zA .yi",
+      "tr.zA .aKS",
+      "[role='tab'] .aDG",
+      "[role='tab'] .aKs"
+    ],
+    "extraInlineSelectors": [
+      "tr.zA .y6"
+    ],
+    "translationOnlySelectors": [
+      "[role='tab'] .aKz"
+    ],
     "additionalInjectedCss": [
-      "[role='listitem'] > div { height:auto!important;white-space:unset!important; }"
+      "[role='listitem'] > div { height:auto!important;white-space:unset!important; }",
+      "tr.zA .xT { --imt-stacked-dual:1; }",
+      "tr.zA:has(.xT > [data-imt='target']) { height:auto!important;padding-top:6px!important;padding-bottom:6px!important; }",
+      "tr.zA .a4X:has(.xT > [data-imt='target']), tr.zA .xS:has(.xT > [data-imt='target']) { height:auto!important;max-height:none!important; }",
+      "tr.zA .xT:has(> [data-imt='target']) { display:block!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;line-height:1.45!important; }",
+      "tr.zA .xT:has(> [data-imt='target']) > .yi { display:inline-flex!important;vertical-align:middle!important;margin-inline-end:6px!important; }",
+      "tr.zA .xT:has(> [data-imt='target']) .y6:not(.imt-source-hidden), tr.zA .xT:has(> [data-imt='target']) .bog:not(.imt-source-hidden), tr.zA .xT:has(> [data-imt='target']) .y2:not(.imt-source-hidden) { display:inline!important;white-space:nowrap!important;overflow:visible!important; }",
+      "tr.zA .xT > [data-imt='target'] { display:block!important;margin-inline-start:0!important;margin-top:2px!important;margin-bottom:0!important;padding-bottom:2px!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important; }",
+      "tr.zA .xT:has(> .imt-source-hidden) { display:flex!important;align-items:center!important; }",
+      "tr.zA .xT:has(> .imt-source-hidden) > [data-imt='target'] { flex:1 1 auto!important;min-width:0!important;margin-top:0!important; }",
+      "tr.zA .xT > [data-imt='br'], tr.zA .xT > [data-imt='space'] { display:none!important; }"
     ]
   },
   {

@@ -166,6 +166,13 @@ const WHOLE_PAGE_SAFE_EXCLUDE_SELECTORS = new Set<string>([
   "[data-testid=User-Name]",
   "[data-testid=UserName]",
   "[data-testid=socialContext]",
+  // Keep Gmail inbox chrome (sender, date, label chips, inline CTA pills, tab badges) intact even in whole-page mode.
+  "tr.zA td.xW",
+  "tr.zA td.yX",
+  "tr.zA .yi",
+  "tr.zA .aKS",
+  "[role='tab'] .aDG",
+  "[role='tab'] .aKs",
   // Media player internals and subtitle overlays
   "#movie_player",
   ".html5-video-player",

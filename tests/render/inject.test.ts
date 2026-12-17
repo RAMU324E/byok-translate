@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { matchRule } from "../../src/background/rules/match";
+import { decode as decodePlaceholders } from "../../src/content/extract/placeholder";
+import { extractParagraphs } from "../../src/content/extract/scanner";
 import {
   hasConnectedRenderedTarget,
   injectStyles,
@@ -1796,5 +1799,246 @@ describe("injectStyles", () => {
         Reflect.deleteProperty(prototype, "replaceSync");
       }
     }
+  });
+
+  it("sets data-imt-flex-gap only when flex/grid container has positive gap and keeps inline spacing readable", () => {
+    document.body.innerHTML =
+      '<div id="zero-gap" style="display:flex; white-space:nowrap"><span>Security alert</span></div>' +
+      '<div id="with-gap" style="display:flex; gap:8px; white-space:nowrap"><svg></svg>Dashboard</div>' +
+      '<div id="col-gap" style="display:flex; flex-direction:column; row-gap:6px"><svg></svg>Column item</div>';
+
+    const zeroGap = document.querySelector<HTMLElement>("#zero-gap")!;
+    const withGap = document.querySelector<HTMLElement>("#with-gap")!;
+    const colGap = document.querySelector<HTMLElement>("#col-gap")!;
+
+    const zeroTarget = renderTranslation(
+      {
+        id: "fg-zero",
+        container: zeroGap,
+        nodes: [zeroGap.firstChild!],
+        text: "Security alert",
+        placeholders: new Map(),
+      },
+      translationFragment("安全提醒"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(zeroTarget.getAttribute("data-imt-flex-child")).toBe("true");
+    expect(zeroTarget.hasAttribute("data-imt-flex-gap")).toBe(false);
+    expect(zeroTarget.getAttribute("data-imt-inline")).toBe("true");
+
+    const gapTarget = renderTranslation(
+      {
+        id: "fg-with",
+        container: withGap,
+        nodes: [withGap.childNodes[1]!],
+        text: "Dashboard",
+        placeholders: new Map(),
+      },
+      translationFragment("仪表盘"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(gapTarget.getAttribute("data-imt-flex-child")).toBe("true");
+    expect(gapTarget.getAttribute("data-imt-flex-gap")).toBe("true");
+
+    const colTarget = renderTranslation(
+      {
+        id: "fg-col",
+        container: colGap,
+        nodes: [colGap.childNodes[1]!],
+        text: "Column item",
+        placeholders: new Map(),
+      },
+      translationFragment("列项"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(colTarget.getAttribute("data-imt-flex-child")).toBe("true");
+    expect(colTarget.getAttribute("data-imt-flex-gap")).toBe("true");
+
+    const css = readFileSync("src/content/render/themes.css", "utf8");
+    expect(css).toContain('.imt-target[data-imt-inline="true"]:where(');
+    expect(css).toContain('[data-imt-flex-child="true"][data-imt-flex-gap="true"]');
+  });
+
+  it("does not ellipsis-unlock table cells or row-flex siblings while still unlocking standalone card headings", () => {
+    document.body.innerHTML = `
+      <table>
+        <tr>
+          <td id="cell" role="gridcell" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+            <div id="cell-inner" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Row cell text</div>
+          </td>
+        </tr>
+      </table>
+      <div id="row-flex" style="display:flex;flex-direction:row;align-items:center">
+        <div id="row-subject" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Subject</div>
+        <div id="row-snippet" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Snippet text</div>
+      </div>
+      <div id="card" style="display:flex;flex-direction:column">
+        <h3 id="card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Standalone card heading</h3>
+        <p>Card subtitle</p>
+      </div>
+    `;
+
+    const cell = document.querySelector<HTMLElement>("#cell")!;
+    const cellInner = document.querySelector<HTMLElement>("#cell-inner")!;
+    const rowSnippet = document.querySelector<HTMLElement>("#row-snippet")!;
+    const cardTitle = document.querySelector<HTMLElement>("#card-title")!;
+
+    renderTranslation(
+      { ...makeParagraph(cellInner), id: "ell-cell" },
+      translationFragment("表格单元译文"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(cell.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    expect(cellInner.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    expect(cellInner.style.whiteSpace).toBe("nowrap");
+
+    renderTranslation(
+      { ...makeParagraph(rowSnippet), id: "ell-row" },
+      translationFragment("摘要译文"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(rowSnippet.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    expect(rowSnippet.style.whiteSpace).toBe("nowrap");
+
+    // Horizontally truncated table cell / row-flex item auto-downgrades to in-place translation
+    // so the translation remains visible instead of being clipped off the right edge.
+    const truncatedCell = document.createElement("div");
+    truncatedCell.style.cssText =
+      "display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100px";
+    truncatedCell.textContent = "Very long fixed-width table column value";
+    cell.append(truncatedCell);
+    Object.defineProperty(truncatedCell, "scrollWidth", { configurable: true, value: 260 });
+    Object.defineProperty(truncatedCell, "clientWidth", { configurable: true, value: 100 });
+    renderTranslation(
+      { ...makeParagraph(truncatedCell), id: "ell-cell-truncated" },
+      translationFragment("固定列宽译文"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(truncatedCell.getAttribute("data-imt-mixed-mode")).toBe("true");
+    expect(truncatedCell.textContent).toBe("固定列宽译文");
+
+    renderTranslation(
+      { ...makeParagraph(cardTitle), id: "ell-card" },
+      translationFragment("独立卡片标题"),
+      { mode: "dual", theme: "none", wrapperTag: "font", prefix: "smart" },
+    );
+    expect(cardTitle.getAttribute("data-imt-clamp-unlocked")).toBe("true");
+    expect(cardTitle.style.whiteSpace).toBe("normal");
+  });
+
+  it("extracts and renders Gmail inbox rows as a single stacked bilingual block while excluding dates, senders, and badges", () => {
+    const gmailRule = matchRule("https://mail.google.com/mail/u/0/#inbox");
+    expect(gmailRule.extraInlineSelectors).toContain("tr.zA .y6");
+    expect(gmailRule.translationOnlySelectors).toContain("[role='tab'] .aKz");
+    expect(gmailRule.injectedCss?.join("\n")).toContain("tr.zA .xT:has(> [data-imt='target'])");
+    expect(gmailRule.injectedCss?.join("\n")).toContain(".y6:not(.imt-source-hidden)");
+    injectStyles(document, gmailRule.injectedCss ?? []);
+
+    document.body.innerHTML = `
+      <div role="tablist">
+        <div role="tab">
+          <div class="aKz">Updates</div>
+          <div class="aDG">5 new</div>
+          <div class="aKs">Apple - Last-minute gifts</div>
+        </div>
+      </div>
+      <table>
+        <tbody>
+          <tr class="zA zE" role="row">
+            <td class="yX xY" role="gridcell"><div class="yW"><span>Nous Research</span></div></td>
+            <td class="xY a4W" role="gridcell">
+              <div class="a4X" style="display:flex;align-items:center;overflow:hidden">
+                <div class="xS" role="link" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
+                  <div class="xT" style="display:flex;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">
+                    <div class="yi"><div class="ar as">Inbox</div></div>
+                    <div class="y6"><span class="bog"><span class="bqe">Hermes Agent just got its biggest usability overhaul ever</span></span></div>
+                    <span class="y2"><span class="Zt"> - </span>The UI has been beautifully redesigned from the ground up</span>
+                  </div>
+                </div>
+                <div class="aKS" role="button">Review Activity</div>
+              </div>
+            </td>
+            <td class="xW xY" role="gridcell"><span><span>Dec 16</span></span></td>
+          </tr>
+        </tbody>
+      </table>
+    `;
+
+    const paragraphs = extractParagraphs(document.body, gmailRule);
+    const xT = document.querySelector<HTMLElement>("tr.zA .xT")!;
+    Object.defineProperty(xT, "scrollWidth", { configurable: true, value: 900 });
+    Object.defineProperty(xT, "clientWidth", { configurable: true, value: 480 });
+    const tabTitle = document.querySelector<HTMLElement>("[role='tab'] .aKz")!;
+
+    // Sender, date, label chip, CTA button, badge, and tab preview must all be excluded.
+    const extractedTexts = paragraphs.map((p) => p.text);
+    expect(extractedTexts.some((t) => t.includes("Nous Research"))).toBe(false);
+    expect(extractedTexts.some((t) => t.includes("Dec 16"))).toBe(false);
+    expect(extractedTexts.some((t) => t.includes("Inbox"))).toBe(false);
+    expect(extractedTexts.some((t) => t.includes("Review Activity"))).toBe(false);
+    expect(extractedTexts.some((t) => t.includes("5 new"))).toBe(false);
+    expect(extractedTexts.some((t) => t.includes("Last-minute gifts"))).toBe(false);
+
+    // Subject + snippet are unified into a single paragraph rooted at div.xT.
+    const rowParagraph = paragraphs.find((p) => p.container === xT);
+    expect(rowParagraph).toBeDefined();
+    expect(rowParagraph!.text).toContain("Hermes Agent");
+    expect(rowParagraph!.text).toContain("beautifully redesigned");
+
+    const decoded = decodePlaceholders(
+      rowParagraph!.text
+        .replace(
+          "Hermes Agent just got its biggest usability overhaul ever",
+          "Hermes Agent 迎来迄今规模最大的易用性升级",
+        )
+        .replace(
+          "The UI has been beautifully redesigned from the ground up",
+          "界面经过全面重新设计",
+        ),
+      rowParagraph!.placeholders,
+      { open: "{", close: "}" },
+    );
+    const rowTarget = renderTranslation(rowParagraph!, decoded, {
+      mode: "dual",
+      theme: "underline",
+      wrapperTag: "font",
+      prefix: "smart",
+      translationOnlySelectors: gmailRule.translationOnlySelectors,
+    });
+    expect(rowTarget.parentElement).toBe(xT);
+    expect(rowTarget.querySelector(".bog")).not.toBeNull();
+    expect(rowTarget.querySelector(".y2")).not.toBeNull();
+    expect(xT.hasAttribute("data-imt-mixed-mode")).toBe(false);
+    expect(xT.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    expect(document.querySelector(".xS")?.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    expect(xT.style.whiteSpace).toBe("nowrap");
+
+    // Switching to marker theme + translation-only mode hides source nodes without re-unlocking xT.
+    updateRenderedStyles(document, { theme: "marker" });
+    setMode(document, "translation");
+    expect(xT.querySelector(".y6")?.classList.contains("imt-source-hidden")).toBe(true);
+    expect(xT.querySelector(".y2")?.classList.contains("imt-source-hidden")).toBe(true);
+    expect(xT.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+    setMode(document, "dual");
+    expect(xT.querySelector(".y6")?.classList.contains("imt-source-hidden")).toBe(false);
+    expect(xT.hasAttribute("data-imt-clamp-unlocked")).toBe(false);
+
+    // Category tab title auto-downgrades to in-place translation-only swap.
+    const tabParagraph = paragraphs.find((p) => p.container === tabTitle);
+    expect(tabParagraph).toBeDefined();
+    renderTranslation(tabParagraph!, translationFragment("更新"), {
+      mode: "dual",
+      theme: "underline",
+      wrapperTag: "font",
+      prefix: "smart",
+      translationOnlySelectors: gmailRule.translationOnlySelectors,
+    });
+    expect(tabTitle.textContent).toBe("更新");
+    expect(tabTitle.getAttribute("data-imt-mixed-mode")).toBe("true");
+
+    // Restoring removes injected row target and restores original tab label.
+    removeAll(document);
+    expect(xT.querySelector('[data-imt="target"]')).toBeNull();
+    expect(tabTitle.textContent).toBe("Updates");
   });
 });
