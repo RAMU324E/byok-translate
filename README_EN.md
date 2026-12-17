@@ -113,12 +113,12 @@
 ### 1. Install the Extension (Desktop Chrome / Edge / Firefox & Android Phone / Tablet)
 
 **Desktop (Chrome / Edge / Firefox)**:
-1. **Chrome / Edge**: Download `byok-translate-v0.4.15.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases), extract it to a permanent folder, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** to select the folder.
-2. **Firefox (Desktop 140+ / Android 142+)**: Download `byok-translate-v0.4.15-firefox.xpi` (install directly once AMO-signed, or load temporarily in `about:debugging`). After installing on Firefox MV3, grant site access from the prompt banner in Popup/Options or the extension's Permissions tab.
+1. **Chrome / Edge**: Download `byok-translate-v0.4.16.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases), extract it to a permanent folder, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** to select the folder.
+2. **Firefox (Desktop 140+ / Android 142+)**: Download `byok-translate-v0.4.16-firefox.xpi` (install directly once AMO-signed, or load temporarily in `about:debugging`). After installing on Firefox MV3, grant site access from the prompt banner in Popup/Options or the extension's Permissions tab.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
-- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.15.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
-- **Mises / Lemur Browser**: Load `byok-translate-v0.4.15.zip` or `.crx` directly from the browser's extensions page.
+- **Microsoft Edge Canary (Recommended)**: Download `byok-translate-v0.4.16.crx` from [Releases](https://github.com/RAMU324E/byok-translate/releases) → open `Settings → About Microsoft Edge` and tap the version number repeatedly to unlock **Developer options** → open `Developer options → Extension install by crx` and select the `.crx` file.
+- **Mises / Lemur Browser**: Load `byok-translate-v0.4.16.zip` or `.crx` directly from the browser's extensions page.
 - Touch tips: Tap the edge dock to translate, **long-press the edge dock** for the quick menu (or enable the tap-to-open **`···` menu button** and **`2×` upscale quick button** under `Options → General`), **double-tap** any translated manga image to toggle the original, and tap **Text** in the popup to open quick translation in a mobile tab. Mobile manga concurrency is automatically capped (3 on phones, 5 on tablets) to prevent OOM kills.
 
 Or build from source (requires Node.js 20+ and pnpm via `corepack`):
@@ -137,8 +137,8 @@ Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
 
 > **Do NOT uninstall the old version** — overwriting preserves all API keys, glossaries, site rules, and local caches.
 
-- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.15.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
-- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.15.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
+- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.16.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
+- **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.16.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
 
 ### 2. Configure Your API Key
 
