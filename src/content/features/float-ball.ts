@@ -113,6 +113,7 @@ export interface EdgeDockBridge {
 interface FloatBallPosition {
   x: number;
   y: number;
+  edge?: "left" | "right" | "free"; // Older versions saved only x and y.
 }
 
 type DockWindow = Window & {
@@ -271,19 +272,23 @@ function showDockToast(text: string): void {
 function isPosition(value: unknown): value is FloatBallPosition {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<FloatBallPosition>;
-  return Number.isFinite(candidate.x) && Number.isFinite(candidate.y);
+  return (
+    Number.isFinite(candidate.x) &&
+    Number.isFinite(candidate.y) &&
+    (candidate.edge === undefined ||
+      candidate.edge === "left" ||
+      candidate.edge === "right" ||
+      candidate.edge === "free")
+  );
 }
 
-function clampPosition(
-  position: FloatBallPosition,
-  width = 36,
-  height = 36,
-): FloatBallPosition {
-  const w = width > 0 ? width : 36;
-  const h = height > 0 ? height : 36;
+const EDGE_SNAP_PX = 20;
+
+function viewportSize() {
+  // innerWidth/Height include classic scrollbars, unlike fixed positioning.
   return {
-    x: Math.max(0, Math.min(Math.max(0, window.innerWidth - w), position.x)),
-    y: Math.max(0, Math.min(Math.max(0, window.innerHeight - h), position.y)),
+    width: document.documentElement.clientWidth || window.innerWidth,
+    height: document.documentElement.clientHeight || window.innerHeight,
   };
 }
 
@@ -1180,28 +1185,37 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     return button.getBoundingClientRect();
   };
 
-  const clampHostPosition = (position: FloatBallPosition): FloatBallPosition => {
-    const rect = getDockRect();
-    return clampPosition(position, rect.width || 36, rect.height || 36);
-  };
-
   const applyPosition = (
     position: FloatBallPosition,
-    updateAnchor = true,
+    mode: "drag" | "drop" | "restore" | "resize",
   ): FloatBallPosition => {
-    const clamped = clampHostPosition(position);
-    if (updateAnchor) {
-      anchorPosition = { x: position.x, y: position.y };
+    const rect = getDockRect();
+    const viewport = viewportSize();
+    const maxX = Math.max(0, viewport.width - (rect.width || 36));
+    const maxY = Math.max(0, viewport.height - (rect.height || 36));
+    let x = Math.max(0, Math.min(maxX, position.x));
+    const y = Math.max(0, Math.min(maxY, position.y));
+    // Infer docking only on release or when reading a legacy position. A
+    // temporarily clamped free position must stay free when the window grows.
+    let edge = position.edge ?? "free";
+    if (mode === "drop" || (mode === "restore" && !position.edge)) {
+      if (x <= EDGE_SNAP_PX) edge = "left";
+      else if (maxX - x <= EDGE_SNAP_PX) edge = "right";
     }
-    host.style.left = `${clamped.x}px`;
-    host.style.top = `${clamped.y}px`;
-    host.style.right = "auto";
+    if (edge === "left") x = 0;
+    if (edge === "right") x = maxX;
+    if (mode === "drop") anchorPosition = { x, y, edge };
+    if (mode === "restore") anchorPosition = { ...position, edge };
+    // Let CSS follow a scrollbar appearing after layout, even without resize.
+    const atRight = edge === "right" || (edge === "free" && x === maxX);
+    host.style.left = atRight ? "auto" : `${x}px`;
+    host.style.right = atRight ? "0px" : "auto";
+    host.style.top = `${y}px`;
     host.style.transform = "none";
     host.dataset.positioned = "true";
-    const rect = getDockRect();
-    const centerX = clamped.x + (rect.width || 36) / 2;
-    host.dataset.side = centerX < window.innerWidth / 2 ? "left" : "right";
-    return clamped;
+    host.dataset.side =
+      edge === "free" ? (x < maxX / 2 ? "left" : "right") : edge;
+    return { x, y, edge };
   };
 
   const positionMenu = (): void => {
@@ -1209,9 +1223,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     menu.style.left = "";
     menu.style.right = "";
     menu.style.transform = "translateY(-50%)";
-    const viewportHeight = window.innerHeight;
-    const viewportWidth =
-      document.documentElement.clientWidth || window.innerWidth;
+    const { width: viewportWidth, height: viewportHeight } = viewportSize();
     const wrapRect = wrap.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
 
@@ -1267,20 +1279,19 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
 
   const clampDockIntoViewport = (): void => {
     if (anchorPosition) {
-      applyPosition(anchorPosition, false);
+      applyPosition(anchorPosition, "resize");
     } else if (host.dataset.positioned === "true") {
       const rect = getDockRect();
-      applyPosition({ x: rect.left, y: rect.top }, false);
+      applyPosition({ x: rect.left, y: rect.top }, "resize");
     } else {
-      const viewportHeight = window.innerHeight;
+      const viewportHeight = viewportSize().height;
       const rect = getDockRect();
       if (
         viewportHeight > 0 &&
         rect.height > 0 &&
         (rect.top < 0 || rect.bottom > viewportHeight)
       ) {
-        const clamped = clampHostPosition({ x: rect.left, y: rect.top });
-        host.style.top = `${clamped.y}px`;
+        host.style.top = `${Math.max(0, Math.min(viewportHeight - rect.height, rect.top))}px`;
         host.style.transform = "none";
       }
     }
@@ -1712,7 +1723,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     .then((stored) => {
       const position = stored[FLOAT_BALL_POSITION_KEY];
       if (!disposed && !positionTouched && isPosition(position)) {
-        applyPosition(position, true);
+        applyPosition(position, "restore");
       }
     })
     .catch(() => undefined);
@@ -1759,7 +1770,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
       closeMenu();
     }
     if (drag.moved) {
-      applyPosition({ x: drag.left + dx, y: drag.top + dy }, false);
+      applyPosition({ x: drag.left + dx, y: drag.top + dy }, "drag");
     }
   };
 
@@ -1777,8 +1788,7 @@ export function init(ctx: FeatureContext): FloatBallDisposer {
     suppressClick = true;
     const left = completedDrag.left + event.clientX - completedDrag.startX;
     const top = completedDrag.top + event.clientY - completedDrag.startY;
-    const position = clampHostPosition({ x: left, y: top });
-    applyPosition(position, true);
+    const position = applyPosition({ x: left, y: top }, "drop");
     void browser.storage.local
       .set({ [FLOAT_BALL_POSITION_KEY]: position })
       .catch(() => undefined);

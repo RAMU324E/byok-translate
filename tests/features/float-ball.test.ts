@@ -79,11 +79,61 @@ describe("float ball", () => {
     window.dispatchEvent(pointerEvent("pointerup", 160, 260));
 
     expect(browserMock.storage.local.set).toHaveBeenCalledWith({
-      [FLOAT_BALL_POSITION_KEY]: { x: 150, y: 250 },
+      [FLOAT_BALL_POSITION_KEY]: { x: 150, y: 250, edge: "free" },
     });
     expect(host.style.left).toBe("150px");
     expect(host.style.top).toBe("250px");
     dispose();
+  });
+
+  it("restores an old position under the scrollbar against the right edge, even after maximizing", async () => {
+    const root = document.documentElement;
+    vi.spyOn(root, "clientWidth", "get").mockReturnValue(505);
+    vi.spyOn(root, "clientHeight", "get").mockReturnValue(705);
+    browserMock.storage.local.get.mockResolvedValueOnce({
+      [FLOAT_BALL_POSITION_KEY]: { x: 485, y: 700 },
+    });
+    const dispose = init(context());
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 34, 74));
+    try {
+      await Promise.resolve();
+      expect(host.style.right).toBe("0px");
+      expect(host.style.left).toBe("auto");
+      expect(host.style.top).toBe("631px");
+      vi.spyOn(root, "clientWidth", "get").mockReturnValue(1445);
+      vi.spyOn(root, "clientHeight", "get").mockReturnValue(900);
+      window.dispatchEvent(new Event("resize"));
+      expect(host.style.right).toBe("0px");
+      expect(host.style.top).toBe("700px");
+      expect(browserMock.storage.local.set).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps an intentionally free position when temporarily clamped by a narrower window", async () => {
+    const width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(505);
+    browserMock.storage.local.get.mockResolvedValueOnce({
+      [FLOAT_BALL_POSITION_KEY]: { x: 625, y: 100, edge: "free" },
+    });
+    const dispose = init(context());
+    const host = document.querySelector<HTMLElement>('[data-imt="float-ball"]')!;
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 34, 74));
+    try {
+      await Promise.resolve();
+      expect(host.style.right).toBe("0px");
+      expect(host.style.left).toBe("auto");
+      width.mockReturnValue(1445);
+      window.dispatchEvent(new Event("resize"));
+      expect(host.style.left).toBe("625px");
+      expect(host.style.right).toBe("auto");
+      expect(host.dataset.side).toBe("left");
+    } finally {
+      dispose();
+      vi.restoreAllMocks();
+    }
   });
 
   it("ignores sub-8px pointer jitter so normal clicks still toggle translation", () => {
@@ -210,7 +260,10 @@ describe("float ball", () => {
       button.dispatchEvent(pointerEvent("pointerdown", 710, 20));
       window.dispatchEvent(pointerEvent("pointermove", 820, 20));
       window.dispatchEvent(pointerEvent("pointerup", 820, 20));
-      expect(host.style.left).toBe("760px");
+      expect(browserMock.storage.local.set).toHaveBeenCalledWith({
+        [FLOAT_BALL_POSITION_KEY]: { x: 760, y: 10, edge: "right" },
+      });
+      expect(host.style.right).toBe("0px");
 
       // Rotate to narrow portrait (400px wide) -> clamps to 360px
       Object.defineProperty(window, "innerWidth", {
@@ -218,15 +271,15 @@ describe("float ball", () => {
         configurable: true,
       });
       window.dispatchEvent(new Event("resize"));
-      expect(host.style.left).toBe("360px");
+      expect(host.style.right).toBe("0px");
 
-      // Rotate back to 800px wide -> restores original 760px anchor
+      // Rotate back to 800px wide -> still attached to the viewport edge
       Object.defineProperty(window, "innerWidth", {
         value: 800,
         configurable: true,
       });
       window.dispatchEvent(new Event("resize"));
-      expect(host.style.left).toBe("760px");
+      expect(host.style.right).toBe("0px");
 
       // Synthetic mouseenter right after touch tap must NOT flash menu open
       const touchDown = pointerEvent("pointerdown", 710, 20);
