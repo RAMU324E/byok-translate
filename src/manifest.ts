@@ -12,7 +12,7 @@ export default defineManifest({
   default_locale: "zh_CN",
   name: "__MSG_extName__",
   description: "__MSG_extDesc__",
-  version: "0.4.17",
+  version: "0.4.18",
   ...isolation,
   icons: {
     "16": "icons/icon-16.png",
