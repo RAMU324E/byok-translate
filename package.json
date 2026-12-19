@@ -16,6 +16,8 @@
     "build:firefox": "vite build --config vite.firefox.config.ts",
     "lint:firefox": "vite build --config vite.firefox.config.ts && web-ext lint --source-dir dist-firefox",
     "pack:firefox": "vite build --config vite.firefox.config.ts && node scripts/pack-firefox.mjs --with-source",
+    "check:amo": "node scripts/publish-firefox.mjs --check",
+    "publish:firefox": "node scripts/publish-firefox.mjs",
     "build:userscript": "scripts/build-userscript.sh"
   },
   "dependencies": {
