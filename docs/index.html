@@ -183,6 +183,26 @@
         background: var(--accent);
       }
 
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 7px;
+        border: 1px solid #c9c2b5;
+        background: transparent;
+        color: var(--ink);
+        font-size: 14.5px;
+        font-weight: 500;
+        transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+      }
+
+      .btn-secondary:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: var(--surface-subtle);
+      }
+
       .link-action {
         font-size: 14.5px;
         color: var(--ink);
@@ -482,7 +502,7 @@
         <a class="brand" href="#">
           <img src="./images/icon.svg" alt="BYOK Translate" />
           <span data-i18n="brand">BYOK Translate</span>
-          <span class="ver">v0.4.1</span>
+          <span class="ver">v0.4.19</span>
         </a>
 
         <nav class="nav">
@@ -510,14 +530,23 @@
         <div class="actions">
           <a
             class="btn-main"
-            href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.zip"
+            href="https://addons.mozilla.org/addon/byok-translate/"
+            target="_blank"
+            rel="noopener"
+            data-i18n="hero.amo"
+          >
+            Install on Firefox Add-ons ↗
+          </a>
+          <a
+            class="btn-secondary"
+            href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.zip"
             data-i18n="hero.dlZip"
           >
-            Download v0.4.1 for Chrome / Edge (.zip)
+            Chrome / Edge v0.4.19 (.zip)
           </a>
           <a
             class="link-action"
-            href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.crx"
+            href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.crx"
             data-i18n="hero.dlCrx"
           >
             Android Edge Canary (.crx)
@@ -534,7 +563,7 @@
         </div>
 
         <p class="meta-line" data-i18n="hero.meta">
-          434 built-in manga sites · Decoupled 3-tier offline 2× upscale (WebGPU / WASM) · Auto-detects EN / 中文 / 日本語 UI · 1,027 unit tests passing
+          Chrome · Edge · Firefox (Desktop &amp; Android) · 434 manga sites · 661 web rules · 200 video adapters · Offline 2× upscale
         </p>
       </div>
 
@@ -565,7 +594,7 @@
                 alt="Manga before and after translation comparison"
               />
               <figcaption data-i18n-html="cap.manga1">
-                <strong>Local RT-DETR detection + contour-aware erasure.</strong> Speech bubbles and borderless text are detected inside Chrome via ONNX Runtime Web, cleaned without smearing backgrounds, and re-typeset to fit the original flow.
+                <strong>Local RT-DETR detection + contour-aware erasure.</strong> Speech bubbles and borderless text are detected locally inside your browser via ONNX Runtime Web, cleaned without smearing backgrounds, and re-typeset to fit the original flow.
               </figcaption>
             </figure>
 
@@ -589,7 +618,7 @@
                   loading="lazy"
                 />
                 <figcaption data-i18n-html="cap.manga3">
-                  <strong>Android Edge Canary ready.</strong> Touch floating dock, double-tap to peek at the original, mobile-safe concurrency, and automatic same-language circuit breaking on mixed-language sites.
+                  <strong>Android Firefox &amp; Edge Canary ready.</strong> One-click install on Firefox for Android or <code>.crx</code> on Edge Canary, with touch floating dock, double-tap to peek at the original, mobile-safe concurrency, and same-language circuit breaking.
                 </figcaption>
               </figure>
             </div>
@@ -718,15 +747,15 @@
         <div class="wrap">
           <div class="sec-header">
             <h2 data-i18n="install.title">Try it in a minute</h2>
-            <p class="sec-sub" data-i18n="install.sub">No account required — works on Chrome, Edge, and Android Edge Canary.</p>
+            <p class="sec-sub" data-i18n="install.sub">No account required — works on Firefox (Desktop &amp; Android), Chrome, Edge, and Android Edge Canary.</p>
           </div>
 
           <ol class="install-list">
             <li>
               <div>
-                <h3 data-i18n="install.1.t">Download and load unpacked</h3>
+                <h3 data-i18n="install.1.t">Install from Firefox Add-ons or load unpacked</h3>
                 <p data-i18n-html="install.1.p">
-                  Download <a class="link-action" href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.zip"><code>byok-translate-v0.4.1.zip</code></a>, extract it, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable Developer mode, and click <strong>Load unpacked</strong>. On Android Edge Canary, install <a class="link-action" href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.crx"><code>byok-translate-v0.4.1.crx</code></a> via Developer options.
+                  On <strong>Firefox (Desktop 140+ &amp; Android 142+)</strong>, install directly from <a class="link-action" href="https://addons.mozilla.org/addon/byok-translate/" target="_blank" rel="noopener">Firefox Add-ons (AMO)</a> with automatic updates (grant site permissions after install). On <strong>Chrome / Edge</strong>, download <a class="link-action" href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.zip"><code>byok-translate-v0.4.19.zip</code></a>, extract it, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable Developer mode, and click <strong>Load unpacked</strong>. On <strong>Android Edge Canary</strong>, install <a class="link-action" href="https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.crx"><code>byok-translate-v0.4.19.crx</code></a> via Developer options.
                 </p>
               </div>
             </li>
@@ -757,8 +786,9 @@
 
     <footer>
       <div class="wrap foot">
-        <span data-i18n="footer.left">BYOK Translate (译 BYOK) · Open Source · v0.4.1</span>
+        <span data-i18n="footer.left">BYOK Translate (译 BYOK) · Open Source · v0.4.19</span>
         <div class="foot-links">
+          <a href="https://addons.mozilla.org/addon/byok-translate/" target="_blank" rel="noopener" data-i18n="footer.amo">Firefox Add-ons</a>
           <a href="https://github.com/RAMU324E/byok-translate" target="_blank" rel="noopener">GitHub</a>
           <a href="https://github.com/RAMU324E/byok-translate/releases" target="_blank" rel="noopener">Releases</a>
           <a href="https://github.com/RAMU324E/byok-translate/blob/main/docs/QUICKSTART.md" target="_blank" rel="noopener" data-i18n="footer.guide">Quickstart</a>
@@ -782,18 +812,19 @@
           "hero.eyebrow": "Open-source Manifest V3 extension · Desktop & Android",
           "hero.title": "Translate web pages, manga, PDFs, and videos using your own API keys.",
           "hero.lead": "BYOK Translate runs an INT8 RT-DETR bubble detector locally in WebAssembly and sends requests straight from your browser to your own LLM provider — no proxy server, no account, and no broken page layouts.",
-          "hero.dlZip": "Download v0.4.1 for Chrome / Edge (.zip)",
+          "hero.amo": "Install on Firefox Add-ons ↗",
+          "hero.dlZip": "Chrome / Edge v0.4.19 (.zip)",
           "hero.dlCrx": "Android Edge Canary (.crx)",
           "hero.source": "Source on GitHub ↗",
-          "hero.meta": "434 built-in manga sites · Decoupled 3-tier offline 2× upscale (WebGPU / WASM) · Auto-detects EN / 中文 / 日本語 UI · 1,027 unit tests passing",
+          "hero.meta": "Chrome · Edge · Firefox (Desktop & Android) · 434 manga sites · 661 web rules · 200 video adapters · Offline 2× upscale",
           "demos.title": "In practice",
           "demos.sub": "Click any image to view at full resolution.",
           "tab.manga": "Manga & Comics",
           "tab.web": "Web & Papers",
           "tab.video": "Video & Local Studio",
-          "cap.manga1": "<strong>Local RT-DETR detection + contour-aware erasure.</strong> Speech bubbles and borderless text are detected inside Chrome via ONNX Runtime Web, cleaned without smearing backgrounds, and re-typeset to fit the original flow.",
+          "cap.manga1": "<strong>Local RT-DETR detection + contour-aware erasure.</strong> Speech bubbles and borderless text are detected locally inside your browser via ONNX Runtime Web, cleaned without smearing backgrounds, and re-typeset to fit the original flow.",
           "cap.manga2": "<strong>Cross-page memory &amp; seamless waterfall.</strong> Keeps character names consistent across pages, translates continuous multi-chapter scrolls (such as Suwayomi), and exports translated chapters as PDF or ZIP.",
-          "cap.manga3": "<strong>Android Edge Canary ready.</strong> Touch floating dock, double-tap to peek at the original, mobile-safe concurrency, and automatic same-language circuit breaking on mixed-language sites.",
+          "cap.manga3": "<strong>Android Firefox &amp; Edge Canary ready.</strong> One-click install on Firefox for Android or <code>.crx</code> on Edge Canary, with touch floating dock, double-tap to peek at the original, mobile-safe concurrency, and same-language circuit breaking.",
           "cap.web1": "<strong>Layout-preserving bilingual web translation.</strong> Formulas, code blocks, and tables stay intact on arXiv, GitHub, X, and documentation sites. Press <code>Alt+T</code> to switch between bilingual and translated-only.",
           "cap.web2": "<strong>Context-aware prompts.</strong> Automatically adapts translation style for technical docs, academic papers, social posts, and fiction.",
           "cap.web3": "<strong>Selection dictionary &amp; side panel.</strong> Highlight any phrase for streaming contextual explanations, pronunciation, or follow-up questions.",
@@ -811,15 +842,16 @@
           "feat.4.p": "Includes local PDF, EPUB, and subtitle translators, Immersive Translate JSON / CSV glossary import, plus a Local Manga Studio with upscale-only mode and zero-API offline bubble re-rendering.",
           "feat.providers": "<strong>Compatible endpoints:</strong> OpenAI (Chat &amp; Responses API), Nebius Token Factory (OpenAI-compatible), Google Gemini, Anthropic Claude, DeepSeek, Ollama / vLLM / custom Base URL, plus Google / Bing for web text.",
           "install.title": "Try it in a minute",
-          "install.sub": "No account required — works on Chrome, Edge, and Android Edge Canary.",
-          "install.1.t": "Download and load unpacked",
-          "install.1.p": "Download <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.zip\"><code>byok-translate-v0.4.1.zip</code></a>, extract it, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable Developer mode, and click <strong>Load unpacked</strong>. On Android Edge Canary, install <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.crx\"><code>byok-translate-v0.4.1.crx</code></a> via Developer options.",
+          "install.sub": "No account required — works on Firefox (Desktop & Android), Chrome, Edge, and Android Edge Canary.",
+          "install.1.t": "Install from Firefox Add-ons or load unpacked",
+          "install.1.p": "On <strong>Firefox (Desktop 140+ &amp; Android 142+)</strong>, install directly from <a class=\"link-action\" href=\"https://addons.mozilla.org/addon/byok-translate/\" target=\"_blank\" rel=\"noopener\">Firefox Add-ons (AMO)</a> with automatic updates (grant site permissions after install). On <strong>Chrome / Edge</strong>, download <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.zip\"><code>byok-translate-v0.4.19.zip</code></a>, extract it, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable Developer mode, and click <strong>Load unpacked</strong>. On <strong>Android Edge Canary</strong>, install <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.crx\"><code>byok-translate-v0.4.19.crx</code></a> via Developer options.",
           "install.2.t": "Add an API key (or test free web translation right away)",
           "install.2.p": "Open <strong>Options</strong> to add your OpenAI, Nebius (via OpenAI-compatible Base URL), Gemini, Claude, or DeepSeek key for AI &amp; manga translation — or try bilingual web translation immediately with built-in free engines.",
           "install.3.t": "Pick target language and translate",
           "install.3.p": "Press <code>Alt+A</code> on any web page to toggle bilingual translation, or click the edge <strong>M</strong> button (<code>Alt+M</code>) on a manga chapter. Hold <code>Alt</code> (double-tap on mobile) on any translated image to compare with the original.",
           "install.note": "<strong>Note for English readers:</strong> The extension UI automatically switches to English on English browsers. Target Language defaults to Simplified Chinese on first install — switch it to <strong>English</strong> in the popup to translate Japanese, Chinese, or Korean pages into English.",
-          "footer.left": "BYOK Translate (译 BYOK) · Open Source · v0.4.1",
+          "footer.left": "BYOK Translate (译 BYOK) · Open Source · v0.4.19",
+          "footer.amo": "Firefox Add-ons",
           "footer.guide": "Quickstart",
           "footer.privacy": "Privacy"
         },
@@ -832,10 +864,11 @@
           "hero.eyebrow": "开源 Manifest V3 扩展 · 桌面端与安卓手机通用",
           "hero.title": "用你自己的 API Key，翻译网页、漫画、PDF 和视频字幕。",
           "hero.lead": "译 BYOK 在浏览器本地通过 WebAssembly 运行 INT8 RT-DETR 气泡检测模型，并由浏览器直连你自配的多模态大模型——不经过中转服务器、无需登录订阅，翻译时不破坏原网页与原图排版。",
-          "hero.dlZip": "下载 v0.4.1 桌面版 (.zip)",
+          "hero.amo": "Firefox 商店一键安装 ↗",
+          "hero.dlZip": "Chrome / Edge v0.4.19 (.zip)",
           "hero.dlCrx": "安卓 Edge Canary (.crx)",
           "hero.source": "查看 GitHub 源码 ↗",
-          "hero.meta": "内置 434 个漫画站规则 · 独立三档离线 2× 超分（WebGPU / WASM）· 中/英/日界面自适应 · 1027 项自动化测试通过",
+          "hero.meta": "支持 Chrome / Edge / Firefox（桌面与安卓） · 434 个漫画站 · 661 条网页规则 · 200 个视频字幕站 · 离线 2× 超分",
           "demos.title": "实机效果",
           "demos.sub": "点击任意截图可放大查看原图。",
           "tab.manga": "漫画与图片",
@@ -843,7 +876,7 @@
           "tab.video": "视频字幕与本地工作台",
           "cap.manga1": "<strong>本地 RT-DETR 检测 + 轮廓感知擦除嵌字。</strong> 在浏览器内直接检出气泡与无框浮空字，贴合底色无痕擦除并按原横竖排重新排版。",
           "cap.manga2": "<strong>跨页角色记忆与无缝跨话瀑布流。</strong> 同部作品人名与口吻前后统一，兼容 Suwayomi 无缝连话下滑与漫画织机虚拟滚动，支持一键导出整话译图 PDF / ZIP。",
-          "cap.manga3": "<strong>安卓手机端原生适配。</strong> 适配 Edge Canary / Mises / Lemur，支持贴边悬浮球、双击对照原图、移动端安全并发，以及中外混杂站同语种自动熔断止损。",
+          "cap.manga3": "<strong>安卓手机端原生适配。</strong> 支持 Firefox 安卓版商店直装与 Edge Canary <code>.crx</code> 安装，自带贴边悬浮球、双击对照原图、移动端安全并发，以及中外混杂站同语种自动熔断止损。",
           "cap.web1": "<strong>保留排版的网页与论文双语翻译。</strong> 兼容 arXiv 数学公式、GitHub 代码块与复杂表格，按 <code>Alt+T</code> 随时在双语对照与仅译文间切换。",
           "cap.web2": "<strong>分场景专家提示词。</strong> 按站点自动切换技术文档、学术论文、社媒帖子与小说同人翻译风格，保留代码标识符不被误翻。",
           "cap.web3": "<strong>流式划词词典与侧边栏追问。</strong> 选中词句即时给出语境释义、例句与朗读，支持在侧边栏继续上下文追问。",
@@ -861,15 +894,16 @@
           "feat.4.p": "内置本地 PDF、EPUB、字幕翻译器，支持导入沉浸式翻译 JSON / CSV 术语表，并在本地漫画工作台提供仅 2× 超分模式与零 API 离线气泡精修重绘。",
           "feat.providers": "<strong>支持接口：</strong> OpenAI（Chat / Responses API）、Nebius Token Factory（OpenAI 兼容）、Google Gemini、Anthropic Claude、DeepSeek、Ollama / vLLM / 任意兼容 Base URL，以及网页端免 Key 免费引擎。",
           "install.title": "一分钟上手",
-          "install.sub": "免注册直接装，支持桌面 Chrome / Edge 与安卓 Edge Canary。",
-          "install.1.t": "下载并离线加载扩展",
-          "install.1.p": "下载 <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.zip\"><code>byok-translate-v0.4.1.zip</code></a> 解压后，打开 <code>chrome://extensions</code>（或 <code>edge://extensions</code>），开启开发者模式并点击<strong>加载已解压的扩展程序</strong>；安卓 Edge Canary 在开发人员选项里直接选择 <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.1/byok-translate-v0.4.1.crx\"><code>byok-translate-v0.4.1.crx</code></a> 安装。",
+          "install.sub": "免注册直接装，支持 Firefox（桌面与安卓）、Chrome、Edge 与安卓 Edge Canary。",
+          "install.1.t": "从 Firefox 商店安装或离线加载扩展",
+          "install.1.p": "<strong>Firefox（桌面 140+ 与安卓 142+）</strong> 直接前往 <a class=\"link-action\" href=\"https://addons.mozilla.org/addon/byok-translate/\" target=\"_blank\" rel=\"noopener\">Firefox 附加组件商店</a> 一键安装并自动更新（安装后在扩展权限页开启网站访问权限）；<strong>Chrome / Edge</strong> 下载 <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.zip\"><code>byok-translate-v0.4.19.zip</code></a> 解压后，打开 <code>chrome://extensions</code>（或 <code>edge://extensions</code>），开启开发者模式并点击<strong>加载已解压的扩展程序</strong>；<strong>安卓 Edge Canary</strong> 在开发人员选项里直接选择 <a class=\"link-action\" href=\"https://github.com/RAMU324E/byok-translate/releases/download/v0.4.19/byok-translate-v0.4.19.crx\"><code>byok-translate-v0.4.19.crx</code></a> 安装。",
           "install.2.t": "填入 API Key（或先体验免 Key 网页翻译）",
           "install.2.p": "在<strong>设置</strong>页填入 OpenAI、Nebius（OpenAI 兼容接口）、Gemini、Claude 或 DeepSeek 的 Key 即可启用 AI 与漫画翻译；网页双语翻译也支持直接免 Key 体验。",
           "install.3.t": "一键翻译网页或漫画章节",
           "install.3.p": "任意网页按 <code>Alt+A</code> 开启双语对照，漫画阅读页点右侧贴边 <strong>M</strong> 按钮（或 <code>Alt+M</code>）整话并发翻译；悬停按住 <code>Alt</code>（手机端双击图片）可随时瞬切原图对比。",
           "install.note": "<strong>多语言说明：</strong> 扩展界面会自动跟随浏览器语言切换为中文、英文或日文；目标语言可在弹窗里随时切换为简体中文、繁体中文、英语、日语等。",
-          "footer.left": "译 BYOK (BYOK Translate) · 开源项目 · v0.4.1",
+          "footer.left": "译 BYOK (BYOK Translate) · 开源项目 · v0.4.19",
+          "footer.amo": "Firefox 商店",
           "footer.guide": "使用指南",
           "footer.privacy": "隐私说明"
         }
