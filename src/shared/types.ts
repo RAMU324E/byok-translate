@@ -54,6 +54,8 @@ export interface Paragraph {
   text: string;
   /** Placeholder identifier to original inline element. */
   placeholders: Map<string, Element>;
+  /** Compact UI field whose translation should replace its text when possible. */
+  preferInPlace?: boolean;
   /** Detected source language when detection has run. */
   lang?: LangCode;
 }

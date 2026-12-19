@@ -721,6 +721,32 @@ describe("paragraph scanner rules", () => {
     expect(extracted.map((p) => p.text)).toEqual(["Normal visible sentence."]);
   });
 
+  it.each([
+    '<span aria-hidden="true" style="position:absolute">Hidden</span>',
+    '<span class="sr-only" style="position:absolute">Hidden</span>',
+    '<span style="position:fixed"></span>',
+  ])("does not split prose for a decorative overlay: %s", (overlay) => {
+    document.body.innerHTML = `<p>Get a <span style="display:inline-flex">special discount${overlay}</span> today.</p>`;
+    const paragraphs = extractParagraphs(document.body, rule());
+    expect(paragraphs).toHaveLength(1);
+    expect(paragraphs[0]?.text).toMatch(/Get a .*special discount.* today\./);
+  });
+
+  it("keeps currency in ordinary prose, row layouts and non-price units", () => {
+    document.body.innerHTML = `
+      <p><span>Save up to </span><span>$20</span></p>
+      <div style="display:flex;flex-direction:row"><span>Save </span><span>$20</span></div>
+      <div style="display:flex;flex-direction:column"><span>Plan </span><span>$20/month</span></div>
+      <div style="display:flex;flex-direction:column">Save <span>up to </span><span>$20</span></div>
+    `;
+    const paragraphs = extractParagraphs(document.body, rule());
+    expect(paragraphs).toHaveLength(4);
+    for (const p of paragraphs) {
+      expect(p.text).toContain("$20");
+      expect(p.preferInPlace).toBeFalsy();
+    }
+  });
+
   it("handles flex/grid blockification and inline-block block tags in isBlockElement", () => {
     const inlineBlockLi = document.createElement("li");
     inlineBlockLi.style.display = "inline-block";

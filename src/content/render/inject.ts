@@ -2242,10 +2242,11 @@ function applyMode(state: RenderState, mode: TranslationMode): void {
   if (
     !state.mixedMode &&
     state.inPlaceActive &&
-    hasUnunlockableConstrainedContainer(
-      state.paragraph.container,
-      state.translationOnlySelectors,
-    )
+    (state.paragraph.preferInPlace ||
+      hasUnunlockableConstrainedContainer(
+        state.paragraph.container,
+        state.translationOnlySelectors,
+      ))
   ) {
     state.mixedMode = true;
     state.paragraph.container.setAttribute("data-imt-mixed-mode", "true");
@@ -2707,6 +2708,7 @@ export function renderTranslation(
 
   // Per-paragraph mixedMode auto-downgrade for un-unlockable constrained containers.
   if (
+    paragraph.preferInPlace ||
     hasUnunlockableConstrainedContainer(
       paragraph.container,
       options.translationOnlySelectors,
@@ -2737,7 +2739,7 @@ export function setLoading(paragraph: Paragraph): void {
     return;
   }
   const state = newState(paragraph);
-  if (isFragileLoadingContainer(paragraph.container)) {
+  if (paragraph.preferInPlace || isFragileLoadingContainer(paragraph.container)) {
     ensureShadowStylesForNode(paragraph.container);
     paragraph.container.setAttribute("data-imt-loading", "true");
     state.loadingHost = paragraph.container;

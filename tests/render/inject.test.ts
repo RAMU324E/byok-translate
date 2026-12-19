@@ -46,6 +46,70 @@ afterEach(() => {
 });
 
 describe("renderTranslation", () => {
+  it.each(["grid", "flex", "inline-grid", "inline-flex"])(
+    "keeps a positioned badge and its translation inside the same %s child",
+    (display) => {
+      document.body.innerHTML = `<a style="display:${display}"><span style="position:absolute">New</span><div>Title</div><div>Details</div></a>`;
+      const card = document.querySelector("a")!;
+      const badge = card.firstElementChild!;
+      const children = [...card.children];
+      const rule = matchRule("https://example.com/");
+      const paragraph = extractParagraphs(document.body, rule).find(
+        (p) => p.text === "New",
+      )!;
+      expect(paragraph.container).toBe(badge);
+      setLoading(paragraph);
+      expect([...card.children]).toEqual(children);
+      renderTranslation(paragraph, translationFragment("新品"), {
+        mode: "dual", theme: "none", prefix: "inline", wrapperTag: "span",
+      });
+      expect(badge.textContent).toContain("新品");
+      expect([...card.children]).toEqual(children);
+      setMode(document, "translation");
+      setMode(document, "dual");
+      expect([...card.children]).toEqual(children);
+      removeAll(document);
+      expect(badge.textContent).toBe("New");
+    },
+  );
+
+  it("translates a compact price caption in place and restores it without duplicating the amount", () => {
+    document.body.innerHTML = `<div style="display:flex;flex-direction:column">
+      <span>1M Cached</span> <span>$0.012</span>
+    </div>`;
+    const box = document.querySelector("div")!;
+    const price = box.lastElementChild!;
+    const original = box.innerHTML;
+    const rule = matchRule("https://example.com/");
+    const scan = () => extractParagraphs(box, rule);
+    const [paragraph] = scan();
+    expect(paragraph?.text).toBe("1M Cached");
+    setLoading(paragraph!);
+    expect(scan().map((p) => p.text)).toEqual(["1M Cached"]);
+    renderTranslation(paragraph!, translationFragment("1M 缓存"), {
+      mode: "dual", theme: "none", prefix: "smart", wrapperTag: "span",
+    });
+    expect(box.firstElementChild!.textContent).toBe("1M 缓存");
+    expect(box.textContent?.match(/\$0\.012/g)).toHaveLength(1);
+    expect(scan().map((p) => p.text)).toEqual(["1M Cached"]);
+    setMode(document, "translation");
+    setMode(document, "dual");
+    expect(box.firstElementChild!.textContent).toBe("1M 缓存");
+    expect(box.lastElementChild).toBe(price);
+    removeAll(document);
+    expect(box.innerHTML).toBe(original);
+    const label = box.firstElementChild!;
+    label.textContent = "1M Output";
+    const [updated] = extractParagraphs(label, rule);
+    renderTranslation(updated!, translationFragment("1M 输出"), {
+      mode: "translation", theme: "none", prefix: "smart", wrapperTag: "span",
+    });
+    setMode(document, "dual");
+    expect(label.textContent).toBe("1M 输出");
+    removeAll(document);
+    expect(label.textContent).toBe("1M Output");
+  });
+
   it("inserts a dual translation after a block source", () => {
     document.body.innerHTML = "<p>Hello</p>";
     const container = document.querySelector("p")!;

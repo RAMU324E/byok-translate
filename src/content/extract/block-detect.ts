@@ -44,25 +44,28 @@ function matchesAny(element: Element, selectors: readonly string[]): boolean {
   });
 }
 
-function readDisplay(element: Element): string {
+function computedStyle(element: Element): CSSStyleDeclaration | undefined {
+  try {
+    return element.ownerDocument.defaultView?.getComputedStyle(element);
+  } catch {
+    return undefined;
+  }
+}
+
+function readDisplay(element: Element, computed?: CSSStyleDeclaration): string {
   const inlineDisplay = (element as HTMLElement).style?.display
     ?.trim()
     .toLowerCase();
   if (inlineDisplay) return inlineDisplay;
-  try {
-    return (
-      element.ownerDocument.defaultView
-        ?.getComputedStyle(element)
-        .display?.trim()
-        .toLowerCase() ?? ""
-    );
-  } catch {
-    return "";
-  }
+  return (computed ?? computedStyle(element))?.display?.trim().toLowerCase() ?? "";
 }
 
 /** Decide whether an element is a block boundary under a merged rule. */
-export function isBlockElement(element: Element, rule: Rule): boolean {
+export function isBlockElement(
+  element: Element,
+  rule: Rule,
+  includeOverlay?: (element: Element, rule: Rule) => boolean,
+): boolean {
   if (matchesAny(element, rule.extraInlineSelectors ?? [])) return false;
   if (matchesAny(element, rule.extraBlockSelectors ?? [])) return true;
 
@@ -71,22 +74,31 @@ export function isBlockElement(element: Element, rule: Rule): boolean {
 
   const parent = element.parentElement;
   const parentDisplay = parent ? readDisplay(parent) : "";
-  if (parentDisplay === "inline-flex" || parentDisplay === "inline-grid") {
-    return false;
+  const inlineLayout =
+    parentDisplay === "inline-flex" || parentDisplay === "inline-grid";
+  const flexOrGrid = parentDisplay === "flex" || parentDisplay === "grid";
+  let computed: CSSStyleDeclaration | undefined;
+  if (inlineLayout || flexOrGrid) {
+    // Out-of-flow badges aren't flex/grid items. A translation beside one
+    // would become a new item and displace the real rows or columns.
+    computed = computedStyle(element);
+    const position =
+      computed?.position || (element as HTMLElement).style?.position;
+    if (position === "absolute" || position === "fixed") {
+      return includeOverlay?.(element, rule) ?? true;
+    }
+    if (inlineLayout) return false;
   }
 
   const isKnownBlockTag = getBlockTagSet(rule.allBlockTags).has(tag);
-  const display = readDisplay(element);
+  const display = readDisplay(element, computed);
   if (display && display !== "none") {
     if (isKnownBlockTag) {
       return !DEMOTE_BLOCK_TAG_DISPLAYS.has(display);
     }
     // Flex and grid containers CSS-blockify inline children (`<span>`, `<a>`, etc.)
     // to computed `display: block`; do not treat those as independent block boundaries.
-    if (
-      (parentDisplay === "flex" || parentDisplay === "grid") &&
-      display === "block"
-    ) {
+    if (flexOrGrid && display === "block") {
       return false;
     }
     return !INLINE_DISPLAYS.has(display);

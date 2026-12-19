@@ -24,11 +24,12 @@ const CURRENCY_PREFIX =
 const CURRENCY_NUMBER =
   "(?:\\d+(?:[.,]\\d+)?|\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|\\d{1,3}(?:[ '’\\u00A0\\u202F]\\d{3})+(?:[.,]\\d+)?)";
 
+const CURRENCY_AMOUNT = new RegExp(
+  `^[+-]?(?:${CURRENCY_PREFIX}[ \\u00A0\\u202F]*${CURRENCY_NUMBER}|${CURRENCY_NUMBER}[ \\u00A0\\u202F]*${CURRENCY_PREFIX})$`,
+);
+
 const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
-  // Pure currency amounts (e.g. "$19.99", "€100", "USD 29.99", "￥1,200", "1,250.00 EUR")
-  new RegExp(
-    `^[+-]?(?:${CURRENCY_PREFIX}[ \\u00A0\\u202F]*${CURRENCY_NUMBER}|${CURRENCY_NUMBER}[ \\u00A0\\u202F]*${CURRENCY_PREFIX})$`,
-  ),
+  CURRENCY_AMOUNT,
   // Pure email addresses (e.g. "user@example.com")
   /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
   // Pure URLs (e.g. "https://example.com/path", "www.example.com")
@@ -551,8 +552,45 @@ function isStayOriginal(element: Element, rule: Rule): boolean {
   );
 }
 
+// A short caption stacked above a standalone amount is a UI field, not a
+// sentence. Keep the amount out of both the request and the translated DOM.
+function stackedPriceLabel(
+  container: Element,
+  nodes: readonly Node[],
+  rule: Rule,
+): Element | null {
+  if (nodes.length < 2 || container.childElementCount !== 2) return null;
+  const label = container.firstElementChild!;
+  const amount = container.lastElementChild!;
+  if (
+    !nodes.includes(label) ||
+    !nodes.includes(amount) ||
+    amount.childElementCount ||
+    !CURRENCY_AMOUNT.test(amount.textContent.trim()) ||
+    nodes.some((n) => n.nodeType === 3 && n.nodeValue?.trim()) ||
+    isStayOriginal(label, rule) ||
+    isStayOriginal(amount, rule)
+  ) return null;
+
+  const sources = filterSourceNodes(label.childNodes);
+  if (sources.length !== 1 || sources[0]?.nodeType !== 3) return null;
+  const caption = getInPlaceOriginalValue(sources[0]) ?? sources[0].nodeValue ?? "";
+  if (caption.trim().length > 32) return null;
+
+  const style = container.ownerDocument.defaultView?.getComputedStyle(container);
+  return style?.display === "flex" && style.flexDirection === "column"
+    ? label
+    : null;
+}
+
 function isAtomic(element: Element, rule: Rule): boolean {
   return matchesAny(element, rule.atomicBlockSelectors ?? []);
+}
+
+// Descendant lookahead runs before visitChildren's visibility/exclusion checks.
+// Decorative overlays inside an inline chip must not split surrounding prose.
+function hasOverlayText(element: Element, rule: Rule): boolean {
+  return Boolean(element.textContent.trim()) && !shouldSkipElement(element, rule);
 }
 
 function containsBlockDescendant(
@@ -569,7 +607,7 @@ function containsBlockDescendant(
   for (const child of Array.from(element.children)) {
     if (
       child.shadowRoot ||
-      isBlockElement(child, rule) ||
+      isBlockElement(child, rule, hasOverlayText) ||
       containsBlockDescendant(child, rule, memo)
     ) {
       memo?.set(element, true);
@@ -875,9 +913,21 @@ export function extractParagraphs(
     return id;
   };
 
-  const addParagraph = (container: Element, nodes: readonly Node[]): void => {
+  const addParagraph = (
+    container: Element,
+    nodes: readonly Node[],
+    preferInPlace = false,
+  ): void => {
     const sourceNodes = filterSourceNodes(nodes);
     if (!sourceNodes.length) return;
+    // On a mutation the scan may start at the caption instead of the price box.
+    if (!preferInPlace && (container === root || root.nodeType === 3)) {
+      const parent = container.parentElement;
+      if (parent?.firstElementChild === container && parent.childElementCount === 2) {
+        preferInPlace =
+          stackedPriceLabel(parent, Array.from(parent.childNodes), rule) === container;
+      }
+    }
     const sourceText = plainText(sourceNodes, rule, {
       skipMemo,
       shouldSkipSubtree,
@@ -904,6 +954,7 @@ export function extractParagraphs(
       nodes: sourceNodes,
       text,
       placeholders: encoded.placeholders,
+      ...(preferInPlace ? { preferInPlace } : {}),
     });
   };
 
@@ -979,6 +1030,11 @@ export function extractParagraphs(
     }
 
     effectiveNodes = filterSourceNodes(effectiveNodes);
+    const label = stackedPriceLabel(effectiveContainer, effectiveNodes, rule);
+    if (label) {
+      addParagraph(label, Array.from(label.childNodes), true);
+      return;
+    }
     const totalLength = plainText(effectiveNodes, rule, {
       skipMemo,
       shouldSkipSubtree,
