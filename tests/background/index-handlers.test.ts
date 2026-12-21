@@ -59,6 +59,7 @@ const browserStub = vi.hoisted(() => {
 vi.mock("webextension-polyfill", () => ({ default: browserStub }));
 
 import { DEFAULT_CONFIG } from "../../src/shared/config";
+import { clearByokLogs, getByokLogs } from "../../src/shared/byok-debug";
 import type { Config, ServiceConfig } from "../../src/shared/types";
 import type { TranslationService } from "../../src/background/services/base";
 import {
@@ -469,5 +470,85 @@ describe("background detectLanguage & analyzePageContext handlers", () => {
     });
     expect(missingUrl.subtitle.asrApiKey).toBe("");
     expect(missingUrl.subtitle.asrConfigured).toBe(false);
+  });
+
+  it("logs sanitized context pre-analysis timing and timeout without leaking page title or sample", async () => {
+    await clearByokLogs();
+    const secretTitle = "SECRET_PRIVATE_PAGE_TITLE";
+    const secretSample = "SECRET_PRIVATE_SAMPLE_CONTENT ActionMesh";
+
+    await handleAnalyzePageContext(
+      { title: secretTitle, sample: secretSample, to: "zh-CN" },
+      {
+        loadConfig: async () => ({
+          ...DEFAULT_CONFIG,
+          service: "openai",
+          services: {
+            ...DEFAULT_CONFIG.services,
+            openai: {
+              kind: "openai-compatible",
+              enabled: true,
+              apiKey: "sk-test-secret-1234567890abcdef",
+              model: "deepseek-chat",
+            },
+          },
+        }),
+        createService: () =>
+          ({
+            id: "openai",
+            completePrompt: async () =>
+              JSON.stringify({
+                summary: "Technical docs",
+                terms: [{ k: "ActionMesh", v: "动作网格" }],
+              }),
+          }) as unknown as TranslationService,
+      },
+    );
+
+    await handleAnalyzePageContext(
+      { title: `${secretTitle}_2`, sample: secretSample, to: "zh-CN" },
+      {
+        timeoutMs: 15,
+        loadConfig: async () => ({
+          ...DEFAULT_CONFIG,
+          service: "openai",
+          services: {
+            ...DEFAULT_CONFIG.services,
+            openai: {
+              kind: "openai-compatible",
+              enabled: true,
+              apiKey: "sk-test-secret-1234567890abcdef",
+              model: "deepseek-chat",
+            },
+          },
+        }),
+        createService: () =>
+          ({
+            id: "openai",
+            completePrompt: (_req: unknown, signal: AbortSignal) =>
+              new Promise<string>((_resolve, reject) => {
+                signal.addEventListener("abort", () =>
+                  reject(new Error("aborted")),
+                );
+              }),
+          }) as unknown as TranslationService,
+      },
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    const logs = await getByokLogs();
+    const ctxEntries = logs.entries.filter((entry) => entry.tag === "context");
+    expect(ctxEntries).toHaveLength(2);
+    expect(ctxEntries[0]?.level).toBe("info");
+    expect(ctxEntries[0]?.msg).toContain(
+      "preanalyze service=openai model=deepseek-chat",
+    );
+    expect(ctxEntries[0]?.msg).toContain("terms=1 ok=1");
+    expect(ctxEntries[1]?.level).toBe("warn");
+    expect(ctxEntries[1]?.msg).toContain("err=TIMEOUT");
+    const joined = ctxEntries.map((e) => e.msg).join("\n");
+    expect(joined).not.toContain(secretTitle);
+    expect(joined).not.toContain(secretSample);
+    expect(joined).not.toContain("sk-test-secret");
   });
 });

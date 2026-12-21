@@ -9,6 +9,7 @@ import {
   onConfigChange,
   saveConfig,
 } from "../shared/config";
+import { appendByokLog } from "../shared/byok-debug";
 import {
   ASSISTANT_PORT_NAME,
   type AssistantRequest,
@@ -923,6 +924,9 @@ export async function handleAnalyzePageContext(
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
+    const model = serviceConfig.model?.trim();
+    const modelPart = model ? ` model=${model}` : "";
     const assistantReq: AssistantRequest = {
       kind: "chat",
       service: serviceId,
@@ -944,14 +948,33 @@ export async function handleAnalyzePageContext(
         controller.signal,
       );
       recordAssistantServiceUsage(fastService, assistantReq);
+    } catch (error) {
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      const errCode = controller.signal.aborted
+        ? "TIMEOUT"
+        : error instanceof Error && "code" in error && typeof error.code === "string"
+          ? error.code
+          : "ERROR";
+      void appendByokLog(
+        "warn",
+        "context",
+        `preanalyze service=${serviceId}${modelPart} ms=${elapsedMs} err=${errCode}`,
+      ).catch(() => {});
+      return {};
     } finally {
       clearTimeout(timer);
     }
 
+    const elapsedMs = Math.max(0, Date.now() - startedAt);
     const parsed = parseAnalyzeContextJson(rawOutput);
     const hasContent = Boolean(
       parsed.summary || parsed.styleGuide || parsed.terms?.length,
     );
+    void appendByokLog(
+      elapsedMs >= 5_000 ? "warn" : "info",
+      "context",
+      `preanalyze service=${serviceId}${modelPart} ms=${elapsedMs} terms=${parsed.terms?.length ?? 0} ok=${hasContent ? 1 : 0}`,
+    ).catch(() => {});
     if (hasContent) {
       if (pageContextCache.size >= PAGE_CONTEXT_CACHE_LIMIT) {
         const oldestKey = pageContextCache.keys().next().value;

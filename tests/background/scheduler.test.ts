@@ -12,6 +12,7 @@ import {
   type ServiceTranslateResult,
   type TranslationService,
 } from "../../src/background/services/base";
+import { clearByokLogs, getByokLogs } from "../../src/shared/byok-debug";
 import type { TranslateRequest } from "../../src/shared/types";
 
 class FakeService implements TranslationService {
@@ -889,5 +890,174 @@ describe("TranslationScheduler", () => {
     );
 
     expect(messages[0]?.newTerms).toEqual([{ k: "Attention", v: "注意力机制" }]);
+  });
+
+  it("logs sanitized batch timings, retry, bisection, and fallback without leaking source text", async () => {
+    await clearByokLogs();
+    const secretSourceA = "PRIVATE_TWEET_ALPHA_DO_NOT_LOG";
+    const secretSourceB = "PRIVATE_TWEET_BETA_DO_NOT_LOG";
+    let callCount = 0;
+
+    const primary = new FakeService(
+      "primary-ai",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => {
+        callCount += 1;
+        // 1st attempt: transient rate limit -> triggers retry
+        if (callCount === 1) {
+          throw new TranslateError("rate_limit", "429 Too Many Requests", {
+            serviceId: "primary-ai",
+            retryable: true,
+          });
+        }
+        // 2nd attempt (2 items): malformed batch -> triggers bisection
+        if (texts.length === 2) {
+          throw new TranslateError("parse", "Missing [[p1]] marker", {
+            serviceId: "primary-ai",
+            retryable: false,
+          });
+        }
+        // Isolated single-item calls: A succeeds, B fails non-retryable -> triggers fallback
+        if (texts[0] === secretSourceA) {
+          return {
+            texts: ["译文A"],
+            usage: { inputTokens: 120, outputTokens: 45 },
+          };
+        }
+        throw new TranslateError("refused", "Safety filter", {
+          serviceId: "primary-ai",
+          retryable: false,
+        });
+      },
+    );
+    const fallback = new FakeService(
+      "fallback-mt",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 2 },
+      async ({ texts }) => ({
+        texts: texts.map(() => "兜底译文B"),
+      }),
+    );
+
+    const scheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [primary, fallback],
+      fallbackServices: { "primary-ai": "fallback-mt" },
+      retryDelayMs: 1,
+    });
+
+    await scheduler.translateParagraphs(
+      request({
+        serviceId: "primary-ai",
+        items: [
+          { id: "1", text: secretSourceA },
+          { id: "2", text: secretSourceB },
+        ],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const afterFirst = await getByokLogs();
+    const translateEntries = afterFirst.entries.filter(
+      (entry) => entry.tag === "translate",
+    );
+    const combined = translateEntries.map((entry) => entry.msg).join("\n");
+
+    expect(combined).toContain("batch scene=web service=primary-ai");
+    expect(combined).toContain("queue=");
+    expect(combined).toContain("api=");
+    expect(combined).toContain("tok=120/45");
+    expect(combined).toContain("retry scene=web service=primary-ai");
+    expect(combined).toContain("bisect scene=web service=primary-ai depth=1");
+    expect(combined).toContain("fallback scene=web from=primary-ai to=fallback-mt");
+    expect(combined).toContain("fallback=1");
+    expect(combined).not.toContain(secretSourceA);
+    expect(combined).not.toContain(secretSourceB);
+    expect(combined).not.toContain("译文A");
+
+    // Cache-only translation must NOT emit new network timing logs.
+    await clearByokLogs();
+    await scheduler.translateParagraphs(
+      request({
+        serviceId: "primary-ai",
+        items: [{ id: "3", text: secretSourceA }],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const afterCacheHit = await getByokLogs();
+    expect(
+      afterCacheHit.entries.filter((entry) => entry.tag === "translate"),
+    ).toHaveLength(0);
+
+    // Same-text suspect fallback reports SAME_TEXT, and unsupported-pair promotion marks fallback=1.
+    await clearByokLogs();
+    const sameTextPrimary = new FakeService(
+      "same-primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 1 },
+      async ({ texts }) => ({ texts }),
+    );
+    const sameTextFallback = new FakeService(
+      "same-fallback",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 1 },
+      async ({ texts }) => ({ texts: texts.map(() => "真正翻译") }),
+    );
+    const sameScheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [sameTextPrimary, sameTextFallback],
+      fallbackServices: { "same-primary": "same-fallback" },
+    });
+    await sameScheduler.translateParagraphs(
+      request({
+        serviceId: "same-primary",
+        items: [{ id: "s1", text: "Unchanged English paragraph" }],
+      }),
+    );
+
+    const unsupportedPrimary = new FakeService(
+      "pair-primary",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 1 },
+      async ({ texts }) => ({ texts }),
+    );
+    unsupportedPrimary.supportsPair = () => false;
+    const promotedFallback = new FakeService(
+      "pair-fallback",
+      10,
+      1000,
+      { rps: 10_000, concurrency: 1 },
+      async ({ texts }) => ({ texts: texts.map(() => "语种兜底译文") }),
+    );
+    const pairScheduler = new TranslationScheduler({
+      cache: memoryCache(),
+      services: [unsupportedPrimary, promotedFallback],
+      fallbackServices: { "pair-primary": "pair-fallback" },
+    });
+    await pairScheduler.translateParagraphs(
+      request({
+        serviceId: "pair-primary",
+        items: [{ id: "p1", text: "Unsupported pair text" }],
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    const extraLogs = (await getByokLogs()).entries
+      .filter((entry) => entry.tag === "translate")
+      .map((entry) => entry.msg)
+      .join("\n");
+    expect(extraLogs).toContain(
+      "fallback scene=web from=same-primary to=same-fallback items=1 codes=SAME_TEXT",
+    );
+    expect(extraLogs).toContain(
+      "fallback scene=web from=pair-primary to=pair-fallback items=1 codes=UNSUPPORTED_PAIR",
+    );
+    expect(extraLogs).toContain("batch scene=web service=pair-fallback");
+    expect(extraLogs).toContain("fallback=1");
   });
 });

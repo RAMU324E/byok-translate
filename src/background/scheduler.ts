@@ -14,6 +14,7 @@ import type {
   TranslationContext,
 } from "../shared/types";
 import { loadConfig } from "../shared/config";
+import { appendByokLog } from "../shared/byok-debug";
 import { filterGlossaryForTexts } from "../content/controller/page-context";
 import { translationCache, type TranslationCacheKey } from "./cache";
 import type { TranslationCache } from "./cache";
@@ -39,6 +40,48 @@ const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_RETRY_ATTEMPTS = 2;
 const MAX_BISECTION_DEPTH = 5;
 const MAX_BISECTION_BUDGET = 24;
+const SLOW_TRANSLATE_LOG_MS = 15_000;
+
+function logTranslateEvent(
+  level: "info" | "warn" | "error",
+  msg: string,
+): void {
+  void appendByokLog(level, "translate", msg).catch(() => {});
+}
+
+function summarizeErrorCodes(errors: Iterable<unknown>): string {
+  const codes = new Set<string>();
+  for (const err of errors) {
+    if (!err) continue;
+    codes.add(getErrorCode(err) ?? "UNKNOWN");
+  }
+  return codes.size ? [...codes].join(",") : "UNKNOWN";
+}
+
+function summarizeUnresolvedReasons(entries: Iterable<UnresolvedItem>): string {
+  const codes = new Set<string>();
+  for (const entry of entries) {
+    if (entry.error) {
+      codes.add(getErrorCode(entry.error) ?? "UNKNOWN");
+    } else if (entry.sameText !== undefined) {
+      codes.add("SAME_TEXT");
+    }
+  }
+  return codes.size ? [...codes].join(",") : "UNKNOWN";
+}
+
+function describeServiceMeta(
+  serviceId: string,
+  config?: ServiceConfig,
+): string {
+  const parts = [`service=${serviceId}`];
+  const model = config?.model?.trim();
+  if (model) parts.push(`model=${model}`);
+  if (config?.reasoningEffort && config.reasoningEffort !== "default") {
+    parts.push(`effort=${config.reasoningEffort}`);
+  }
+  return parts.join(" ");
+}
 
 const AI_SERVICE_KINDS = new Set<ServiceKind>([
   "openai-compatible",
@@ -565,6 +608,7 @@ export class TranslationScheduler {
       let { primary, primaryConfig, fallback, fallbackConfig } =
         await this.resolveServices(request.serviceId, loadedConfig);
       const requestedServiceId = primary.id;
+      let promotedFromFallback = false;
       if (!supports(primary)) {
         if (!supports(fallback)) {
           throw new TranslateError(
@@ -577,6 +621,7 @@ export class TranslationScheduler {
         primaryConfig = fallbackConfig;
         fallback = undefined;
         fallbackConfig = undefined;
+        promotedFromFallback = true;
       } else if (!supports(fallback)) {
         fallback = undefined;
         fallbackConfig = undefined;
@@ -637,6 +682,12 @@ export class TranslationScheduler {
         primary.maxBatchSize,
         primary.maxBatchChars,
       );
+      if (promotedFromFallback && orderedMisses.length > 0) {
+        logTranslateEvent(
+          "warn",
+          `fallback scene=${usageScene} from=${requestedServiceId} to=${primary.id} items=${orderedMisses.length} codes=UNSUPPORTED_PAIR`,
+        );
+      }
 
       const isAiPrimary = primaryConfig
         ? AI_SERVICE_KINDS.has(primaryConfig.kind)
@@ -726,6 +777,9 @@ export class TranslationScheduler {
                 maxRetries: depth === 0 ? MAX_RETRY_ATTEMPTS : 1,
                 skipTimeoutRetry: depth > 0,
                 extractTerms: isAiPrimary && aiContextEnhancement,
+                serviceConfig: primaryConfig,
+                depth,
+                isFallback: promotedFromFallback,
               },
             );
             if (controller.signal.aborted) throw cancellationError(primary.id);
@@ -811,6 +865,10 @@ export class TranslationScheduler {
                   .flatMap((text) =>
                     failedByText.get(text)!.map((entry) => entry.item),
                   );
+                logTranslateEvent(
+                  "warn",
+                  `bisect scene=${usageScene} service=${primary.id} depth=${depth + 1} failed=${failedUniqueTexts.length} split=${left.length}+${right.length} codes=${summarizeErrorCodes(bisectableFailed.map((entry) => entry.error))}`,
+                );
                 await Promise.all([
                   runPrimarySlice(left, depth + 1),
                   runPrimarySlice(right, depth + 1),
@@ -834,6 +892,10 @@ export class TranslationScheduler {
               budget.remaining >= 1
             ) {
               budget.remaining -= 1;
+              logTranslateEvent(
+                "warn",
+                `isolate scene=${usageScene} service=${primary.id} depth=${depth + 1} items=${bisectableFailed.length} codes=${summarizeErrorCodes(bisectableFailed.map((entry) => entry.error))}`,
+              );
               await runPrimarySlice(
                 bisectableFailed.map((entry) => entry.item),
                 depth + 1,
@@ -855,6 +917,10 @@ export class TranslationScheduler {
           if (!unresolved.length) return;
 
           if (fallback) {
+            logTranslateEvent(
+              "warn",
+              `fallback scene=${usageScene} from=${primary.id} to=${fallback.id} items=${unresolved.length} codes=${summarizeUnresolvedReasons(unresolved)}`,
+            );
             const isolated = unresolved.filter((entry) => entry.isolate);
             const grouped = unresolved.filter((entry) => !entry.isolate);
 
@@ -887,6 +953,8 @@ export class TranslationScheduler {
                   {
                     maxRetries: MAX_RETRY_ATTEMPTS,
                     extractTerms: isAiFallback && aiContextEnhancement,
+                    serviceConfig: fallbackConfig,
+                    isFallback: true,
                   },
                 );
                 if (controller.signal.aborted) {
@@ -1052,10 +1120,15 @@ export class TranslationScheduler {
       maxRetries?: number;
       skipTimeoutRetry?: boolean;
       extractTerms?: boolean;
+      serviceConfig?: ServiceConfig;
+      depth?: number;
+      isFallback?: boolean;
     } = {},
   ): Promise<BatchExecutionResult> {
     const usageScene = inferUsageScene(request.scene, request.requestId);
     const maxRetries = options.maxRetries ?? MAX_RETRY_ATTEMPTS;
+    const serviceMeta = describeServiceMeta(service.id, options.serviceConfig);
+    const depth = options.depth ?? 0;
     const collectedTerms: GlossaryEntry[] = [];
     const seenTermKeys = new Set<string>();
 
@@ -1069,7 +1142,10 @@ export class TranslationScheduler {
       }
     };
 
-    const call = async (callTexts: string[]): Promise<BatchValue[]> => {
+    const call = async (
+      callTexts: string[],
+      attempt: number,
+    ): Promise<BatchValue[]> => {
       // Deduplicate identical strings within one batch so each unique text is translated once.
       const uniqueTexts: string[] = [];
       const uniqueIndexByText = new Map<string, number>();
@@ -1084,6 +1160,7 @@ export class TranslationScheduler {
         mapping.push(uniqueIndex);
       }
 
+      const chars = uniqueTexts.reduce((sum, text) => sum + text.length, 0);
       const filteredGlossary = filterGlossaryForTexts(
         request.glossary,
         uniqueTexts,
@@ -1098,17 +1175,25 @@ export class TranslationScheduler {
         ...(options.extractTerms ? { extractTerms: true } : {}),
       };
 
+      const enqueuedAt = Date.now();
+      let startedAt = enqueuedAt;
       try {
         const result = (await this.queueFor(service).enqueue(
-          () =>
-            service.translate(translatePayload, signal, {
+          () => {
+            startedAt = Date.now();
+            return service.translate(translatePayload, signal, {
               onPartial: request.onPartial
                 ? (text) => request.onPartial?.(service.id, text)
                 : undefined,
-            }),
+            });
+          },
           priority,
           signal,
         )) as AiBatchTranslateResult;
+        const finishedAt = Date.now();
+        const queueMs = Math.max(0, startedAt - enqueuedAt);
+        const apiMs = Math.max(0, finishedAt - startedAt);
+        const totalMs = Math.max(0, finishedAt - enqueuedAt);
         if (result.usage) {
           const cachedTokens = (
             result.usage as { cachedTokens?: number }
@@ -1125,14 +1210,61 @@ export class TranslationScheduler {
         collectTerms(result.newTerms);
         if (signal.aborted) throw cancellationError(service.id);
         const unpacked = unpackResult(result, uniqueTexts.length, service.id);
+        const failedValues = unpacked.filter((entry) => entry.error);
+        const parts = [
+          `batch scene=${usageScene}`,
+          serviceMeta,
+          `items=${callTexts.length}/${uniqueTexts.length}`,
+          `chars=${chars}`,
+          `queue=${queueMs}ms`,
+          `api=${apiMs}ms`,
+          `total=${totalMs}ms`,
+        ];
+        if (result.usage) {
+          parts.push(
+            `tok=${result.usage.inputTokens ?? 0}/${result.usage.outputTokens ?? 0}`,
+          );
+        }
+        if (depth > 0) parts.push(`depth=${depth}`);
+        if (attempt > 0) parts.push(`attempt=${attempt}`);
+        if (options.isFallback) parts.push("fallback=1");
+        if (failedValues.length > 0) {
+          parts.push(
+            `failed=${failedValues.length} codes=${summarizeErrorCodes(failedValues.map((entry) => entry.error))}`,
+          );
+        }
+        logTranslateEvent(
+          failedValues.length > 0 || totalMs >= SLOW_TRANSLATE_LOG_MS
+            ? "warn"
+            : "info",
+          parts.join(" "),
+        );
         return mapping.map((uniqueIndex) => unpacked[uniqueIndex]!);
       } catch (error) {
         if (signal.aborted) throw cancellationError(service.id);
+        const finishedAt = Date.now();
+        const queueMs = Math.max(0, startedAt - enqueuedAt);
+        const apiMs = Math.max(0, finishedAt - startedAt);
+        const totalMs = Math.max(0, finishedAt - enqueuedAt);
+        const parts = [
+          `batch scene=${usageScene}`,
+          serviceMeta,
+          `items=${callTexts.length}/${uniqueTexts.length}`,
+          `chars=${chars}`,
+          `queue=${queueMs}ms`,
+          `api=${apiMs}ms`,
+          `total=${totalMs}ms`,
+          `err=${getErrorCode(error) ?? "UNKNOWN"}`,
+        ];
+        if (depth > 0) parts.push(`depth=${depth}`);
+        if (attempt > 0) parts.push(`attempt=${attempt}`);
+        if (options.isFallback) parts.push("fallback=1");
+        logTranslateEvent("warn", parts.join(" "));
         return callTexts.map(() => ({ error }));
       }
     };
 
-    let merged = await call(texts);
+    let merged = await call(texts, 0);
     for (let attempt = 0; attempt < maxRetries; attempt += 1) {
       const retryIndexes = merged
         .map((value, index) => {
@@ -1153,8 +1285,15 @@ export class TranslationScheduler {
         attempt,
         this.retryDelayMs,
       );
+      logTranslateEvent(
+        "warn",
+        `retry scene=${usageScene} service=${service.id} attempt=${attempt + 1}/${maxRetries} items=${retryIndexes.length} delay=${delayMs}ms codes=${summarizeErrorCodes(retryIndexes.map((index) => merged[index]!.error))}`,
+      );
       await abortableDelay(delayMs, signal);
-      const retried = await call(retryIndexes.map((index) => texts[index]!));
+      const retried = await call(
+        retryIndexes.map((index) => texts[index]!),
+        attempt + 1,
+      );
       merged = [...merged];
       retryIndexes.forEach((originalIndex, retryIndex) => {
         merged[originalIndex] = retried[retryIndex]!;
