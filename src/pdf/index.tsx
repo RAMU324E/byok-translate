@@ -32,7 +32,11 @@ import {
 } from "./i18n";
 import { PdfPageView } from "./page";
 import { PdfTranslationClient } from "./translation";
-import type { PdfTranslationState, PositionedPdfParagraph } from "./types";
+import type {
+  PdfBoundingBox,
+  PdfTranslationState,
+  PositionedPdfParagraph,
+} from "./types";
 import { normalizePdfUrl, pdfUrlFromLocation } from "./url";
 import "../content/render/themes.css";
 import "./styles.css";
@@ -61,8 +65,12 @@ export function PdfReader(): preact.JSX.Element {
   const [service, setService] = useState("google");
   const [target, setTarget] = useState<LangCode>("zh-CN");
   const [mode, setMode] = useState<TranslationMode>("dual");
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const [theme, setTheme] = useState("none");
   const [zoom, setZoom] = useState(1);
+  const manualZoomRef = useRef(false);
+  const [fontScale, setFontScale] = useState(1);
   const [currentPage, setCurrentPage] = useState(1);
   const [eager, setEager] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -73,6 +81,7 @@ export function PdfReader(): preact.JSX.Element {
     new Map<number, PositionedPdfParagraph[]>(),
   );
   const pageParagraphsRef = useRef(pageParagraphs);
+  const pageObstaclesRef = useRef(new Map<number, PdfBoundingBox[]>());
   const [translations, setTranslations] = useState(
     new Map<string, PdfTranslationState>(),
   );
@@ -194,6 +203,7 @@ export function PdfReader(): preact.JSX.Element {
     setCurrentPage(1);
     setPageParagraphs(new Map());
     pageParagraphsRef.current = new Map();
+    pageObstaclesRef.current = new Map();
     setTranslations(new Map());
     requestedRef.current.clear();
     translatorRef.current?.cancelAll();
@@ -212,6 +222,24 @@ export function PdfReader(): preact.JSX.Element {
       setFilename(name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`);
       setDocumentId((value) => value + 1);
       setStatus(undefined);
+
+      // Fit initial zoom to the active display mode unless the user already zoomed manually.
+      if (!manualZoomRef.current && typeof window !== "undefined") {
+        try {
+          const firstPage = await nextDocument.getPage(1);
+          const baseWidth = firstPage.getViewport({ scale: 1 }).width;
+          if (baseWidth > 0) {
+            const available = Math.max(320, window.innerWidth - 72);
+            const isDualDesktop = modeRef.current === "dual" && window.innerWidth > 980;
+            const targetWidth = isDualDesktop ? baseWidth * 2 + 18 : baseWidth;
+            const fitted = Math.min(1, available / targetWidth);
+            const stepped = Math.max(0.5, Math.floor(fitted * 20) / 20);
+            setZoom(stepped);
+          }
+        } catch {
+          // Keep current zoom if page 1 sizing fails.
+        }
+      }
     } catch (cause) {
       if (sequence !== loadSequence.current) return;
       setDocument(undefined);
@@ -223,10 +251,18 @@ export function PdfReader(): preact.JSX.Element {
   }, []);
 
   const onPageReady = useCallback(
-    (pageNumber: number, paragraphs: PositionedPdfParagraph[]) => {
+    (
+      pageNumber: number,
+      paragraphs: PositionedPdfParagraph[],
+      obstacles: PdfBoundingBox[],
+    ) => {
       pageParagraphsRef.current = new Map(pageParagraphsRef.current).set(
         pageNumber,
         paragraphs,
+      );
+      pageObstaclesRef.current = new Map(pageObstaclesRef.current).set(
+        pageNumber,
+        obstacles,
       );
       setPageParagraphs(pageParagraphsRef.current);
       const settings = settingsRef.current;
@@ -324,28 +360,45 @@ export function PdfReader(): preact.JSX.Element {
     if (!document || !originalBytes) return;
     setEager(true);
     const allParagraphs = Array.from(pageParagraphs.values()).flat();
-    const translatedEntries = allParagraphs
-      .map((paragraph) => ({
-        ...paragraph,
-        translation: translations.get(paragraph.id)?.text ?? "",
-      }))
-      .filter((paragraph) => paragraph.translation.trim().length > 0);
-    if (!translatedEntries.length) {
+    // Pass all paragraphs (even untranslated ones) so export collision avoidance preserves their space.
+    const exportEntries = allParagraphs.map((paragraph) => ({
+      ...paragraph,
+      translation: translations.get(paragraph.id)?.text ?? "",
+    }));
+    const hasAnyTranslated = exportEntries.some(
+      (entry) => entry.translation.trim().length > 0,
+    );
+    if (!hasAnyTranslated) {
       translateAll();
       setStatus({ kind: "info", text: pdfT("exportWait") });
       return;
     }
 
-    setStatus({ kind: "info", text: pdfT("exporting") });
+    const isTranslationOnly = mode === "translation";
+    setStatus({
+      kind: "info",
+      text: pdfT(isTranslationOnly ? "exportingTranslated" : "exporting"),
+    });
     try {
       const { downloadPdf, exportBilingualPdf } = await import("./export");
-      const bytes = await exportBilingualPdf(originalBytes, translatedEntries);
-      downloadPdf(bytes, bilingualFilename(filename));
-      setStatus({ kind: "success", text: pdfT("exportReady") });
+      const bytes = await exportBilingualPdf(
+        originalBytes,
+        exportEntries,
+        undefined,
+        { mode, fontScale, obstaclesByPage: pageObstaclesRef.current },
+      );
+      downloadPdf(bytes, bilingualFilename(filename, mode));
+      setStatus({
+        kind: "success",
+        text: pdfT(isTranslationOnly ? "exportReadyTranslated" : "exportReady"),
+      });
     } catch (cause) {
       setStatus({
         kind: "error",
-        text: pdfT("exportFailed", { message: errorMessage(cause) }),
+        text: pdfT(
+          isTranslationOnly ? "exportFailedTranslated" : "exportFailed",
+          { message: errorMessage(cause) },
+        ),
       });
     }
   };
@@ -354,20 +407,10 @@ export function PdfReader(): preact.JSX.Element {
     if (!document || !Number.isFinite(page) || page < 1) return;
     const next = Math.min(document.numPages, Math.max(1, Math.round(page)));
     setCurrentPage(next);
-    document
-      .getPage(next)
-      .then((pdfPage) => {
-        const viewport = pdfPage.getViewport({ scale: zoom });
-        const element = documentRef.current
-          ? globalThis.document.getElementById(`pdf-page-${next}`)
-          : undefined;
-        element?.scrollIntoView({ behavior: "smooth", block: "start" });
-        if (element) {
-          element.style.width = `${viewport.width}px`;
-          element.style.minHeight = `${viewport.height}px`;
-        }
-      })
-      .catch(console.error);
+    const element = documentRef.current
+      ? globalThis.document.getElementById(`pdf-page-${next}`)
+      : undefined;
+    element?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const showStatusBanner = Boolean(status || document);
@@ -484,7 +527,12 @@ export function PdfReader(): preact.JSX.Element {
               class="pdf-pill-btn"
               aria-label={pdfT("zoomOut")}
               disabled={!document || zoom <= 0.5}
-              onClick={() => setZoom((value) => Math.max(0.5, value - 0.25))}
+              onClick={() => {
+                manualZoomRef.current = true;
+                setZoom((value) =>
+                  Math.max(0.5, Math.round((value - 0.15) * 100) / 100),
+                );
+              }}
             >
               −
             </button>
@@ -494,9 +542,46 @@ export function PdfReader(): preact.JSX.Element {
               class="pdf-pill-btn"
               aria-label={pdfT("zoomIn")}
               disabled={!document || zoom >= 2.5}
-              onClick={() => setZoom((value) => Math.min(2.5, value + 0.25))}
+              onClick={() => {
+                manualZoomRef.current = true;
+                setZoom((value) =>
+                  Math.min(2.5, Math.round((value + 0.15) * 100) / 100),
+                );
+              }}
             >
               +
+            </button>
+          </div>
+
+          <div class="pdf-pill-group pdf-font-pill">
+            <button
+              type="button"
+              class="pdf-pill-btn pdf-font-btn"
+              aria-label={pdfT("fontSmaller")}
+              title={pdfT("fontSmaller")}
+              disabled={!document || fontScale <= 0.8}
+              onClick={() =>
+                setFontScale((value) =>
+                  Math.max(0.8, Math.round((value - 0.1) * 100) / 100),
+                )
+              }
+            >
+              A−
+            </button>
+            <span class="pdf-zoom-value">{Math.round(fontScale * 100)}%</span>
+            <button
+              type="button"
+              class="pdf-pill-btn pdf-font-btn"
+              aria-label={pdfT("fontLarger")}
+              title={pdfT("fontLarger")}
+              disabled={!document || fontScale >= 1.4}
+              onClick={() =>
+                setFontScale((value) =>
+                  Math.min(1.4, Math.round((value + 0.1) * 100) / 100),
+                )
+              }
+            >
+              A+
             </button>
           </div>
 
@@ -568,7 +653,7 @@ export function PdfReader(): preact.JSX.Element {
             disabled={!document}
             onClick={() => void download()}
           >
-            {pdfT("download")}
+            {pdfT(mode === "translation" ? "downloadTranslated" : "download")}
           </button>
         </div>
       </header>
@@ -601,6 +686,8 @@ export function PdfReader(): preact.JSX.Element {
               documentId={documentId}
               pageNumber={index + 1}
               zoom={zoom}
+              fontScale={fontScale}
+              fontFamily={sanitizePdfFontFamily(config?.font)}
               eager={eager}
               mode={mode}
               theme={theme}
@@ -732,8 +819,15 @@ function filenameFromUrl(value: string): string {
   );
 }
 
-function bilingualFilename(value: string): string {
-  return value.replace(/\.pdf$/iu, "") + ".bilingual.pdf";
+function bilingualFilename(value: string, mode: TranslationMode = "dual"): string {
+  const suffix = mode === "translation" ? ".translated.pdf" : ".bilingual.pdf";
+  return value.replace(/\.pdf$/iu, "") + suffix;
+}
+
+function sanitizePdfFontFamily(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/[;{}\r\n\\]/gu, "").trim();
+  return cleaned || undefined;
 }
 
 function errorMessage(value: unknown): string {

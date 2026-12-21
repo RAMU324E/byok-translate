@@ -142,4 +142,54 @@ describe("extractPdfParagraphs", () => {
     const at2x = extractPdfParagraphs(content(items), viewport2x);
     expect(at2x.map((p) => p.text)).toEqual(at1x.map((p) => p.text));
   });
+
+  it("filters standalone page numbers, bare domains, and unambiguous footnote markers while preserving numeric superscripts like units", () => {
+    const paragraphs = extractPdfParagraphs(
+      content([
+        item("First line of body paragraph mentioning updates.", 72, 600, 220, {
+          size: 11,
+          hasEOL: false,
+        }),
+        // Tiny 6.5pt superscript "1" right after sentence punctuation -> footnote reference
+        item("1", 293, 604, 3, { size: 6.5, hasEOL: false }),
+        item("which continues smoothly on the next line.", 72, 585, 320, { size: 11 }),
+        // Scientific unit exponent and isotope prefix MUST be preserved
+        item("The area is 12 m", 72, 520, 92, { size: 12, hasEOL: false }),
+        item("2", 164, 525, 4, { size: 7, hasEOL: false }),
+        item("per person.", 170, 520, 62, { size: 12 }),
+        item("14", 72, 475, 7, { size: 7, hasEOL: false }),
+        item("C dating measures sample age.", 79, 470, 170, { size: 12 }),
+        item("anthropic.com", 72, 100, 80, { size: 10 }),
+        item("2", 504, 50, 6, { size: 9 }),
+      ]),
+      viewport,
+    );
+
+    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs[0]?.text).toBe(
+      "First line of body paragraph mentioning updates. which continues smoothly on the next line.",
+    );
+    expect(paragraphs[1]?.text).toBe("The area is 12 m2 per person.");
+    expect(paragraphs[2]?.text).toBe("14C dating measures sample age.");
+  });
+
+  it("keeps table-of-contents entries separated from right-aligned page numbers", () => {
+    const paragraphs = extractPdfParagraphs(
+      content([
+        item("Executive summary", 72, 700, 105, { size: 11, hasEOL: false }),
+        item("2", 534, 700, 6, { size: 11 }),
+        item("1 Introduction", 72, 683, 75, { size: 11, hasEOL: false }),
+        item("11", 531, 683, 9, { size: 11 }),
+        item("1.1 Training data and process", 90, 666, 146, { size: 11, hasEOL: false }),
+        item("11", 531, 666, 9, { size: 11 }),
+      ]),
+      viewport,
+    );
+
+    expect(paragraphs.map((p) => p.text)).toEqual([
+      "Executive summary",
+      "1 Introduction",
+      "1.1 Training data and process",
+    ]);
+  });
 });
