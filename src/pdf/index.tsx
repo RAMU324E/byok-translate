@@ -70,6 +70,11 @@ export function PdfReader(): preact.JSX.Element {
   const [theme, setTheme] = useState("none");
   const [zoom, setZoom] = useState(1);
   const manualZoomRef = useRef(false);
+  const [defaultPageSize, setDefaultPageSize] = useState<{
+    width: number;
+    height: number;
+  }>({ width: 612, height: 792 });
+  const basePageWidthRef = useRef<number>();
   const [fontScale, setFontScale] = useState(1);
   const [currentPage, setCurrentPage] = useState(1);
   const [eager, setEager] = useState(false);
@@ -223,18 +228,18 @@ export function PdfReader(): preact.JSX.Element {
       setDocumentId((value) => value + 1);
       setStatus(undefined);
 
-      // Fit initial zoom to the active display mode unless the user already zoomed manually.
-      if (!manualZoomRef.current && typeof window !== "undefined") {
+      // Fit initial zoom to the active display mode and seed placeholders from page 1 dimensions.
+      if (typeof window !== "undefined") {
         try {
           const firstPage = await nextDocument.getPage(1);
-          const baseWidth = firstPage.getViewport({ scale: 1 }).width;
-          if (baseWidth > 0) {
-            const available = Math.max(320, window.innerWidth - 72);
-            const isDualDesktop = modeRef.current === "dual" && window.innerWidth > 980;
-            const targetWidth = isDualDesktop ? baseWidth * 2 + 18 : baseWidth;
-            const fitted = Math.min(1, available / targetWidth);
-            const stepped = Math.max(0.5, Math.floor(fitted * 20) / 20);
-            setZoom(stepped);
+          const unitVp = firstPage.getViewport({ scale: 1 });
+          const baseWidth = unitVp.width;
+          if (baseWidth > 0 && unitVp.height > 0) {
+            basePageWidthRef.current = baseWidth;
+            setDefaultPageSize({ width: baseWidth, height: unitVp.height });
+            if (!manualZoomRef.current) {
+              setZoom(computeAutoZoom(baseWidth, window.innerWidth, modeRef.current));
+            }
           }
         } catch {
           // Keep current zoom if page 1 sizing fails.
@@ -248,6 +253,31 @@ export function PdfReader(): preact.JSX.Element {
         text: pdfT("loadFailed", { message: errorMessage(cause) }),
       });
     }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const handleResize = (): void => {
+      if (manualZoomRef.current || !basePageWidthRef.current) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!manualZoomRef.current && basePageWidthRef.current) {
+          setZoom(
+            computeAutoZoom(
+              basePageWidthRef.current,
+              window.innerWidth,
+              modeRef.current,
+            ),
+          );
+        }
+      }, 120);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const onPageReady = useCallback(
@@ -526,11 +556,11 @@ export function PdfReader(): preact.JSX.Element {
               type="button"
               class="pdf-pill-btn"
               aria-label={pdfT("zoomOut")}
-              disabled={!document || zoom <= 0.5}
+              disabled={!document || zoom <= 0.2}
               onClick={() => {
                 manualZoomRef.current = true;
                 setZoom((value) =>
-                  Math.max(0.5, Math.round((value - 0.15) * 100) / 100),
+                  Math.max(0.2, Math.round((value - 0.1) * 100) / 100),
                 );
               }}
             >
@@ -545,7 +575,7 @@ export function PdfReader(): preact.JSX.Element {
               onClick={() => {
                 manualZoomRef.current = true;
                 setZoom((value) =>
-                  Math.min(2.5, Math.round((value + 0.15) * 100) / 100),
+                  Math.min(2.5, Math.round((value + 0.1) * 100) / 100),
                 );
               }}
             >
@@ -685,6 +715,7 @@ export function PdfReader(): preact.JSX.Element {
               document={document}
               documentId={documentId}
               pageNumber={index + 1}
+              defaultSize={defaultPageSize}
               zoom={zoom}
               fontScale={fontScale}
               fontFamily={sanitizePdfFontFamily(config?.font)}
@@ -822,6 +853,19 @@ function filenameFromUrl(value: string): string {
 function bilingualFilename(value: string, mode: TranslationMode = "dual"): string {
   const suffix = mode === "translation" ? ".translated.pdf" : ".bilingual.pdf";
   return value.replace(/\.pdf$/iu, "") + suffix;
+}
+
+function computeAutoZoom(
+  baseWidth: number,
+  viewportWidth: number,
+  activeMode: TranslationMode,
+): number {
+  const horizontalMargin = viewportWidth <= 680 ? 16 : 72;
+  const available = Math.max(240, viewportWidth - horizontalMargin);
+  const isDualDesktop = activeMode === "dual" && viewportWidth > 980;
+  const targetWidth = isDualDesktop ? baseWidth * 2 + 18 : baseWidth;
+  const fitted = Math.min(1, available / targetWidth);
+  return Math.max(0.2, Math.floor(fitted * 20) / 20);
 }
 
 function sanitizePdfFontFamily(raw?: string): string | undefined {

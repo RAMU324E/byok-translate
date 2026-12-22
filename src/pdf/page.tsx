@@ -27,6 +27,7 @@ interface PdfPageViewProps {
   document: PDFDocumentProxy;
   documentId: number;
   pageNumber: number;
+  defaultSize?: PageSize;
   zoom: number;
   fontScale: number;
   fontFamily?: string;
@@ -56,7 +57,9 @@ interface TranslationOverlayBoxProps {
   fontScale: number;
   safeTheme: string;
   hovered: boolean;
+  expanded: boolean;
   onHoverChange: (id: string | null) => void;
+  onToggleExpand: (id: string) => void;
 }
 
 function TranslationOverlayBox({
@@ -68,7 +71,9 @@ function TranslationOverlayBox({
   fontScale,
   safeTheme,
   hovered,
+  expanded,
   onHoverChange,
+  onToggleExpand,
 }: TranslationOverlayBoxProps): preact.JSX.Element | null {
   const boxRef = useRef<HTMLDivElement>(null);
   const [domClipped, setDomClipped] = useState(false);
@@ -111,7 +116,7 @@ function TranslationOverlayBox({
     const maxH = layout.maxHeight;
     let fontSize = fitted.fontSize;
     let lineHeight = fitted.lineHeight;
-    const minFontSize = Math.max(7.2, Math.min(fontSize, paragraph.fontSize * 0.58));
+    const minFontSize = Math.max(5.5, Math.min(fontSize, paragraph.fontSize * 0.72));
 
     el.style.setProperty("--pdf-fit-font-size", `${fontSize}px`);
     el.style.setProperty("--pdf-fit-line-height", String(lineHeight));
@@ -133,6 +138,7 @@ function TranslationOverlayBox({
   if (!displayText && !isLoading) return null;
 
   const isClipped = domClipped || fitted.clipped;
+  const isOpen = (hovered || expanded) && isClipped;
   const usesInnerSpan = safeTheme === "marker" || safeTheme === "highlight";
 
   return (
@@ -141,19 +147,25 @@ function TranslationOverlayBox({
       class={`pdf-translation${isHeading ? " pdf-translation-heading" : ""}${isProse ? " pdf-translation-prose" : ""}${isLoading ? " pdf-translation-loading" : ""}${isError ? " pdf-translation-error" : ""}${isClipped ? " pdf-translation-clipped" : ""}`}
       data-paragraph-id={paragraph.id}
       data-hovered={hovered ? "true" : undefined}
+      data-expanded={isOpen ? "true" : undefined}
       data-clipped={isClipped ? "true" : undefined}
       style={{
         left: `${layout.maskLeft}px`,
         top: `${layout.maskTop}px`,
         width: `${layout.maskWidth}px`,
         minHeight: `${layout.maskHeight}px`,
-        maxHeight: hovered && isClipped ? undefined : `${layout.maxHeight}px`,
+        maxHeight: isOpen ? undefined : `${layout.maxHeight}px`,
         "--pdf-fit-font-size": `${fitted.fontSize}px`,
         "--pdf-fit-line-height": String(fitted.lineHeight),
       }}
       title={translation?.error}
-      onMouseEnter={() => onHoverChange(paragraph.id)}
-      onMouseLeave={() => onHoverChange(null)}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "touch") onHoverChange(paragraph.id);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") onHoverChange(null);
+      }}
+      onClick={isClipped ? () => onToggleExpand(paragraph.id) : undefined}
     >
       <span
         class={`pdf-translation-content imt-target imt-theme-${safeTheme}${isLoading ? " imt-loading" : ""}${isError ? " imt-error" : ""}`}
@@ -174,6 +186,7 @@ export function PdfPageView({
   document,
   documentId,
   pageNumber,
+  defaultSize,
   zoom,
   fontScale,
   fontFamily,
@@ -198,15 +211,45 @@ export function PdfPageView({
   }>();
   const [visible, setVisible] = useState(false);
   const [nearViewport, setNearViewport] = useState(false);
-  const [size, setSize] = useState<PageSize>({
-    width: 612 * zoom,
-    height: 792 * zoom,
-  });
+  // Seed unvisited placeholders from page 1 dimensions; once this page loads, pin its own 1x dimensions.
+  const [measuredBaseSize, setMeasuredBaseSize] = useState<PageSize | null>(
+    null,
+  );
+  const effectiveBaseSize = measuredBaseSize ?? defaultSize ?? {
+    width: 612,
+    height: 792,
+  };
+  const size = useMemo(
+    () => ({
+      width: effectiveBaseSize.width * zoom,
+      height: effectiveBaseSize.height * zoom,
+    }),
+    [effectiveBaseSize.height, effectiveBaseSize.width, zoom],
+  );
   const [paragraphs, setParagraphs] = useState<PositionedPdfParagraph[]>([]);
   const [obstacles, setObstacles] = useState<PdfBoundingBox[]>([]);
   const [extracted, setExtracted] = useState(false);
   const [error, setError] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const toggleExpand = useCallback((id: string) => {
+    setExpandedId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const releaseCanvases = useCallback(() => {
+    canvasRenderedRef.current = false;
+    const mainCanvas = canvasRef.current;
+    if (mainCanvas && (mainCanvas.width !== 0 || mainCanvas.height !== 0)) {
+      mainCanvas.width = 0;
+      mainCanvas.height = 0;
+    }
+    const mirror = mirrorCanvasRef.current;
+    if (mirror && (mirror.width !== 0 || mirror.height !== 0)) {
+      mirror.width = 0;
+      mirror.height = 0;
+    }
+  }, []);
 
   const releaseMirrorCanvas = useCallback(() => {
     const mirror = mirrorCanvasRef.current;
@@ -238,11 +281,12 @@ export function PdfPageView({
     setExtracted(false);
     setParagraphs([]);
     setObstacles([]);
+    setMeasuredBaseSize(null);
     setHoveredId(null);
-    canvasRenderedRef.current = false;
+    setExpandedId(null);
     textContentCacheRef.current = undefined;
-    releaseMirrorCanvas();
-  }, [document, documentId, releaseMirrorCanvas]);
+    releaseCanvases();
+  }, [document, documentId, releaseCanvases]);
 
   // Preload observer (with 200px margin): triggers extraction/rendering and recycles offscreen mirror buffers.
   useEffect(() => {
@@ -265,7 +309,7 @@ export function PdfPageView({
         if (nextNear) {
           setVisible(true);
         } else {
-          releaseMirrorCanvas();
+          releaseCanvases();
         }
       },
       { rootMargin: "200px 0px", threshold: 0.01 },
@@ -287,7 +331,7 @@ export function PdfPageView({
       preloadObserver.disconnect();
       activeObserver.disconnect();
     };
-  }, [onVisible, pageNumber, releaseMirrorCanvas]);
+  }, [onVisible, pageNumber, releaseCanvases]);
 
   // Lightweight text extraction runs for visible pages or when eager (Translate All / Export),
   // without allocating full-DPR offscreen canvases.
@@ -300,8 +344,12 @@ export function PdfPageView({
         setError(false);
         const page = await document.getPage(pageNumber);
         if (!active) return;
+        const unitViewport = page.getViewport({ scale: 1 });
+        setMeasuredBaseSize({
+          width: unitViewport.width,
+          height: unitViewport.height,
+        });
         const viewport = page.getViewport({ scale: zoom });
-        setSize({ width: viewport.width, height: viewport.height });
 
         let textContent =
           textContentCacheRef.current?.documentId === documentId
@@ -337,9 +385,10 @@ export function PdfPageView({
     };
   }, [document, documentId, eager, onReady, pageNumber, visible, zoom]);
 
-  // Heavy canvas & TextLayer painting only runs for pages that actually entered the viewport.
+  // Heavy canvas & TextLayer painting only runs while the page is near the viewport,
+  // preventing zoom/orientation changes from repainting all previously visited offscreen pages.
   useEffect(() => {
-    if (!visible) return;
+    if (!nearViewport) return;
     let active = true;
     let renderTask: RenderTask | undefined;
     let textLayer: TextLayer | undefined;
@@ -349,8 +398,12 @@ export function PdfPageView({
       try {
         const page = await document.getPage(pageNumber);
         if (!active) return;
+        const unitViewport = page.getViewport({ scale: 1 });
+        setMeasuredBaseSize({
+          width: unitViewport.width,
+          height: unitViewport.height,
+        });
         const viewport = page.getViewport({ scale: zoom });
-        setSize({ width: viewport.width, height: viewport.height });
 
         const canvas = canvasRef.current;
         const textContainer = textLayerRef.current;
@@ -400,7 +453,7 @@ export function PdfPageView({
       renderTask?.cancel();
       textLayer?.cancel();
     };
-  }, [document, documentId, pageNumber, syncMirrorCanvas, visible, zoom]);
+  }, [document, documentId, nearViewport, pageNumber, syncMirrorCanvas, zoom]);
 
   // Sync or release mirror canvas whenever mode or near-viewport state changes.
   useEffect(() => {
@@ -416,8 +469,9 @@ export function PdfPageView({
     [obstacles, paragraphs, size.height, size.width],
   );
 
-  const handleSourceMouseMove = useCallback(
-    (event: MouseEvent) => {
+  const handleSourcePointerMove = useCallback(
+    (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
       const target = event.currentTarget as HTMLElement | null;
       if (!target || !paragraphs.length) return;
       const rect = target.getBoundingClientRect();
@@ -463,7 +517,9 @@ export function PdfPageView({
           fontScale={fontScale}
           safeTheme={safeTheme}
           hovered={hoveredId === paragraph.id}
+          expanded={expandedId === paragraph.id}
           onHoverChange={setHoveredId}
+          onToggleExpand={toggleExpand}
         />
       ))}
     </div>
@@ -501,8 +557,14 @@ export function PdfPageView({
             height: `${size.height}px`,
             "--total-scale-factor": String(zoom),
           }}
-          onMouseMove={mode === "dual" ? handleSourceMouseMove : undefined}
-          onMouseLeave={mode === "dual" ? () => setHoveredId(null) : undefined}
+          onPointerMove={mode === "dual" ? handleSourcePointerMove : undefined}
+          onPointerLeave={
+            mode === "dual"
+              ? (event) => {
+                  if (event.pointerType !== "touch") setHoveredId(null);
+                }
+              : undefined
+          }
         >
           <canvas ref={canvasRef} />
           <div

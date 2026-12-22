@@ -114,8 +114,8 @@ export function fitTranslationTypography(
 ): FittedTypography {
   const safeWidth = Math.max(32, boxWidth - 4);
   const clampedScale = clamp(fontScale, 0.75, 1.45);
-  const baseFontSize = clamp(sourceFontSize * 1.06 * clampedScale, 9, 48);
-  const minFontSize = Math.max(7.4, Math.min(baseFontSize, sourceFontSize * 0.65));
+  const baseFontSize = clamp(sourceFontSize * 1.06 * clampedScale, 6, 48);
+  const minFontSize = Math.max(5.5, Math.min(baseFontSize, sourceFontSize * 0.72));
   const lines = text.split(/\r?\n/u);
 
   const measure = (fontSize: number, lineHeightRatio: number): number => {

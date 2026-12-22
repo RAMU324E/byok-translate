@@ -799,7 +799,8 @@ select:focus-visible,
   pointer-events: none;
 }
 
-.pdf-translation-clipped[data-hovered="true"] {
+.pdf-translation-clipped[data-hovered="true"],
+.pdf-translation-clipped[data-expanded="true"] {
   z-index: 24;
   overflow: visible;
   padding: 4px 6px;
@@ -807,7 +808,8 @@ select:focus-visible,
   box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
 }
 
-.pdf-translation-clipped[data-hovered="true"]::after {
+.pdf-translation-clipped[data-hovered="true"]::after,
+.pdf-translation-clipped[data-expanded="true"]::after {
   display: none;
 }
 
@@ -854,6 +856,14 @@ select:focus-visible,
     min-height: 52px;
     padding: 8px 14px;
     flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+
+  .pdf-toolbar-left,
+  .pdf-toolbar-center,
+  .pdf-toolbar-right {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .pdf-progress {
@@ -863,7 +873,7 @@ select:focus-visible,
 
   .pdf-viewport,
   .pdf-viewport-with-status {
-    padding-top: 28px;
+    padding-top: 20px;
   }
 }
 
@@ -877,18 +887,94 @@ select:focus-visible,
 
 @media (max-width: 680px) {
   .pdf-toolbar {
+    position: static;
     padding: 8px 10px;
     gap: 6px;
   }
 
-  .pdf-viewport,
-  .pdf-viewport-with-status {
-    padding: 16px 8px max(40px, env(safe-area-inset-bottom));
+  .pdf-toolbar-left,
+  .pdf-toolbar-center,
+  .pdf-toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
   }
 
-  button,
-  input,
-  select {
-    height: 36px;
+  .pdf-brand h1 {
+    font-size: 13.5px;
+  }
+
+  .pdf-file-button {
+    height: 32px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .pdf-pill-group,
+  .pdf-segmented {
+    height: 32px;
+  }
+
+  .pdf-pill-btn {
+    width: 24px;
+    height: 26px;
+    font-size: 13px;
+  }
+
+  .pdf-font-btn {
+    width: 26px;
+    font-size: 11.5px;
+  }
+
+  .pdf-page-input {
+    width: 36px;
+    font-size: 12px;
+  }
+
+  .pdf-page-total,
+  .pdf-zoom-value {
+    min-width: 34px;
+    font-size: 11.5px;
+    padding: 0 2px;
+  }
+
+  .pdf-segmented button {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .pdf-select,
+  .pdf-select-lang {
+    min-width: 0;
+    max-width: none;
+    flex: 1 1 110px;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .pdf-btn-primary,
+  .pdf-btn-secondary {
+    flex: 1 1 110px;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .pdf-progress {
+    position: sticky;
+    top: 0;
+    min-height: 26px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+
+  .pdf-viewport,
+  .pdf-viewport-with-status {
+    padding: 12px 6px max(32px, env(safe-area-inset-bottom));
+    gap: 14px;
+  }
+
+  .pdf-page-shell {
+    max-width: 100%;
   }
 }
