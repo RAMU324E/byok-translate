@@ -18,6 +18,8 @@
     "pack:firefox": "vite build --config vite.firefox.config.ts && node scripts/pack-firefox.mjs --with-source",
     "check:amo": "node scripts/publish-firefox.mjs --check",
     "publish:firefox": "node scripts/publish-firefox.mjs",
+    "check:edge": "node scripts/publish-edge.mjs --check",
+    "publish:edge": "node scripts/publish-edge.mjs",
     "build:userscript": "scripts/build-userscript.sh"
   },
   "dependencies": {

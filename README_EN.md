@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb">🧩 Install on Edge Add-ons</a> ·
   <a href="https://addons.mozilla.org/addon/byok-translate/">🦊 Install on Firefox Add-ons</a> ·
   <a href="docs/QUICKSTART.md">📖 Quickstart Guide (ZH)</a> ·
   <a href="https://github.com/RAMU324E/byok-translate/releases">📦 Download Prebuilt Release ZIP</a> ·
@@ -113,9 +114,10 @@
 
 ### 1. Install the Extension (Desktop Chrome / Edge / Firefox & Android Phone / Tablet)
 
-**Desktop (Chrome / Edge / Firefox)**:
-1. **Chrome / Edge**: Download `byok-translate-v0.4.22.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases), extract it to a permanent folder, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** to select the folder.
+**Desktop (Edge / Firefox / Chrome)**:
+1. **Microsoft Edge (One-Click Store Install)**: Install directly from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) with automatic updates.
 2. **Firefox (Desktop 140+ / Android 142+)**: Install directly from [Firefox Add-ons (AMO)](https://addons.mozilla.org/addon/byok-translate/) with automatic updates (`byok-translate-v0.4.22-firefox.xpi` is also attached in Releases). After installing on Firefox MV3, grant site access from the prompt banner in Popup/Options or the extension's Permissions tab.
+3. **Chrome (or Edge Unpacked)**: Download `byok-translate-v0.4.22.zip` from [Releases](https://github.com/RAMU324E/byok-translate/releases), extract it to a permanent folder, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** to select the folder.
 
 **Android Phones & Tablets (Responsive Touch UI)**:
 - **Firefox for Android (One-Click Store Install)**: Open [Firefox Add-ons (AMO)](https://addons.mozilla.org/addon/byok-translate/) in Firefox for Android and tap **Add to Firefox** (updates automatically; grant site access under the extension's Permissions tab after install).
@@ -139,8 +141,8 @@ Load the generated `dist/` directory as an unpacked extension in Chrome or Edge.
 
 > **Do NOT uninstall the old version** — overwriting preserves all API keys, glossaries, site rules, and local caches.
 
-- **Firefox (Desktop / Android)**: Extensions installed from [Firefox Add-ons (AMO)](https://addons.mozilla.org/addon/byok-translate/) update automatically while keeping all local settings.
-- **Desktop Chrome / Edge (unpacked `.zip`)**: Extract the new `byok-translate-v0.4.22.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
+- **Microsoft Edge (Store) / Firefox (Desktop & Android)**: Extensions installed from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) or [Firefox Add-ons (AMO)](https://addons.mozilla.org/addon/byok-translate/) update automatically while keeping all local settings.
+- **Desktop Chrome / Unpacked (`.zip`)**: Extract the new `byok-translate-v0.4.22.zip` directly over the **same folder** you previously loaded, then open `chrome://extensions` (or `edge://extensions`) and click the **Reload (`↻`)** button on the extension card. If you need to move folders, export a config JSON backup first under **Options → Cache / import and export**.
 - **Android Edge Canary (`.crx`)**: Releases share a stable signing key, so download the new `byok-translate-v0.4.22.crx` and install it via `Developer options → Extension install by crx` directly over the existing installation without uninstalling.
 
 ### 2. Configure Your API Key

@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb">🧩 Edge 商店安装</a> ·
   <a href="https://addons.mozilla.org/addon/byok-translate/">🦊 Firefox 商店安装</a> ·
   <a href="docs/QUICKSTART.md">📖 快速上手教程</a> ·
   <a href="https://github.com/RAMU324E/byok-translate/releases">📦 下载免构建 Release ZIP</a> ·
@@ -113,9 +114,10 @@
 
 ### 1. 安装扩展（桌面 Chrome / Edge / Firefox & 安卓手机 / 平板）
 
-**桌面端（Chrome / Edge / Firefox）**：
-1. **Chrome / Edge**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.22.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
+**桌面端（Edge / Firefox / Chrome）**：
+1. **Microsoft Edge（推荐，商店一键安装）**：直接前往 [Microsoft Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) 点击 **获取** 一键安装，支持商店自动更新。
 2. **Firefox（桌面 140+ / 安卓 142+）**：直接前往 [Firefox 附加组件商店（AMO）](https://addons.mozilla.org/addon/byok-translate/) 一键安装（支持自动更新；Releases 也同步提供 `byok-translate-v0.4.22-firefox.xpi`）。首次安装后请在 Popup / 设置页顶部引导条或扩展权限页授予站点访问权限。
+3. **Chrome（或 Edge 离线加载）**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.22.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
 
 **安卓手机 / 平板（通用触屏适配）**：
 - **Firefox 安卓版（商店一键安装）**：在手机 Firefox 浏览器中打开 [Firefox 附加组件商店](https://addons.mozilla.org/addon/byok-translate/) 点击添加即可，支持商店自动更新；首次安装后在扩展权限页开启网站访问权限。
@@ -139,8 +141,8 @@ corepack pnpm pack:firefox   # 独立构建到 dist-firefox/ 并生成 .xpi 与 
 
 > **请勿卸载旧版本**——直接覆盖更新即可保留全部 API Key、术语表、站点规则与本地缓存。
 
-- **Firefox（桌面 / 安卓）**：通过 [Firefox 附加组件商店](https://addons.mozilla.org/addon/byok-translate/) 安装的版本会自动接收更新并保留所有本地配置。
-- **桌面端 Chrome / Edge（已解压 `.zip`）**：将新版 `byok-translate-v0.4.22.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
+- **Microsoft Edge（商店版） / Firefox（桌面与安卓）**：通过 [Microsoft Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) 或 [Firefox 附加组件商店](https://addons.mozilla.org/addon/byok-translate/) 安装的版本会自动接收更新并保留所有本地配置。
+- **桌面端 Chrome / 离线解压版（`.zip`）**：将新版 `byok-translate-v0.4.22.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
 - **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.22.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ### 2. 配置自己的 API Key
