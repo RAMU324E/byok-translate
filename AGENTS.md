@@ -14,7 +14,7 @@ npm run publish:firefox -- "中文版本说明" "English release notes" "Optiona
 
 # Edge 商店更新（Microsoft Edge Add-ons Publish API v1.1）
 
-- 仅查询最近一次提交操作的状态用 `npm run check:edge`（或传入 `--operation <id> --kind upload|publish`）。它只读取微软接口的操作状态，不会上传或提交更新。
+- 仅检查状态用 `npm run check:edge`（或传入 `--operation <id> --kind upload|publish`）。它会同时读取 Edge 商店公开线上版本（对比本地 `package.json` 版本）以及最近一次 Publish API 操作回执，不会上传或提交更新。
 - 仅在用户明确要求发版且范围包含 Edge 商店时，才执行发布命令。单独提交 Git、推送代码或构建安装包不会自动提交 Edge 商店。
 - 本机凭据由脚本从项目根目录的 `.keys/edge.json` 读取（字段 `productId`、`clientId`、`apiKey`、`expiresOn`），最近一次操作记录写入 `.keys/edge-last-op.json`。不要打印、提交或公开凭据或 `.keys/` 目录。Edge v1.1 API Key 有效期为 72 天，到期前需在 Partner Center 的 Publish API 页面重新生成并更新 `.keys/edge.json`。
 

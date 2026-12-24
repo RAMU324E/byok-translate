@@ -6,6 +6,9 @@ import console from "node:console";
 
 const root = path.resolve(import.meta.dirname, "..");
 const edgeApiRoot = "https://api.addons.microsoftedge.microsoft.com/v1/products";
+const edgeStoreDetailsRoot =
+  "https://microsoftedge.microsoft.com/addons/getproductdetailsbycrxid";
+const defaultStoreCrxId = "fgkeallddhfbbeieagfipgkamagbfgdb";
 const lastOpFile = path.join(root, ".keys", "edge-last-op.json");
 
 const readJson = (filePath) =>
@@ -18,12 +21,14 @@ function readCredentials() {
     const clientId = String(raw.clientId ?? "").trim();
     const apiKey = String(raw.apiKey ?? "").trim();
     const expiresOn = raw.expiresOn ? String(raw.expiresOn).trim() : "";
+    const storeCrxId =
+      String(raw.storeCrxId ?? defaultStoreCrxId).trim() || defaultStoreCrxId;
     if (
       /^[0-9a-f-]{36}$/i.test(productId) &&
       /^[0-9a-f-]{36}$/i.test(clientId) &&
       apiKey.length >= 16
     ) {
-      return { productId, clientId, apiKey, expiresOn };
+      return { productId, clientId, apiKey, expiresOn, storeCrxId };
     }
   } catch {
     // Avoid surfacing raw file contents or secret fragments in parser errors.
@@ -31,6 +36,27 @@ function readCredentials() {
   throw new Error(
     "Check productId, clientId, and apiKey in .keys/edge.json",
   );
+}
+
+async function fetchPublicStoreDetails(storeCrxId) {
+  try {
+    const res = await globalThis.fetch(
+      `${edgeStoreDetailsRoot}/${encodeURIComponent(storeCrxId)}`,
+      {
+        method: "GET",
+        signal: globalThis.AbortSignal.timeout(15000),
+      },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return {
+      name: String(data?.name ?? ""),
+      version: String(data?.version ?? ""),
+      lastUpdateDate: data?.lastUpdateDate ?? null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function warnIfExpiringSoon(expiresOn) {
@@ -157,6 +183,12 @@ async function main() {
   const creds = readCredentials();
   warnIfExpiringSoon(creds.expiresOn);
 
+  const store = await fetchPublicStoreDetails(creds.storeCrxId);
+  const liveVersion = store?.version || "unknown";
+  console.log(
+    `Edge Store: ${store?.name || "BYOK Translate"} (${creds.storeCrxId}), live ${liveVersion}, local ${version}`,
+  );
+
   if (opts.check) {
     let targetOpId = opts.opId;
     let targetKind = opts.opKind;
@@ -167,16 +199,22 @@ async function main() {
         targetOpId = savedMeta.publishOpId || savedMeta.uploadOpId || "";
         targetKind = savedMeta.publishOpId ? "publish" : "upload";
       } catch {
-        throw new Error(
-          "No recorded Edge operation in .keys/edge-last-op.json; pass --operation <id> to check a specific operation.",
-        );
+        savedMeta = null;
       }
+    }
+    if (liveVersion === version) {
+      console.log(`${version}: live on Microsoft Edge Add-ons Store.`);
+    }
+    if (!targetOpId) {
+      return;
     }
     const result = await fetchOperationStatus(creds, targetKind, targetOpId);
     console.log(
       JSON.stringify(
         {
           productId: creds.productId,
+          storeCrxId: creds.storeCrxId,
+          liveStoreVersion: liveVersion,
           localVersion: version,
           submittedVersion: savedMeta?.version ?? null,
           kind: targetKind,
@@ -186,6 +224,13 @@ async function main() {
         null,
         2,
       ),
+    );
+    return;
+  }
+
+  if (liveVersion === version) {
+    console.log(
+      `${version}: already live on Microsoft Edge Add-ons Store, skipping upload.`,
     );
     return;
   }
