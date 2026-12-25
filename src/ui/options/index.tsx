@@ -30,6 +30,7 @@ import type {
 } from "../../shared/types";
 import { Button, Card, Field, Select, Toggle } from "../shared/components";
 import { HostPermissionBanner } from "../shared/host-permissions";
+import { DocumentSessionManagerCard } from "./session-panel";
 import { UsagePanel } from "./usage-panel";
 import {
   mergeGlossaryEntries,
@@ -3099,6 +3100,8 @@ function DataPanel({
           </Button>
         </div>
       </Card>
+
+      <DocumentSessionManagerCard />
 
       <Card title={t("data.export")}>
         <div class="form-stack">

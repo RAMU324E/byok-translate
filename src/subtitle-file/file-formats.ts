@@ -25,6 +25,21 @@ function extension(name: string): string {
   return name.split(".").pop()?.toLowerCase() ?? "";
 }
 
+/**
+ * Normalizes any raw CR/LF or Unicode line-break characters inside a cue string
+ * into ASS/SSA inline `\N` line breaks so `Dialogue:` records never split across lines.
+ */
+export function sanitizeAssDialogueText(value: string): string {
+  return value.replace(/\r\n?/g, "\n").replace(/[\n\u2028\u2029]/g, "\\N");
+}
+
+function sanitizeBlockCueTranslation(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u2028\u2029]/g, "\n")
+    .replace(/\n{2,}/g, "\n");
+}
+
 export function parseSubtitleFile(
   name: string,
   contents: string,
@@ -40,15 +55,52 @@ export function parseSubtitleFile(
   return { format: "srt", name, cues: parseSrt(contents) };
 }
 
+function stripEmptyCueTranslation(
+  cue: BilingualSubtitleCue,
+): BilingualSubtitleCue {
+  const clean: BilingualSubtitleCue = {
+    start: cue.start,
+    end: cue.end,
+    text: cue.text,
+  };
+  if (cue.id !== undefined) clean.id = cue.id;
+  if (cue.settings !== undefined) clean.settings = cue.settings;
+  return clean;
+}
+
 export function serializeSubtitleFile(
   document: SubtitleFileDocument,
   mode: SubtitleExportMode,
 ): string {
   if (document.format === "ass" && document.ass) {
-    return serializeAss(document.ass, document.cues, mode);
+    const safeAssCues: BilingualSubtitleCue[] = document.cues.map((cue) => {
+      if (cue.translation === undefined) return cue;
+      const trimmed = cue.translation.trim();
+      if (!trimmed) {
+        return stripEmptyCueTranslation(cue);
+      }
+      return {
+        ...cue,
+        translation: sanitizeAssDialogueText(trimmed),
+      };
+    });
+    return serializeAss(document.ass, safeAssCues, mode);
   }
-  if (document.format === "vtt") return serializeWebVtt(document.cues, mode);
-  return serializeSrt(document.cues, mode);
+
+  const safeBlockCues: BilingualSubtitleCue[] = document.cues.map((cue) => {
+    if (cue.translation === undefined) return cue;
+    const trimmed = cue.translation.trim();
+    if (!trimmed) {
+      return stripEmptyCueTranslation(cue);
+    }
+    return {
+      ...cue,
+      translation: sanitizeBlockCueTranslation(trimmed),
+    };
+  });
+
+  if (document.format === "vtt") return serializeWebVtt(safeBlockCues, mode);
+  return serializeSrt(safeBlockCues, mode);
 }
 
 export function translatedFilename(

@@ -15,7 +15,7 @@ import type {
 
 const RECONNECT_DELAY_MS = 250;
 
-interface PdfTranslationRequest {
+export interface PdfTranslationRequest {
   paragraphs: TranslateParagraph[];
   from: LangCode;
   to: LangCode;
@@ -23,11 +23,14 @@ interface PdfTranslationRequest {
   glossary?: GlossaryEntry[];
   context?: TranslationContext;
   promptPreset?: ConcretePromptPresetId;
+  pageNumber?: number;
+  priority?: "viewport" | "normal";
 }
 
 interface PendingRequest {
   message: TranslatePortMessage;
   remaining: Set<string>;
+  pageNumber?: number;
 }
 
 type ResultHandler = (
@@ -50,31 +53,55 @@ export class PdfTranslationClient {
   translate(request: PdfTranslationRequest): string | undefined {
     if (!request.paragraphs.length || this.disposed) return undefined;
     const requestId = `pdf-${Date.now().toString(36)}-${++this.sequence}`;
+    const priority = request.priority ?? "viewport";
+    const paragraphs = request.paragraphs.map((paragraph) => ({
+      ...paragraph,
+      priority: paragraph.priority ?? priority,
+    }));
     const message: TranslatePortMessage = {
       type: "translate",
       requestId,
-      paragraphs: request.paragraphs,
+      paragraphs,
       from: request.from,
       to: request.to,
       service: request.service,
       glossary: request.glossary,
       context: request.context,
       ...(request.promptPreset ? { promptPreset: request.promptPreset } : {}),
-      priority: "viewport",
+      priority,
     };
     this.requests.set(requestId, {
       message,
-      remaining: new Set(request.paragraphs.map(({ id }) => id)),
+      remaining: new Set(paragraphs.map(({ id }) => id)),
+      pageNumber: request.pageNumber,
     });
     this.post(message);
     return requestId;
   }
 
-  cancelAll(): void {
-    for (const requestId of this.requests.keys()) {
-      this.post({ type: "cancel", requestId });
+  cancelOutsidePages(keepPages: ReadonlySet<number>): string[] {
+    const cancelledIds: string[] = [];
+    for (const [requestId, pending] of this.requests.entries()) {
+      if (
+        pending.pageNumber === undefined ||
+        !keepPages.has(pending.pageNumber)
+      ) {
+        for (const id of pending.remaining) {
+          cancelledIds.push(id);
+        }
+        this.requests.delete(requestId);
+        this.postCancelIfConnected(requestId);
+      }
     }
+    return cancelledIds;
+  }
+
+  cancelAll(): void {
+    const requestIds = Array.from(this.requests.keys());
     this.requests.clear();
+    for (const requestId of requestIds) {
+      this.postCancelIfConnected(requestId);
+    }
   }
 
   dispose(): void {
@@ -118,9 +145,23 @@ export class PdfTranslationClient {
     }, RECONNECT_DELAY_MS);
   }
 
+  private postCancelIfConnected(requestId: string): void {
+    if (!this.port || !requestId) return;
+    try {
+      this.port.postMessage({ type: "cancel", requestId });
+    } catch {
+      this.port = undefined;
+      this.scheduleReconnect();
+    }
+  }
+
   private post(
     message: Parameters<ContentTranslatePort["postMessage"]>[0],
   ): void {
+    if (message.type === "cancel") {
+      this.postCancelIfConnected(message.requestId ?? "");
+      return;
+    }
     if (!this.port) {
       this.connect();
       return;
@@ -137,7 +178,25 @@ export class PdfTranslationClient {
     const request = this.requests.get(message.requestId);
     if (!request) return;
     for (const result of message.results) request.remaining.delete(result.id);
-    this.onResult(message.results, message.done);
+
+    let deliveredResults = message.results;
+    if (message.done && request.remaining.size > 0) {
+      const syntheticErrors: ParagraphTranslationResult[] = [];
+      for (const unfulfilledId of request.remaining) {
+        syntheticErrors.push({
+          id: unfulfilledId,
+          error: {
+            code: "ABORTED",
+            message: "Translation incomplete",
+            retryable: true,
+          },
+        });
+      }
+      request.remaining.clear();
+      deliveredResults = [...message.results, ...syntheticErrors];
+    }
+
+    this.onResult(deliveredResults, message.done);
     if (message.done || !request.remaining.size) {
       this.requests.delete(message.requestId);
     }

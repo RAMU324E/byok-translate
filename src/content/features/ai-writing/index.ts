@@ -6,7 +6,7 @@ import {
   type AssistantClient,
 } from "../../../shared/k-assistant";
 import { createStyleEl, h } from "../../render/dom-builder";
-import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
+import { setUiLocaleOverride, t } from "../../i18n-content";
 import type { FeatureContext } from "../context";
 import { withKDefaults } from "../../../shared/k-types";
 

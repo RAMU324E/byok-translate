@@ -74,7 +74,7 @@
   - 低眩光暖纸浅色与暖炭深色主题（浅色 / 深色 / 跟随系统），内置 **14 款深浅自适应译文主题**（含实线下划线与跟随文字色半透明中性线的 **「柔和下划线」**），支持 **自定义译文字体**、**全局悬浮球显隐开关**，以及可选的移动端悬浮条 **`···` 菜单按钮**（免长按展开）与漫画页 **`2×` 超分快捷按钮**；
   - 完整接入 Chrome 原生 `_locales`（默认简体中文，英文浏览器自动切英文），并在设置页顶部提供 **一键 `中 / EN` 切换**（覆盖 Popup、设置全 9 页、侧边栏、本地漫画工作台、EPUB 翻译器、PDF 阅读器、本地字幕工具页与页面浮层）。
 - **原生底栏视频双语字幕、实时会议字幕 + 按需 Whisper ASR**：
-  - **原生底部控制栏集成（零遮挡画面）**：直接嵌入 YouTube、Vimeo、B 站、Video.js（Udemy / Coursera）、Twitch、Plyr 与 JW Player 底部控制栏；通用 HTML5 `<video>` 使用仅在鼠标移动时浮现的右下边缘自动隐藏药丸；内置 **200 个视频站字幕适配器**（YouTube / Netflix / Disney+ / Twitch / Crunchyroll / Coursera / Udemy / 巴哈姆特动画疯等）及实时会议双语字幕（Google Meet / Zoom / Teams 等），完整兼容 WebVTT / SRT / ASS / TTML / JSON3 / XML；
+  - **原生底部控制栏集成（零遮挡画面）**：直接嵌入 YouTube、X/Twitter、Vimeo、B 站、Video.js（Udemy / Coursera）、Twitch、Plyr 与 JW Player 底部控制栏；通用 HTML5 `<video>` 使用仅在鼠标移动时浮现的右下边缘自动隐藏药丸；内置 **200 个视频站字幕适配器**（YouTube / Netflix / Disney+ / Twitch / Crunchyroll / Coursera / Udemy / 巴哈姆特动画疯等）及实时会议双语字幕（Google Meet / Zoom / Teams 等），完整兼容 WebVTT / SRT / ASS / TTML / JSON3 / XML；
   - **字幕字号自适应**：原文和译文默认随播放器大小同步缩放。以 1280 × 720 播放器为基准，可在「设置 → 视频字幕 → 字幕外观细节」关闭自适应，恢复固定字号。
   - **底栏快捷悬浮菜单与排版控制**：悬停、右键或长按底栏字幕图标，即可实时切换 `双语` / `仅译文` / `仅原文`、调节基础字号（`10–72px`）、开关字幕、导出双语 `.srt` 或强制启动 Whisper ASR；支持自定义字幕行宽与垂直高度、短字幕合并整句、自动抬起避让播放器控制栏与移动端触屏拖拽；
   - **原生 CC 优先、Whisper ASR 兜底**：单击开关当前字幕；关闭状态下优先探测并开启原生 CC，无原生字幕时自动回退至本地 `yt-dlp` + Whisper ASR（按住 `Shift` 单击或在快捷菜单中可强制启用 ASR；本地 `native-asr` 仅按需拉起，0 常驻后台进程）；
@@ -83,8 +83,8 @@
 - **网页翻译引擎、术语表与阅读生产力套件**：
   - 内置 **661 条网页站点适配规则**（Reddit / X / GitHub / BBC / Bluesky / GitLab / AO3 / Hacker News 等）与 7 套 **智能自动切换** 专家预设；支持增量规则合并、开放 Shadow DOM 与同源 iframe 遍历、CLD3 语种检测、AI 批量递归二分防截断、流式防抖动与防重复译文保护，整页模式自动跳过紧凑计数/时间芯片与重复短交互按钮（可在设置页按需开启「整页模式下翻译按钮与操作控件」），并提供可选的 **AI 上下文预分析与动态术语** 开关；
   - **术语表与沉浸式翻译导入**：`设置 → 术语表` 支持导入沉浸式翻译导出的 JSON / CSV 术语表；
-  - **本地 EPUB 双语电子书翻译器**：纯本地解析与回包，自动跳过 EPUB 3 导航目录并拦截 DRM 加密书，保留行内格式与日文竖排，支持导出 **双语对照** 与 **仅译文** `.epub`；
-  - **PDF 双语阅读器与 arXiv 论文助手**：内置在线与本地 **PDF 左右双页并排对照阅读器**（窄屏自动上下堆叠适配 `350px` 手机视口、自动避让防压字排版拟合、`A− / 100% / A+` 实时字号调节、自定义字体/主题继承、离屏显存释放，支持导出双页对开与单页译文 PDF）；arXiv 摘要页一键打开双语 HTML / PDF 并保留公式；另含本地字幕文件翻译；
+  - **本地 EPUB 双语电子书与字幕翻译器（支持最近阅读与内联精修）**：纯本地解析与回包，自动跳过 EPUB 3 导航目录并拦截 DRM 加密书，保留行内格式与日文竖排，支持导出 **双语对照** 与 **仅译文** `.epub`；本地 `.srt`/`.vtt`/`.ass` 字幕文件翻译完整保留 ASS 跨行特效标签；三端文档阅读器共用独立 IndexedDB 阅读记忆库（与网页翻译缓存物理隔离），支持 **「最近阅读」一键续读** 与 **双层内联译文精修**（切换服务或重译不覆盖人工校订）；
+  - **PDF 双语阅读器与 arXiv 论文助手**：内置在线与本地 **PDF 左右双页并排对照阅读器**（自动保护独立行间数学公式、`Algorithm` 伪代码体与三线表矢量线条不被擦除，支持视口优先自动跟随调度、可折叠书签目录与页内引用链接跳转、双击内联译文精修、零额外 API 双语对开/单页译文 PDF 导出、窄屏 `350px` 自适应堆叠与纯扫描 PDF 一键跳漫画工作台引导）；arXiv 摘要页一键打开双语 HTML / PDF 并保留公式；
   - **BYOK Token 用量与 Prompt 缓存统计面板**：在 `设置 → 缓存 / 导入导出` 按今日 / 近 7 天 / 近 30 天查看各协议与网页 / 漫画 / EPUB 场景的输入输出 Token、Prompt Cache 命中率与本地缓存命中；
   - **流式划词翻译与 Google 词典模式**（支持 Google 音标/释义/例句词典模式与 AI 1–3 秒首字流式输出 + 原语种双语例句 + 原生语音朗读 + 复制反馈）、**输入框自动中↔英互译**（支持普通输入框及 `contenteditable` 富文本区域，连按三空格或 `//zh 文本` 回车触发，默认关闭常驻浮条防打扰）、侧边栏 AI 对话与 AI 写作。
 
@@ -116,13 +116,13 @@
 
 **桌面端（Edge / Firefox / Chrome）**：
 1. **Microsoft Edge（推荐，商店一键安装）**：直接前往 [Microsoft Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) 点击 **获取** 一键安装，支持商店自动更新。
-2. **Firefox（桌面 140+ / 安卓 142+）**：直接前往 [Firefox 附加组件商店（AMO）](https://addons.mozilla.org/addon/byok-translate/) 一键安装（支持自动更新；Releases 也同步提供 `byok-translate-v0.4.22-firefox.xpi`）。首次安装后请在 Popup / 设置页顶部引导条或扩展权限页授予站点访问权限。
-3. **Chrome（或 Edge 离线加载）**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.22.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
+2. **Firefox（桌面 140+ / 安卓 142+）**：直接前往 [Firefox 附加组件商店（AMO）](https://addons.mozilla.org/addon/byok-translate/) 一键安装（支持自动更新；Releases 也同步提供 `byok-translate-v0.5.0-firefox.xpi`）。首次安装后请在 Popup / 设置页顶部引导条或扩展权限页授予站点访问权限。
+3. **Chrome（或 Edge 离线加载）**：前往 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.5.0.zip` 并解压到本地固定目录（之后不要删除该目录），打开 `chrome://extensions`（或 `edge://extensions`）开启右上角 **开发者模式** → **加载已解压的扩展程序** 选择该目录即可。
 
 **安卓手机 / 平板（通用触屏适配）**：
 - **Firefox 安卓版（商店一键安装）**：在手机 Firefox 浏览器中打开 [Firefox 附加组件商店](https://addons.mozilla.org/addon/byok-translate/) 点击添加即可，支持商店自动更新；首次安装后在扩展权限页开启网站访问权限。
-- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.4.22.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
-- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.4.22.zip` 或 `.crx` 离线加载。
+- **Edge Canary（推荐）**：从 [Releases](https://github.com/RAMU324E/byok-translate/releases) 下载 `byok-translate-v0.5.0.crx` → 打开 Edge Canary 的 `设置 → 关于 Microsoft Edge` 连点版本号解锁 **开发人员选项** → 进入 `开发人员选项 → Extension install by crx` 选中 `.crx` 文件点确认即可。
+- **Mises / Lemur 等支持扩展的安卓浏览器**：直接在扩展管理页选择 `byok-translate-v0.5.0.zip` 或 `.crx` 离线加载。
 - 触屏操作：单击悬浮球翻译、**长按悬浮球**展开快捷菜单（也可在 `设置 → 基本` 开启悬浮条底部 **`···` 菜单按钮** 与 **`2×` 超分快捷按钮**）、已翻漫画图**双击**切换原图对比、弹窗点 **文本** 自动在新标签页打开文本快译；手机/平板运行时会自动收敛漫画并发（手机上限 3、平板上限 5）防爆内存，且可从电脑端导出配置 JSON 一键导入。
 
 如需从源码构建（Node.js 20+ / pnpm）：
@@ -142,8 +142,8 @@ corepack pnpm pack:firefox   # 独立构建到 dist-firefox/ 并生成 .xpi 与 
 > **请勿卸载旧版本**——直接覆盖更新即可保留全部 API Key、术语表、站点规则与本地缓存。
 
 - **Microsoft Edge（商店版） / Firefox（桌面与安卓）**：通过 [Microsoft Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/fgkeallddhfbbeieagfipgkamagbfgdb) 或 [Firefox 附加组件商店](https://addons.mozilla.org/addon/byok-translate/) 安装的版本会自动接收更新并保留所有本地配置。
-- **桌面端 Chrome / 离线解压版（`.zip`）**：将新版 `byok-translate-v0.4.22.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
-- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.4.22.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
+- **桌面端 Chrome / 离线解压版（`.zip`）**：将新版 `byok-translate-v0.5.0.zip` 直接解压覆盖到**原先加载的同一个目录**，再打开 `chrome://extensions`（或 `edge://extensions`）点击扩展卡片上的 **重新加载（`↻`）** 按钮即可。如需更换目录，请先在 **设置 → 缓存 / 导入导出** 中导出配置 JSON 备份。
+- **安卓 Edge Canary（`.crx`）**：各版本 Release 使用同一把固定签名私钥，无需卸载旧版，直接下载新版 `byok-translate-v0.5.0.crx` 并通过 `开发人员选项 → Extension install by crx` 覆盖安装即可。
 
 ### 2. 配置自己的 API Key
 

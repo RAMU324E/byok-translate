@@ -7,7 +7,7 @@ import {
 import { detectLang } from "../../shared/lang";
 import type { LangCode } from "../../shared/types";
 import { createStyleEl, h, svgEl } from "../render/dom-builder";
-import { languageName, setUiLocaleOverride, t } from "../../ui/shared/i18n";
+import { languageName, setUiLocaleOverride, t } from "../i18n-content";
 import type { FeatureContext } from "./context";
 import { withKDefaults } from "../../shared/k-types";
 

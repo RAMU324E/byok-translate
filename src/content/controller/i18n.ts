@@ -1,4 +1,4 @@
-import { currentUiLocale, setUiLocaleOverride, t } from "../../ui/shared/i18n";
+import { currentUiLocale, setUiLocaleOverride, t } from "../i18n-content";
 
 const messages = {
   "zh-CN": {

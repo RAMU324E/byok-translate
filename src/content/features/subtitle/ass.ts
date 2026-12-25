@@ -15,6 +15,8 @@ interface AssDialogueLine {
 }
 
 const ASS_LEADING_TAGS_RE = /^(?:\{[^}]*\})+/;
+const ASS_TRAILING_TAGS_RE = /(?:\{[^}]*\})+$/;
+const ASS_ANY_TAG_RE = /\{[^}]*\}/;
 const ASS_OVERRIDE_TAG_RE = /\{[^}]*\}/g;
 const ASS_VECTOR_DRAWING_RE = /\{[^}]*\\p[1-9]\d*/;
 
@@ -33,6 +35,106 @@ function extractAssText(rawText: string): {
 
 function escapeAssText(value: string): string {
   return value.replace(/\r\n?/g, "\n").replace(/\n/g, "\\N");
+}
+
+function hasOpenFormattingInTagBlock(tagBlock: string): boolean {
+  if (!tagBlock) return false;
+  // \r resets all inline style overrides opened prior to it.
+  const segments = tagBlock.split(/\\r(?=[\\}])/i);
+  const effective = segments[segments.length - 1] ?? "";
+  if (
+    /\\i1\b/i.test(effective) &&
+    effective.lastIndexOf("\\i1") > effective.lastIndexOf("\\i0")
+  ) {
+    return true;
+  }
+  if (/\\b[1-9]\d*\b/i.test(effective)) {
+    const lastOpen = Math.max(
+      ...Array.from(
+        effective.matchAll(/\\b[1-9]\d*\b/gi),
+        (match) => match.index ?? -1,
+      ),
+    );
+    if (lastOpen > effective.lastIndexOf("\\b0")) return true;
+  }
+  if (
+    /\\u1\b/i.test(effective) &&
+    effective.lastIndexOf("\\u1") > effective.lastIndexOf("\\u0")
+  ) {
+    return true;
+  }
+  if (
+    /\\s1\b/i.test(effective) &&
+    effective.lastIndexOf("\\s1") > effective.lastIndexOf("\\s0")
+  ) {
+    return true;
+  }
+  return /\\(?:fn|fs(?:\d|[+-])|fsc[xy]|fsp|fe|c&|[1-4]c&|alpha&|[1-4]a&|bord|shad|be|blur|fr[xyz]?|fa[xy])/i.test(
+    effective,
+  );
+}
+
+function restoreAssTranslationOnlyTags(
+  rawText: string,
+  leadingTags: string,
+  translatedAss: string,
+): string {
+  const rawLines = rawText.split(/\\[Nn]/);
+  const transLines = translatedAss.split(/\\[Nn]/);
+
+  if (rawLines.length === transLines.length) {
+    let earlierOpenedFormatting = false;
+    return transLines
+      .map((tLine, idx) => {
+        const rLine = rawLines[idx] ?? "";
+        const lead = ASS_LEADING_TAGS_RE.exec(rLine)?.[0] ?? "";
+        const afterLead = rLine.slice(lead.length);
+        const rawTrail = ASS_TRAILING_TAGS_RE.exec(afterLead)?.[0] ?? "";
+        const middle = rawTrail
+          ? afterLead.slice(0, afterLead.length - rawTrail.length)
+          : afterLead;
+
+        const canKeepTrail =
+          Boolean(rawTrail) &&
+          !ASS_ANY_TAG_RE.test(middle) &&
+          (Boolean(lead) || earlierOpenedFormatting);
+        const trail = canKeepTrail ? rawTrail : "";
+
+        let out = lead && !tLine.startsWith(lead) ? `${lead}${tLine}` : tLine;
+        if (trail && !out.endsWith(trail)) {
+          out = `${out}${trail}`;
+        }
+
+        if (hasOpenFormattingInTagBlock(lead)) {
+          earlierOpenedFormatting = true;
+        }
+        return out;
+      })
+      .join("\\N");
+  }
+
+  let out =
+    leadingTags && !translatedAss.startsWith(leadingTags)
+      ? `${leadingTags}${translatedAss}`
+      : translatedAss;
+
+  if (hasOpenFormattingInTagBlock(leadingTags)) {
+    const lastRawLine = rawLines[rawLines.length - 1] ?? "";
+    const lastLead =
+      rawLines.length === 1
+        ? leadingTags
+        : (ASS_LEADING_TAGS_RE.exec(lastRawLine)?.[0] ?? "");
+    const lastAfterLead = lastRawLine.slice(lastLead.length);
+    const lastTrail = ASS_TRAILING_TAGS_RE.exec(lastAfterLead)?.[0] ?? "";
+    const lastMiddle = lastTrail
+      ? lastAfterLead.slice(0, lastAfterLead.length - lastTrail.length)
+      : lastAfterLead;
+    if (lastTrail && !ASS_ANY_TAG_RE.test(lastMiddle) && !out.endsWith(lastTrail)) {
+      out = `${out}${lastTrail}`;
+    }
+  }
+
+  return out;
 }
 
 interface AssRawLine {
@@ -165,9 +267,11 @@ export function serializeAss(
       : undefined;
     const restoredTranslation =
       translatedAss !== undefined
-        ? line.leadingTags && !translatedAss.startsWith(line.leadingTags)
-          ? `${line.leadingTags}${translatedAss}`
-          : translatedAss
+        ? restoreAssTranslationOnlyTags(
+            line.rawText,
+            line.leadingTags,
+            translatedAss,
+          )
         : sourceAss;
     const text =
       mode === "translation-only"

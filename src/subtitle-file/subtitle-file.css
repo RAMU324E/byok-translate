@@ -475,6 +475,212 @@ tbody tr:hover td {
   background: color-mix(in srgb, var(--sub-accent) 4%, var(--sub-surface));
 }
 
+/* Warning Banner */
+.sub-warning {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--sub-accent) 42%, var(--sub-border));
+  border-radius: 9px;
+  background: var(--sub-accent-soft);
+  color: var(--sub-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Recent Subtitles Card */
+.sub-recent-card {
+  margin-top: 16px;
+  border: 1px solid var(--sub-border);
+  border-radius: 12px;
+  background: var(--sub-surface);
+  box-shadow: var(--sub-shadow-sm);
+  overflow: hidden;
+}
+
+.sub-recent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--sub-border);
+  background: var(--sub-surface-subtle);
+}
+
+.sub-recent-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--sub-text-secondary);
+}
+
+.sub-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sub-surface-subtle);
+  color: var(--sub-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.sub-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.sub-recent-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--sub-border);
+}
+
+.sub-recent-item:last-child {
+  border-bottom: 0;
+}
+
+.sub-recent-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sub-recent-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--sub-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 380px;
+}
+
+.sub-recent-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sub-recent-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--sub-surface-subtle);
+  color: var(--sub-muted);
+  font-size: 12px;
+}
+
+.sub-btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.sub-icon-delete {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--sub-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.sub-icon-delete:hover:not(:disabled) {
+  border-color: var(--sub-danger);
+  background: var(--sub-danger-soft);
+  color: var(--sub-danger);
+}
+
+/* Inline Cue Editing */
+.sub-cue-trans-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sub-cue-trans-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 20px;
+  cursor: text;
+  word-break: break-word;
+}
+
+.sub-cue-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.sub-edited-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--sub-accent-soft);
+  color: var(--sub-accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sub-cue-action-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--sub-text-secondary);
+}
+
+.sub-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sub-edit-textarea {
+  width: 100%;
+  min-height: 62px;
+  padding: 7px 9px;
+  border: 1px solid var(--sub-accent);
+  border-radius: 6px;
+  background: var(--sub-surface);
+  color: var(--sub-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.sub-edit-textarea:focus-visible {
+  outline: 2px solid var(--sub-accent);
+  outline-offset: 1px;
+}
+
+.sub-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (max-width: 720px) {
   main.sub-page {
     width: calc(100% - 20px);

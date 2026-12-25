@@ -74,6 +74,48 @@ describe("ASS parser and serializer", () => {
     expect(translatedOnly).toContain(",,{\\an8}你好\\N世界\n");
   });
 
+  it("preserves per-line ASS override tags in translation-only mode when line counts match", () => {
+    const multiLineStyled = `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\an8}Line 1\\N{\\i1}Line 2{\\i0}\n`;
+    const doc = parseAss(multiLineStyled);
+    expect(doc.cues[0]?.text).toBe("Line 1\nLine 2");
+
+    const matchingLines = serializeAss(
+      doc,
+      [{ ...doc.cues[0]!, translation: "译文一\n译文二" }],
+      "translation-only",
+    );
+    expect(matchingLines).toContain(
+      ",,{\\an8}译文一\\N{\\i1}译文二{\\i0}\n",
+    );
+
+    const differingLines = serializeAss(
+      doc,
+      [{ ...doc.cues[0]!, translation: "单行合并译文" }],
+      "translation-only",
+    );
+    expect(differingLines).toContain(",,{\\an8}单行合并译文\n");
+  });
+
+  it("preserves cross-line closing ASS override tags (e.g. {\\i1}Line 1\\NLine 2{\\i0}) across both matching and differing line counts in translation-only mode", () => {
+    const crossLineAss = `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\i1}Line 1\\NLine 2{\\i0}\n`;
+    const doc = parseAss(crossLineAss);
+    expect(doc.cues[0]?.text).toBe("Line 1\nLine 2");
+
+    const twoLineTrans = serializeAss(
+      doc,
+      [{ ...doc.cues[0]!, translation: "译一\n译二" }],
+      "translation-only",
+    );
+    expect(twoLineTrans).toContain(",,{\\i1}译一\\N译二{\\i0}\n");
+
+    const oneLineTrans = serializeAss(
+      doc,
+      [{ ...doc.cues[0]!, translation: "单行译文" }],
+      "translation-only",
+    );
+    expect(oneLineTrans).toContain(",,{\\i1}单行译文{\\i0}\n");
+  });
+
   it("skips ASS vector drawing lines and converts \\h hard spaces to regular spaces", () => {
     const ass = `[Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

@@ -1,15 +1,14 @@
 import "../manga/manga-renderer.js";
 
 import {
-  buildTranslatedMangaPdf,
+  buildMangaPdfFromProducer,
+  buildMangaZipFromProducer,
   convertDataUrlToJpeg,
-  decodeDataUrlBytes,
   sanitizeExportFilename,
   triggerBlobDownload,
   type JpegPageData,
 } from "../content/features/manga/exporter";
 import type { MangaUpscaleModel } from "../shared/types";
-import { buildZipBlob, type ZipEntryInput } from "../shared/zip";
 import type { StudioBook } from "./loader";
 
 export type BubbleDirection = "auto" | "vertical" | "horizontal";
@@ -121,6 +120,8 @@ export interface LocalRenderOptions {
   fontScale?: number;
   /** Preferred 2x upscaled base image when the page was translated with 2x upscale enabled. */
   upscaledBaseDataUrl?: string;
+  /** Optional encoding hint (e.g. "image/jpeg" for direct PDF baseline JPEG embedding). */
+  outputMimeType?: "image/webp" | "image/jpeg";
   renderer?: MangaRendererLike;
   decodeToCanvas?: (
     dataUrl: string,
@@ -872,34 +873,45 @@ function sampleBoxColorsFromCanvas(
 async function defaultDecodeImageToCanvas(
   dataUrl: string,
 ): Promise<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }> {
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("Failed to decode original page image"));
-    el.src = dataUrl;
-  });
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  if (w < 1 || h < 1) {
-    throw new Error("Original page image has invalid dimensions");
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) {
-    canvas.width = 0;
-    canvas.height = 0;
-    throw new Error("Canvas 2D context unavailable");
-  }
+  const img = new Image();
   try {
-    ctx.drawImage(img, 0, 0, w, h);
-  } catch (err) {
-    canvas.width = 0;
-    canvas.height = 0;
-    throw err;
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () =>
+        reject(new Error("Failed to decode original page image"));
+      img.src = dataUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w < 1 || h < 1) {
+      throw new Error("Original page image has invalid dimensions");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      throw new Error("Canvas 2D context unavailable");
+    }
+    try {
+      ctx.drawImage(img, 0, 0, w, h);
+    } catch (err) {
+      canvas.width = 0;
+      canvas.height = 0;
+      throw err;
+    }
+    return { canvas, ctx };
+  } finally {
+    img.onload = null;
+    img.onerror = null;
+    try {
+      img.src = "";
+    } catch {
+      // ignore
+    }
   }
-  return { canvas, ctx };
 }
 
 function getGlobalMangaRenderer(): MangaRendererLike | undefined {
@@ -995,13 +1007,17 @@ export async function rerenderPageWithBubbles(
     }
 
     let renderedDataUrl = "";
-    try {
-      renderedDataUrl = canvas.toDataURL("image/webp", 0.92);
-    } catch {
-      renderedDataUrl = "";
-    }
-    if (!renderedDataUrl || !renderedDataUrl.startsWith("data:image/webp")) {
+    if (options.outputMimeType === "image/jpeg") {
       renderedDataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    } else {
+      try {
+        renderedDataUrl = canvas.toDataURL("image/webp", 0.92);
+      } catch {
+        renderedDataUrl = "";
+      }
+      if (!renderedDataUrl || !renderedDataUrl.startsWith("data:image/webp")) {
+        renderedDataUrl = canvas.toDataURL("image/jpeg", 0.92);
+      }
     }
 
     return {
@@ -1015,28 +1031,12 @@ export async function rerenderPageWithBubbles(
   }
 }
 
-function mimeToExtension(mime: string): string {
-  switch (mime.toLowerCase()) {
-    case "image/webp":
-      return "webp";
-    case "image/jpeg":
-    case "image/jpg":
-      return "jpg";
-    case "image/gif":
-      return "gif";
-    case "image/avif":
-      return "avif";
-    case "image/png":
-    default:
-      return "png";
-  }
-}
-
 export interface StudioExportOptions {
   onProgress?: (done: number, total: number) => void;
   convertPage?: (dataUrl: string) => Promise<JpegPageData>;
   renderOptions?: Omit<LocalRenderOptions, "upscaledBaseDataUrl">;
   now?: Date;
+  signal?: AbortSignal;
 }
 
 export interface StudioExportResult {
@@ -1046,10 +1046,17 @@ export interface StudioExportResult {
   translatedPageCount: number;
 }
 
+function throwIfExportAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) throw signal.reason;
+  throw new DOMException("Export cancelled", "AbortError");
+}
+
 /**
  * Export ALL pages of a StudioBook in exact natural order as `.pdf`, `.zip`, or `.cbz`.
  * Translated pages emit their `translatedDataUrl`; wordless or untranslated pages fall back
  * to their clean original image so the exported volume is 100% complete.
+ * Streams strictly one page at a time to avoid materializing full-book DataURL arrays in RAM.
  */
 export async function exportStudioBook(
   book: StudioBook,
@@ -1061,16 +1068,28 @@ export async function exportStudioBook(
   if (!total) {
     throw new Error("No pages to export");
   }
+  throwIfExportAborted(options.signal);
 
   let translatedPageCount = 0;
+  const effectiveRenderOptions: LocalRenderOptions | undefined =
+    format === "pdf"
+      ? { ...options.renderOptions, outputMimeType: "image/jpeg" }
+      : options.renderOptions;
 
-  // Include pending edits even after switching pages. Render only the current
-  // export page, without changing the preview or retaining more data URLs.
+  // Include pending edits even after switching pages. Produce strictly one page
+  // at a time without retaining previous page DataURLs or canvases in memory.
   const getPageImage = async (index: number): Promise<string> => {
+    throwIfExportAborted(options.signal);
     const state = pageStates.get(index);
     if (state?.dirty && state.editableBoxes.length) {
-      const base = state.upscaledBaseDataUrl || (await book.loadPageDataUrl(index));
-      const result = await rerenderPageWithBubbles(base, state.editableBoxes, options.renderOptions);
+      const base =
+        state.upscaledBaseDataUrl || (await book.loadPageDataUrl(index));
+      throwIfExportAborted(options.signal);
+      const result = await rerenderPageWithBubbles(
+        base,
+        state.editableBoxes,
+        effectiveRenderOptions,
+      );
       translatedPageCount++;
       return result.dataUrl;
     }
@@ -1083,48 +1102,41 @@ export async function exportStudioBook(
 
   if (format === "pdf") {
     const totalSteps = total * 2;
-    const exportPages: Array<{ dataUrl: string }> = [];
-    try {
-      for (let i = 0; i < total; i++) {
-        exportPages.push({ dataUrl: await getPageImage(i) });
-        options.onProgress?.(i + 1, totalSteps);
-      }
-
-      let encoded = 0;
-      const baseConvert = options.convertPage ?? convertDataUrlToJpeg;
-      const wrappedConvert = async (dataUrl: string): Promise<JpegPageData> => {
-        const jpeg = await baseConvert(dataUrl);
-        encoded += 1;
-        options.onProgress?.(total + encoded, totalSteps);
-        return jpeg;
-      };
-
-      const blob = await buildTranslatedMangaPdf(exportPages, wrappedConvert);
-      const filename = sanitizeExportFilename(book.title, "pdf");
-      return { blob, filename, pageCount: total, translatedPageCount };
-    } finally {
-      exportPages.length = 0;
-    }
-  }
-
-  // Stream page decoding directly into ZipEntryInput bytes without retaining a duplicate
-  // array of all base64 dataUrls in memory alongside the decoded Uint8Arrays.
-  const padWidth = Math.max(3, String(total).length);
-  const zipEntries: ZipEntryInput[] = [];
-  for (let i = 0; i < total; i++) {
-    const dataUrl = await getPageImage(i);
-    const { mime, bytes } = decodeDataUrlBytes(dataUrl);
-    const ext = mimeToExtension(mime);
-    zipEntries.push({
-      name: `${String(i + 1).padStart(padWidth, "0")}.${ext}`,
-      bytes,
-    });
-    options.onProgress?.(i + 1, total);
+    const baseConvert = options.convertPage ?? convertDataUrlToJpeg;
+    const blob = await buildMangaPdfFromProducer(
+      total,
+      async (index) => {
+        const dataUrl = await getPageImage(index);
+        options.onProgress?.(index * 2 + 1, totalSteps);
+        return { dataUrl };
+      },
+      {
+        signal: options.signal,
+        convertPage: async (dataUrl) => {
+          throwIfExportAborted(options.signal);
+          return baseConvert(dataUrl);
+        },
+        onProgress: (donePages) => {
+          options.onProgress?.(donePages * 2, totalSteps);
+        },
+      },
+    );
+    const filename = sanitizeExportFilename(book.title, "pdf");
+    return { blob, filename, pageCount: total, translatedPageCount };
   }
 
   const mimeType =
     format === "cbz" ? "application/vnd.comicbook+zip" : "application/zip";
-  const blob = buildZipBlob(zipEntries, { mimeType, now: options.now });
+  const blob = await buildMangaZipFromProducer(
+    total,
+    async (index) => ({ dataUrl: await getPageImage(index) }),
+    {
+      mimeType,
+      now: options.now,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    },
+  );
   const zipFilename = sanitizeExportFilename(book.title, "zip");
   const filename =
     format === "cbz" ? zipFilename.replace(/\.zip$/i, ".cbz") : zipFilename;

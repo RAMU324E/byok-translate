@@ -61,6 +61,12 @@ vi.mock("webextension-polyfill", () => ({ default: browserStub }));
 import { DEFAULT_CONFIG } from "../../src/shared/config";
 import { clearByokLogs, getByokLogs } from "../../src/shared/byok-debug";
 import type { Config, ServiceConfig } from "../../src/shared/types";
+import {
+  clearTranslationCache,
+  getTranslationCacheCount,
+  setCachedTranslation,
+  translationCache,
+} from "../../src/background/cache";
 import type { TranslationService } from "../../src/background/services/base";
 import {
   clearPageContextCache,
@@ -68,6 +74,8 @@ import {
   handleDetectLanguage,
   redactConfigForContent,
 } from "../../src/background/index";
+import { __resetMangaPurgeCoalesceForTest } from "../../src/background/manga-service";
+import { detectWithCache } from "../../src/manga/detection-cache";
 import { t, type UiLocale } from "../../src/ui/shared/i18n";
 
 beforeEach(() => {
@@ -550,5 +558,303 @@ describe("background detectLanguage & analyzePageContext handlers", () => {
     expect(joined).not.toContain(secretTitle);
     expect(joined).not.toContain(secretSample);
     expect(joined).not.toContain("sk-test-secret");
+  });
+});
+
+describe("background clearCache handler", () => {
+  const dispatchClearCache = (payload: Record<string, unknown> = {}) => {
+    for (const [listener] of browserStub.runtime.onMessage.addListener.mock
+      .calls) {
+      const result = listener({ type: "clearCache", ...payload }, {});
+      if (
+        result &&
+        typeof (result as { then?: unknown }).then === "function"
+      ) {
+        return result as Promise<{ ok?: boolean; cleared?: number }>;
+      }
+    }
+    throw new Error("missing clearCache handler");
+  };
+
+  const dispatchMangaPurge = (maxAgeMs: number) =>
+    new Promise<{ ok?: boolean; removed?: number; error?: string }>(
+      (resolve, reject) => {
+        for (const [listener] of browserStub.runtime.onMessage.addListener.mock
+          .calls) {
+          const handled = (
+            listener as (
+              msg: unknown,
+              sender: unknown,
+              sendResponse: (res: unknown) => void,
+            ) => unknown
+          )(
+            { type: "byok_purge_manga_cache", maxAgeMs },
+            {},
+            (res) =>
+              resolve(
+                res as { ok?: boolean; removed?: number; error?: string },
+              ),
+          );
+          if (handled === true) return;
+        }
+        reject(new Error("missing byok_purge_manga_cache handler"));
+      },
+    );
+
+  beforeEach(async () => {
+    __resetMangaPurgeCoalesceForTest();
+    await clearTranslationCache();
+    browserStub.tabs.query.mockResolvedValue([]);
+    browserStub.tabs.sendMessage.mockClear();
+  });
+
+  it("clears both text translation cache and manga caches cleanly without throwing when offscreen is unavailable", async () => {
+    const now = Date.now();
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "Hello" },
+      { text: "你好", createdAt: now },
+    );
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "World" },
+      { text: "世界", createdAt: now },
+    );
+    expect(await getTranslationCacheCount()).toBe(2);
+
+    // Populate manga detection cache and verify cache hit prior to clearCache
+    const detectSpy = vi.fn(async () => [
+      {
+        bounding: [10, 20, 100, 160] as [number, number, number, number],
+        label: 1,
+        probability: 0.92,
+        area: 16_000,
+      },
+    ]);
+    await detectWithCache("data:image/png;base64,FAKE_MANGA_PAGE", detectSpy);
+    await detectWithCache("data:image/png;base64,FAKE_MANGA_PAGE", detectSpy);
+    expect(detectSpy).toHaveBeenCalledTimes(1);
+
+    // Simulate open tab + rejecting runtime.sendMessage (no offscreen document)
+    browserStub.tabs.query.mockResolvedValueOnce([{ id: 88 }]);
+    const runtimeAny = browserStub.runtime as Record<string, unknown>;
+    const sendMessageMock = vi
+      .fn()
+      .mockRejectedValue(
+        new Error("Could not establish connection. Receiving end does not exist."),
+      );
+    runtimeAny.sendMessage = sendMessageMock;
+
+    try {
+      const response = await dispatchClearCache();
+      expect(response).toEqual({ ok: true, cleared: 2 });
+      expect(await getTranslationCacheCount()).toBe(0);
+
+      // Offscreen manga purge was attempted and its error gracefully absorbed
+      expect(sendMessageMock).toHaveBeenCalledWith({
+        type: "byok_offscreen_purge_manga_cache",
+        maxAgeMs: 0,
+      });
+      expect(browserStub.tabs.sendMessage).toHaveBeenCalledWith(88, {
+        type: "byok_manga_cache_purged",
+        maxAgeMs: 0,
+      });
+
+      // Manga detection cache was purged so re-detecting invokes detector again
+      await detectWithCache("data:image/png;base64,FAKE_MANGA_PAGE", detectSpy);
+      expect(detectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(runtimeAny, "sendMessage");
+    }
+  });
+
+  it("propagates maxAgeMs to recent text cache and manga cache purge even when runtime.sendMessage is absent", async () => {
+    const now = Date.now();
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "Old entry" },
+      { text: "旧条目", createdAt: now - 3 * 60 * 60 * 1000 },
+    );
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "Recent entry" },
+      { text: "新条目", createdAt: now },
+    );
+
+    const response = await dispatchClearCache({ maxAgeMs: 30 * 60 * 1000 });
+    expect(response).toEqual({ ok: true, cleared: 1 });
+    expect(await getTranslationCacheCount()).toBe(1);
+  });
+
+  it.each([0, 30 * 60_000])(
+    "coalesces concurrent clearCache and byok_purge_manga_cache (maxAgeMs=%i) so removed count > 0 is preserved and tabs are notified once",
+    async (maxAgeMs) => {
+      const now = Date.now();
+      await setCachedTranslation(
+        { serviceId: "openai", from: "en", to: "zh-CN", text: `Entry-${maxAgeMs}` },
+        { text: "条目", createdAt: now },
+      );
+
+      let storedVisionEntries = 4;
+      const runtimeAny = browserStub.runtime as Record<string, unknown>;
+      const stubAny = browserStub as Record<string, unknown>;
+      const sendMessageMock = vi.fn(async (msg: unknown) => {
+        const typed = msg as { type?: string; maxAgeMs?: number } | undefined;
+        if (typed?.type === "byok_offscreen_purge_manga_cache") {
+          const removed = storedVisionEntries;
+          storedVisionEntries = 0;
+          return { ok: true, removed };
+        }
+        return undefined;
+      });
+
+      stubAny.offscreen = {
+        createDocument: vi.fn(async () => undefined),
+        closeDocument: vi.fn(async () => undefined),
+      };
+      runtimeAny.getContexts = vi.fn(async () => [
+        { contextType: "OFFSCREEN_DOCUMENT" },
+      ]);
+      runtimeAny.sendMessage = sendMessageMock;
+      browserStub.tabs.query.mockResolvedValue([{ id: 77 }]);
+
+      try {
+        const [webRes, mangaRes] = await Promise.all([
+          dispatchClearCache(maxAgeMs > 0 ? { maxAgeMs } : {}),
+          dispatchMangaPurge(maxAgeMs),
+        ]);
+
+        expect(webRes).toEqual({ ok: true, cleared: 1 });
+        expect(mangaRes).toEqual({ ok: true, removed: 4 });
+        expect(sendMessageMock).toHaveBeenCalledTimes(1);
+        expect(sendMessageMock).toHaveBeenCalledWith({
+          type: "byok_offscreen_purge_manga_cache",
+          maxAgeMs,
+        });
+        expect(browserStub.tabs.sendMessage).toHaveBeenCalledTimes(1);
+        expect(browserStub.tabs.sendMessage).toHaveBeenCalledWith(77, {
+          type: "byok_manga_cache_purged",
+          maxAgeMs,
+        });
+      } finally {
+        Reflect.deleteProperty(stubAny, "offscreen");
+        Reflect.deleteProperty(runtimeAny, "getContexts");
+        Reflect.deleteProperty(runtimeAny, "sendMessage");
+      }
+    },
+  );
+
+  it("purges manga caches without spawning offscreen.html when getContexts reports no active offscreen document", async () => {
+    const now = Date.now();
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "ColdOffscreen" },
+      { text: "无后台文档", createdAt: now },
+    );
+
+    const detectSpy = vi.fn(async () => [
+      {
+        bounding: [5, 10, 80, 120] as [number, number, number, number],
+        label: 1,
+        probability: 0.95,
+        area: 9600,
+      },
+    ]);
+    await detectWithCache("data:image/png;base64,COLD_OFFSCREEN_PAGE", detectSpy);
+    await detectWithCache("data:image/png;base64,COLD_OFFSCREEN_PAGE", detectSpy);
+    expect(detectSpy).toHaveBeenCalledTimes(1);
+
+    const createDocumentMock = vi.fn(async () => undefined);
+    const getContextsMock = vi.fn(async () => []);
+    const sendMessageMock = vi.fn(async () => ({ ok: true, removed: 0 }));
+
+    const stubAny = browserStub as Record<string, unknown>;
+    const runtimeAny = browserStub.runtime as Record<string, unknown>;
+    stubAny.offscreen = {
+      createDocument: createDocumentMock,
+      closeDocument: vi.fn(async () => undefined),
+    };
+    runtimeAny.getContexts = getContextsMock;
+    runtimeAny.sendMessage = sendMessageMock;
+    browserStub.tabs.query.mockResolvedValueOnce([{ id: 91 }]);
+
+    try {
+      const response = await dispatchClearCache();
+      expect(response).toEqual({ ok: true, cleared: 1 });
+      expect(await getTranslationCacheCount()).toBe(0);
+
+      expect(getContextsMock).toHaveBeenCalledOnce();
+      expect(createDocumentMock).not.toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(browserStub.tabs.sendMessage).toHaveBeenCalledTimes(1);
+      expect(browserStub.tabs.sendMessage).toHaveBeenCalledWith(91, {
+        type: "byok_manga_cache_purged",
+        maxAgeMs: 0,
+      });
+
+      await detectWithCache(
+        "data:image/png;base64,COLD_OFFSCREEN_PAGE",
+        detectSpy,
+      );
+      expect(detectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(stubAny, "offscreen");
+      Reflect.deleteProperty(runtimeAny, "getContexts");
+      Reflect.deleteProperty(runtimeAny, "sendMessage");
+    }
+  });
+
+  it("still coalesces Promise.all([clearCache, byok_purge_manga_cache]) when translationCache.count() takes > 300ms", async () => {
+    await setCachedTranslation(
+      { serviceId: "openai", from: "en", to: "zh-CN", text: "SlowIdbCount" },
+      { text: "慢计数", createdAt: Date.now() },
+    );
+
+    const origCount = translationCache.count.bind(translationCache);
+    const countSpy = vi
+      .spyOn(translationCache, "count")
+      .mockImplementationOnce(async () => {
+        await new Promise((r) => setTimeout(r, 450));
+        return origCount();
+      });
+
+    let storedVisionEntries = 3;
+    const stubAny = browserStub as Record<string, unknown>;
+    const runtimeAny = browserStub.runtime as Record<string, unknown>;
+    const sendMessageMock = vi.fn(async (msg: unknown) => {
+      const typed = msg as { type?: string } | undefined;
+      if (typed?.type === "byok_offscreen_purge_manga_cache") {
+        const removed = storedVisionEntries;
+        storedVisionEntries = 0;
+        return { ok: true, removed };
+      }
+      return undefined;
+    });
+
+    stubAny.offscreen = {
+      createDocument: vi.fn(async () => undefined),
+      closeDocument: vi.fn(async () => undefined),
+    };
+    runtimeAny.getContexts = vi.fn(async () => [
+      { contextType: "OFFSCREEN_DOCUMENT" },
+    ]);
+    runtimeAny.sendMessage = sendMessageMock;
+    browserStub.tabs.query.mockResolvedValue([{ id: 55 }]);
+
+    try {
+      const [webRes, mangaRes] = await Promise.all([
+        dispatchClearCache(),
+        dispatchMangaPurge(0),
+      ]);
+
+      expect(webRes).toEqual({ ok: true, cleared: 1 });
+      expect(mangaRes).toEqual({ ok: true, removed: 3 });
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      expect(browserStub.tabs.sendMessage).toHaveBeenCalledTimes(1);
+      expect(browserStub.tabs.sendMessage).toHaveBeenCalledWith(55, {
+        type: "byok_manga_cache_purged",
+        maxAgeMs: 0,
+      });
+    } finally {
+      countSpy.mockRestore();
+      Reflect.deleteProperty(stubAny, "offscreen");
+      Reflect.deleteProperty(runtimeAny, "getContexts");
+      Reflect.deleteProperty(runtimeAny, "sendMessage");
+    }
   });
 });

@@ -54,6 +54,26 @@ const zhCN = {
   errorMissingContainer: "无效的 EPUB 结构：缺少 META-INF/container.xml。",
   errorMissingOpf: "无效的 EPUB 结构：找不到 OPF 书籍描述文件。",
   errorNoChapters: "该 EPUB 中未找到可翻译的章节内容。",
+  recentBooksTitle: "最近阅读",
+  recentResume: "继续阅读",
+  recentReselectHint: "重新选择同名文件即可秒恢复进度与校订",
+  recentDelete: "删除记录",
+  recentDeleteConfirm:
+    "确定要删除「{name}」的阅读记录、缓存文件及所有语言的人工校订吗？此操作不可撤销。",
+  recentDeleteFailed: "删除阅读记录失败，请稍后重试。",
+  recentProgressMeta: "已译 {done}/{total} 段",
+  recentProgressCount: "已译 {done} 段",
+  recentEditedMeta: "已校订 {count} 处",
+  editedBadge: "已校订",
+  editParagraph: "编辑",
+  saveEdit: "保存",
+  cancelEdit: "取消",
+  restoreMachine: "恢复原译",
+  editPlaceholder: "输入校订译文（Ctrl+Enter 保存，Esc 取消）…",
+  quotaExceededWarning:
+    "本地存储空间已满，当前阅读进度与校订仅保存在本页内存中，导出 EPUB 不受影响。可在扩展设置中清理旧文档记录。",
+  recentBinaryMissing:
+    "缓存的电子书文件已被清理，请重新选择原 .epub 文件以恢复进度与校订。",
 } as const;
 
 export type EpubI18nKey = keyof typeof zhCN;
@@ -107,6 +127,26 @@ const en: Record<EpubI18nKey, string> = {
   errorMissingContainer: "Invalid EPUB structure: missing META-INF/container.xml.",
   errorMissingOpf: "Invalid EPUB structure: OPF package document not found.",
   errorNoChapters: "No translatable XHTML chapters were found in this EPUB.",
+  recentBooksTitle: "Recent Ebooks",
+  recentResume: "Resume",
+  recentReselectHint: "Re-select file to restore progress & edits",
+  recentDelete: "Remove from history",
+  recentDeleteConfirm:
+    'Delete reading history, cached file, and all manual edits across languages for "{name}"? This cannot be undone.',
+  recentDeleteFailed: "Failed to remove reading history. Please try again.",
+  recentProgressMeta: "{done}/{total} paragraphs",
+  recentProgressCount: "{done} translated",
+  recentEditedMeta: "{count} edited",
+  editedBadge: "Edited",
+  editParagraph: "Edit",
+  saveEdit: "Save",
+  cancelEdit: "Cancel",
+  restoreMachine: "Restore machine translation",
+  editPlaceholder: "Enter revised translation (Ctrl+Enter to save, Esc to cancel)…",
+  quotaExceededWarning:
+    "Local storage quota exceeded. Reading progress and edits remain active in memory and EPUB export still works. You can free space in Options.",
+  recentBinaryMissing:
+    "Cached ebook binary is no longer stored. Please re-select the original .epub file to restore progress and edits.",
 };
 
 const zhTW: Record<EpubI18nKey, string> = {
@@ -155,6 +195,26 @@ const zhTW: Record<EpubI18nKey, string> = {
   errorMissingContainer: "無效的 EPUB 結構：缺少 META-INF/container.xml。",
   errorMissingOpf: "無效的 EPUB 結構：找不到 OPF 書籍描述檔。",
   errorNoChapters: "此 EPUB 中找不到可翻譯的章節內容。",
+  recentBooksTitle: "最近閱讀",
+  recentResume: "繼續閱讀",
+  recentReselectHint: "重新選擇同名檔案即可秒恢復進度與校訂",
+  recentDelete: "刪除記錄",
+  recentDeleteConfirm:
+    "確定要刪除「{name}」的閱讀記錄、快取檔案及所有語言的人工校訂嗎？此操作無法復原。",
+  recentDeleteFailed: "刪除閱讀記錄失敗，請稍後重試。",
+  recentProgressMeta: "已譯 {done}/{total} 段",
+  recentProgressCount: "已譯 {done} 段",
+  recentEditedMeta: "已校訂 {count} 處",
+  editedBadge: "已校訂",
+  editParagraph: "編輯",
+  saveEdit: "儲存",
+  cancelEdit: "取消",
+  restoreMachine: "恢復原譯",
+  editPlaceholder: "輸入校訂譯文（Ctrl+Enter 儲存，Esc 取消）…",
+  quotaExceededWarning:
+    "本機儲存空間已滿，目前閱讀進度與校訂僅保留於本頁記憶體中，匯出 EPUB 不受影響。可於擴充功能設定清理舊文件記錄。",
+  recentBinaryMissing:
+    "快取的電子書檔案已被清理，請重新選擇原 .epub 檔案以恢復進度與校訂。",
 };
 
 const ja: Record<EpubI18nKey, string> = {
@@ -206,6 +266,26 @@ const ja: Record<EpubI18nKey, string> = {
   errorMissingContainer: "無効な EPUB 構造です：META-INF/container.xml が見つかりません。",
   errorMissingOpf: "無効な EPUB 構造です：OPF パッケージファイルが見つかりません。",
   errorNoChapters: "この EPUB 内に翻訳可能な XHTML の章が見つかりませんでした。",
+  recentBooksTitle: "最近の電子書籍",
+  recentResume: "続きを読む",
+  recentReselectHint: "ファイルを再選択すると進捗と校訂を即座に復元できます",
+  recentDelete: "履歴から削除",
+  recentDeleteConfirm:
+    "「{name}」の閲覧履歴、キャッシュファイル、および全言語の手動校訂を削除しますか？この操作は元に戻せません。",
+  recentDeleteFailed: "閲覧履歴の削除に失敗しました。もう一度お試しください。",
+  recentProgressMeta: "{done}/{total} 段落を翻訳済み",
+  recentProgressCount: "{done} 段落を翻訳済み",
+  recentEditedMeta: "校訂 {count} 箇所",
+  editedBadge: "校訂済み",
+  editParagraph: "編集",
+  saveEdit: "保存",
+  cancelEdit: "キャンセル",
+  restoreMachine: "機械翻訳に戻す",
+  editPlaceholder: "校訂訳を入力（Ctrl+Enter で保存、Esc でキャンセル）…",
+  quotaExceededWarning:
+    "ローカルストレージの上限に達しました。現在の進捗と校訂はこのタブのメモリ内で保持され、EPUB 出力には影響しません。設定画面から古い履歴を削除できます。",
+  recentBinaryMissing:
+    "キャッシュされた電子書籍データが見つかりません。元の .epub ファイルを再選択すると進捗と校訂を復元できます。",
 };
 
 const TABLES: Record<UiLocale, Record<EpubI18nKey, string>> = {

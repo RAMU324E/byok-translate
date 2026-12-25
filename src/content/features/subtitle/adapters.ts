@@ -4,6 +4,12 @@ import type {
   SubtitleCue,
   SubtitleNetworkFormat,
 } from "../../../shared/subtitle-types";
+import {
+  hostMatches,
+  TTML_PATTERN,
+  VTT_PATTERN,
+  VTT_SRT_PATTERN,
+} from "./early-patterns";
 import { cleanSubtitleText, parseCapturedSubtitle } from "./parsers";
 import { buildPortedSubtitleAdapters } from "./ported-adapters";
 
@@ -65,17 +71,6 @@ export class SubtitleCaptureHub {
       listener(capture);
     }
   }
-}
-
-function hostMatches(
-  url: URL,
-  hosts: readonly string[],
-  hostPattern?: RegExp,
-): boolean {
-  if (hostPattern && hostPattern.test(url.hostname)) return true;
-  return hosts.some(
-    (host) => url.hostname === host || url.hostname.endsWith(`.${host}`),
-  );
 }
 
 const STORYBOARD_VTT_URL_RE =
@@ -475,12 +470,6 @@ function trackSource(document: Document): SubtitleCueSource {
   };
 }
 
-const VTT_PATTERN = "(?:\\.vtt(?:$|[?#])|subtitle|caption|texttrack)";
-const VTT_SRT_PATTERN =
-  "(?:\\.(?:vtt|srt|webvtt)(?:$|[?#])|subtitle|caption|texttrack)";
-const TTML_PATTERN =
-  "(?:\\.ttml(?:$|[?#])|\\.dfxp(?:$|[?#])|timedtext|subtitle)";
-
 export const SUBTITLE_ADAPTERS: readonly SubtitleAdapter[] = [
   networkAdapter(
     "youtube",
@@ -553,7 +542,14 @@ export const SUBTITLE_ADAPTERS: readonly SubtitleAdapter[] = [
       },
     },
   ),
-  networkAdapter("twitter", ["twitter.com", "x.com"], VTT_PATTERN, "auto"),
+  networkAdapter("twitter", ["twitter.com", "x.com"], VTT_PATTERN, "auto", {
+    mountConfig: {
+      videoSelector: '[data-testid="videoPlayer"] video, video',
+      containerSelector:
+        '[data-testid="videoPlayer"], [data-testid="videoComponent"], div:has(> video)',
+      controlBarSelector: '[class*="group/controls"]',
+    },
+  }),
   networkAdapter("facebook", ["facebook.com", "fb.watch"], VTT_PATTERN, "auto"),
   networkAdapter("dailymotion", ["dailymotion.com"], VTT_PATTERN, "auto"),
   // Curated v1 video & anime/streaming adapters (native subtitles + BYOK ASR mount metadata)

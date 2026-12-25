@@ -27,6 +27,30 @@ Copy-paste-ready metadata, single-purpose statement, permission justifications, 
 - **Privacy Policy URL**: `https://github.com/RAMU324E/byok-translate/blob/main/PRIVACY.md`
 - **Languages**: `English`, `Chinese (Simplified)`
 
+### Search Terms / Keywords — Microsoft Edge Add-ons Partner Center (7 EN + 7 ZH)
+
+Copy-paste directly into **Microsoft Edge Add-ons Partner Center → Store listings → Search terms** (maximum 7 terms per language, ≤ 30 characters per term, ≤ 21 single words total) once `v0.4.22` goes Live:
+
+- **English (`en`, 7 terms — 14 words total)**:
+  1. `bilingual translator`
+  2. `PDF translator`
+  3. `manga translator`
+  4. `webpage translator`
+  5. `subtitle translator`
+  6. `EPUB translator`
+  7. `AI translator`
+  - *Quick comma-separated paste*: `bilingual translator, PDF translator, manga translator, webpage translator, subtitle translator, EPUB translator, AI translator`
+
+- **简体中文 (`zh-CN`, 7 terms)**:
+  1. `双语翻译`
+  2. `PDF 翻译`
+  3. `漫画翻译`
+  4. `网页翻译`
+  5. `视频字幕翻译`
+  6. `EPUB 翻译`
+  7. `BYOK AI`
+  - *Quick comma-separated paste*: `双语翻译, PDF 翻译, 漫画翻译, 网页翻译, 视频字幕翻译, EPUB 翻译, BYOK AI`
+
 ### Detailed Store Description — English (Copy-Paste Ready)
 
 ```text
@@ -40,7 +64,7 @@ KEY FEATURES
 - Translate main content (Alt+A) or the entire page (Alt+W) and switch instantly between bilingual and translation-only modes (Alt+T), with 14 adaptive translation themes (including Subtle underline) that look clean on both dark and light sites.
 - Smart whole-page filtering skips compact view/age chips and repetitive short UI buttons by default (with an Options toggle when full UI button translation is needed on unfamiliar sites).
 - Preserves code blocks, formulas, and page layouts with built-in site rules for technical documentation, forums, news sites, and academic papers (including one-click arXiv bilingual HTML/PDF reading).
-- Includes streaming text selection dictionary (phonetics, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel / Firefox Sidebar for quick text translation and writing assistance.
+- Includes streaming text selection translation with Google dictionary lookup (phonetics, definitions, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel / Firefox Sidebar for quick text translation and writing assistance.
 
 2. Local On-Device Detection, Offline 2× Super-Resolution & Multimodal Image Translation
 - Bundled ONNX Runtime Web (RT-DETR v4-s INT8 + 3 offline 2× super-resolution models, WebGPU/WASM) runs locally in your browser to detect speech bubbles, borderless text, and optionally upscale images independently from translation.
@@ -53,8 +77,9 @@ KEY FEATURES
 - Native CC first, with optional on-demand local audio extraction helper (native-asr) for captionless videos using your own Whisper API key.
 
 4. Local EPUB & PDF Bilingual Readers
+- Built-in side-by-side bilingual PDF reader & spread exporter for both web and local PDFs: features a collapsible outline/TOC sidebar with citation jump links, smart scroll-following auto-translate, academic display-formula / algorithm / data-table layout protection, inline translation editing, side-by-side spread or translation-only PDF export, and a responsive stacked mobile view.
 - Local EPUB bilingual translator parses and rebuilds .epub archives on-device (skipping DRM-protected files and preserving inline formatting and vertical layouts) and exports bilingual or translation-only .epub files.
-- Built-in bilingual PDF reader for both web and local PDF files.
+- Persistent local reading sessions across PDF, EPUB, and local subtitle files: automatically resumes your last reading position and saves inline translation edits locally in IndexedDB.
 
 5. Native BYOK Protocols & Zero-Key Fallback
 - Works out of the box with zero-key Google and Microsoft translation services.
@@ -80,7 +105,7 @@ PRIVACY FIRST
 - 一键翻译页面主内容（Alt+A）或整页（Alt+W），随时切换双语对照 / 仅译文（Alt+T），提供 14 款深浅网页自适应译文主题（含跟随文字色的柔和下划线）。
 - 整页模式默认智能跳过计数/时间芯片与重复短操作按钮，并在设置页提供可选控件翻译开关。
 - 内置海量站点适配规则，保留代码块与数学公式排版，支持 arXiv 论文一键双语 HTML / PDF 阅读。
-- 支持流式划词词典（双语例句与朗读）、输入框中英互译，以及浏览器原生侧边栏快译与写作辅助。
+- 支持流式划词翻译与 Google 词典查词（音标、释义、双语例句与朗读）、输入框中英互译，以及浏览器原生侧边栏快译与写作辅助。
 
 2. 本地端侧检出 + 离线 2× 超分 + 多模态图文 / 漫画翻译
 - 内置本地 ONNX Runtime Web（RT-DETR v4-s INT8 文本检测 + 3 档离线 2× 保线条超分模型，WebGPU/WASM 离线运行），超分与翻译完全解耦，结合用户自配多模态视觉模型完成译文嵌字，保留原图横竖排布局。
@@ -93,8 +118,9 @@ PRIVACY FIRST
 - 优先开启原生 CC，支持本地字幕文件翻译，并可选配合本地 native-asr 辅助工具与自备 Whisper API Key 为无字幕视频按需生成双语字幕。
 
 4. 本地 EPUB 与 PDF 双语阅读
-- 本地 EPUB 双语电子书翻译器在浏览器端纯本地解析与回包，保留行内格式与竖排样式，支持导出双语对照或仅译文 .epub。
-- 内置在线与本地 PDF 双语阅读器。
+- 内置在线与本地左右双页并排 PDF 双语阅读器与对开导出器：支持可折叠目录大纲（TOC）侧栏与引用跳转、跟随滚动的智能自动翻译、学术独立公式 / 伪代码 / 三线数据表排版保护、译文行内手动精修校订、导出双页对开或单页译文 PDF，以及移动端窄屏自适应上下对照视图。
+- 本地 EPUB 双语电子书翻译器在浏览器端纯本地解析与回包（跳过 DRM 加密文件，保留行内格式与竖排样式），支持导出双语对照或仅译文 .epub。
+- 跨 PDF、EPUB 与本地字幕文件的本地阅读断点恢复：基于本地 IndexedDB 自动记住上次阅读页码/章节与行内校订译文。
 
 5. 多协议 BYOK 与免 Key 开箱即用
 - 默认内置免 Key 的 Google / 微软翻译，安装即可使用。
@@ -225,9 +251,9 @@ No paid API key or account is required to test the core features of BYOK Transla
     3. Clean Options page (`Options → Services` or `Options → General` showing Warm Paper / Warm Charcoal themes and `中 / EN` toggle) + Popup (`1280×800`).
     4. Local EPUB Bilingual Translator or Local Manga Studio with public-domain / synthetic sample artwork (`1280×800`).
     5. Local 30-day Token Usage & Prompt Cache dashboard (`Options → Cache / import and export`, `1280×800`).
-- [ ] **Promo Tiles**:
-  - Small promo tile: `440×280` PNG (required by CWS & Edge).
-  - Marquee promo tile (optional): `1400×560` PNG.
+- [x] **Promo Tiles**:
+  - Small promo tile: `440×280` PNG (`docs/images/store/promo-small-440x280.png`, required by CWS & Edge).
+  - Large / Marquee promo tile: `1400×560` PNG (`docs/images/store/promo-large-1400x560.png`, Edge large promotional tile & CWS marquee).
 
 ### 6.2 Technical & Policy Pre-Flight
 - [ ] Verify `PRIVACY.md` is committed and live on the `main` branch at `https://github.com/RAMU324E/byok-translate/blob/main/PRIVACY.md` before submitting.
@@ -249,18 +275,21 @@ No paid API key or account is required to test the core features of BYOK Transla
 
 ---
 
-## 7. Firefox AMO Submission Pack (Copy-Paste Ready)
+## 7. Firefox AMO & Automated Store Submission Pack (Copy-Paste Ready)
 
-### 7.1 AMO Submission Settings
+### 7.1 AMO Submission Settings & CLI Release Workflow (`v0.4.22+`)
 - **Submission Portal**: `https://addons.mozilla.org/developers/addon/submit/agreement`
 - **Distribution Channel**:
   - **On this site (Listed)**: Recommended — publishes to AMO for Desktop Firefox (`>= 140.0`) and Firefox for Android (`>= 142.0`).
   - **On your own (Unlisted / Self-distributed)**: Optional — obtains an official Mozilla signature for direct `.xpi` distribution on GitHub Releases.
 - **Add-on ID (declared in manifest)**: `byok-translate@ramu324e.github.io`
 - **Compatible Platforms**: Check both **Firefox** (`140.0+`) and **Firefox for Android** (`142.0+`).
-- **Extension File to Upload**: `byok-translate-v0.4.8-firefox.xpi` (built via `corepack pnpm pack:firefox`)
+- **Extension File to Upload**: `byok-translate-v<version>-firefox.xpi` (e.g., `byok-translate-v0.4.22-firefox.xpi`, built via `corepack pnpm pack:firefox`)
 - **Do you need to submit source code?**: **Yes** (bundled with Vite 8 / TypeScript / Preact)
-- **Source Code Archive to Upload**: `byok-translate-v0.4.8-firefox-source.zip` (generated automatically alongside the `.xpi` by `corepack pnpm pack:firefox`, with `AMO_BUILD_INSTRUCTIONS.md` included at archive root).
+- **Source Code Archive to Upload**: `byok-translate-v<version>-firefox-source.zip` (e.g., `byok-translate-v0.4.22-firefox-source.zip`, generated automatically alongside the `.xpi` by `corepack pnpm pack:firefox`, with `AMO_BUILD_INSTRUCTIONS.md` included at archive root).
+- **Automated Store Publishing Scripts (`v0.4.22+`)**:
+  - **Firefox AMO**: Run `npm run publish:firefox` (or `corepack pnpm publish:firefox`) to package and submit `byok-translate-v<version>-firefox.xpi` together with `byok-translate-v<version>-firefox-source.zip` and reviewer notes via the AMO API.
+  - **Microsoft Edge Add-ons**: Run `npm run publish:edge` (or `corepack pnpm publish:edge`) to upload `byok-translate-v<version>.zip` and publish to Microsoft Edge Add-ons Partner Center (note: Edge Partner Center blocks draft edits while an earlier submission is still `In review`; wait until the active submission goes `Live` before updating store search terms or promo tiles).
 - **License**: `MIT`
 - **Categories**: `Language Support` / `Productivity`
 - **Privacy Policy**: Paste `PRIVACY.md` (or link `https://github.com/RAMU324E/byok-translate/blob/main/PRIVACY.md`) and declare **Website content** is sent directly from the user's browser to the user's chosen translation/AI endpoint only upon explicit user translation action; developer collects zero data.
@@ -271,14 +300,14 @@ No paid API key or account is required to test the core features of BYOK Transla
 Thank you for reviewing BYOK Translate (byok-translate@ramu324e.github.io).
 
 1. Reproducible Build from Source Archive
-The attached source archive (byok-translate-v0.4.8-firefox-source.zip) contains AMO_BUILD_INSTRUCTIONS.md at the root.
+The attached source archive (byok-translate-v<version>-firefox-source.zip, e.g., byok-translate-v0.4.22-firefox-source.zip) contains AMO_BUILD_INSTRUCTIONS.md at the root.
 Environment: Node.js 20.x or 22.x (LTS), pnpm 10.33.0 (via `corepack enable`).
 Build commands:
   corepack enable
   pnpm install --frozen-lockfile
   pnpm build:firefox
   node scripts/pack-firefox.mjs
-Output: dist-firefox/ and byok-translate-v0.4.8-firefox.xpi.
+Output: dist-firefox/ and byok-translate-v<version>-firefox.xpi (e.g., byok-translate-v0.4.22-firefox.xpi).
 
 2. Notes on Static Scanner Warnings (`web-ext lint` = 0 errors)
 `pnpm lint:firefox` passes with 0 errors. All remaining warnings in bundled assets come strictly from unmodified upstream dependencies:

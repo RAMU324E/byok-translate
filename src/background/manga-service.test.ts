@@ -797,4 +797,82 @@ describe("manga-service background cache & in-flight deduplication", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("schedules a backup MV3 alarm for offscreen idle close and only retires when no jobs are in flight", async () => {
+    vi.resetModules();
+    let alarmCallback: ((alarm: { name?: string }) => void) | undefined;
+    const alarmCreate = vi.fn();
+    const alarmClear = vi.fn();
+    const closeDocument = vi.fn(async () => undefined);
+    const localOffscreenSend = vi.fn();
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      alarms: {
+        create: alarmCreate,
+        clear: alarmClear,
+        onAlarm: {
+          addListener: vi.fn((cb) => {
+            alarmCallback = cb;
+          }),
+        },
+      },
+      contextMenus: {
+        create: vi.fn(),
+        onClicked: { addListener: vi.fn() },
+      },
+      offscreen: {
+        createDocument: vi.fn(async () => undefined),
+        closeDocument,
+      },
+      runtime: {
+        getURL: (p: string) => `chrome-extension://test/${p}`,
+        getContexts: vi.fn(async () => [{ contextType: "OFFSCREEN_DOCUMENT" }]),
+        sendMessage: localOffscreenSend,
+        onMessage: {
+          addListener: vi.fn((fn) => {
+            listener = fn;
+          }),
+        },
+      },
+    };
+
+    const mod = await import("./manga-service");
+    mod.registerMangaBackgroundHandlers();
+    expect(alarmCallback).toBeTypeOf("function");
+
+    // 1. Complete a request -> schedules backup alarm with delayInMinutes: 3
+    localOffscreenSend.mockResolvedValueOnce({ ok: true, removed: 1 });
+    await dispatch({ type: "byok_purge_manga_cache", maxAgeMs: 0 });
+    expect(alarmCreate).toHaveBeenCalledWith(mod.OFFSCREEN_IDLE_ALARM_NAME, {
+      delayInMinutes: 3,
+    });
+
+    // 2. While a new request is actively in flight, firing the alarm must NOT close offscreen
+    let resolveInFlight!: (val: unknown) => void;
+    localOffscreenSend.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveInFlight = resolve;
+      }),
+    );
+    const activeJob = dispatch(
+      {
+        type: "byok_translate_manga_image",
+        imageDataUrl: "data:image/png;base64,AAA",
+      },
+      { tab: { incognito: true } },
+    );
+    await vi.waitFor(() => expect(localOffscreenSend).toHaveBeenCalledTimes(2));
+
+    alarmCallback!({ name: mod.OFFSCREEN_IDLE_ALARM_NAME });
+    expect(closeDocument).not.toHaveBeenCalled();
+
+    // 3. Once the job finishes and idle state resumes, firing the backup alarm closes offscreen
+    resolveInFlight({ ok: true, dataUrl: "data:image/webp;base64,BBB", translatedCount: 1 });
+    await activeJob;
+    alarmCallback!({ name: "unrelated-alarm" });
+    expect(closeDocument).not.toHaveBeenCalled();
+
+    alarmCallback!({ name: mod.OFFSCREEN_IDLE_ALARM_NAME });
+    expect(closeDocument).toHaveBeenCalledTimes(1);
+  });
 });

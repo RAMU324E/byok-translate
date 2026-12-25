@@ -12,7 +12,7 @@ export default defineManifest({
   default_locale: "zh_CN",
   name: "__MSG_extName__",
   description: "__MSG_extDesc__",
-  version: "0.4.22",
+  version: "0.5.0",
   ...isolation,
   icons: {
     "16": "icons/icon-16.png",
@@ -72,7 +72,6 @@ export default defineManifest({
     {
       resources: [
         "src/pdf/index.html",
-        "icons/*",
       ],
       matches: ["<all_urls>"],
     },

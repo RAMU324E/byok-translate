@@ -8,7 +8,7 @@ import {
   type SubtitleCue,
 } from "../../../shared/subtitle-types";
 import type { LangCode } from "../../../shared/types";
-import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
+import { setUiLocaleOverride, t } from "../../i18n-content";
 import { detectTextLanguage } from "../../extract/language";
 import type { FeatureContext } from "../context";
 import {

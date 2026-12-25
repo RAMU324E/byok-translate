@@ -23,7 +23,7 @@ import {
   type SubtitleCue,
   type SubtitleDisplayMode,
 } from "../../../shared/subtitle-types";
-import { t } from "../../../ui/shared/i18n";
+import { t } from "../../i18n-content";
 import { getCuratedVideoSiteMount } from "./adapters";
 import { isDescendantThroughShadow } from "./renderer";
 
@@ -89,6 +89,7 @@ function clampVerticalMargin(margin: number): number {
 type ControlBarTheme =
   | "youtube"
   | "bilibili"
+  | "twitter"
   | "vjs"
   | "twitch"
   | "vimeo"
@@ -107,6 +108,8 @@ interface ControlBarRule {
   rootSelector: string;
   barSelectors: readonly string[];
   insertBeforeSelectors?: readonly string[];
+  /** Optional hostname guard so generic container selectors never match unrelated sites. */
+  hostPattern?: RegExp;
   /** When true, anchor directly in the parent of the matched insertBefore element (handles nested YouTube control groups). */
   useInsertBeforeParent?: boolean;
   preferPrepend?: boolean;
@@ -134,6 +137,25 @@ const PLAYER_CONTROL_BAR_RULES: readonly ControlBarRule[] = [
       ".bpx-player-ctrl-quality",
     ],
     preferPrepend: true,
+  },
+  {
+    theme: "twitter",
+    hostPattern: /(?:^|\.)(?:x|twitter)\.com$/i,
+    rootSelector:
+      '[data-testid="videoPlayer"], [data-testid="videoComponent"], div:has(> video)',
+    barSelectors: [
+      '[class*="group/controls"] div:has(> button svg[data-icon="icon-settings"])',
+      '[class*="group/controls"] div:has(> button svg[data-icon="icon-expand"])',
+      '[class*="group/controls"] div:has(> button svg[data-icon="icon-collapse"])',
+    ],
+    insertBeforeSelectors: [
+      'button:has(svg[data-icon*="caption" i])',
+      'button:has(svg[data-icon*="subtitle" i])',
+      'button:has(svg[data-icon="icon-settings"])',
+      'button:has(svg[data-icon="icon-expand"])',
+      'button:has(svg[data-icon="icon-collapse"])',
+    ],
+    preferPrepend: false,
   },
   {
     theme: "vjs",
@@ -272,7 +294,11 @@ function resolveControlBarMount(
     fullscreen instanceof HTMLElement &&
     isDescendantThroughShadow(fullscreen, video);
 
+  const hostname = window.location.hostname;
   for (const rule of PLAYER_CONTROL_BAR_RULES) {
+    if (rule.hostPattern && !rule.hostPattern.test(hostname)) {
+      continue;
+    }
     let root: Element | null;
     try {
       root = video.closest(rule.rootSelector);
@@ -546,10 +572,17 @@ function isYouTubeInlinePreviewVideo(video: HTMLVideoElement): boolean {
   }
 }
 
+function isTwitterSilentGifVideo(video: HTMLVideoElement): boolean {
+  const src =
+    video.currentSrc || video.getAttribute("src") || video.src || "";
+  return /\/tweet_video\//i.test(src);
+}
+
 function isDecorativeLoopVideo(video: HTMLVideoElement): boolean {
   return (
     Boolean(video.loop && video.muted && !video.controls) ||
-    isYouTubeInlinePreviewVideo(video)
+    isYouTubeInlinePreviewVideo(video) ||
+    isTwitterSilentGifVideo(video)
   );
 }
 
@@ -664,11 +697,47 @@ const SHADOW_STYLES = `
 }
 
 :host([data-dock="control-bar"][data-player-theme="bilibili"]) .asr-icon,
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-icon,
 :host([data-dock="control-bar"][data-player-theme="vjs"]) .asr-icon,
 :host([data-dock="control-bar"][data-player-theme="vimeo"]) .asr-icon,
 :host([data-dock="control-bar"][data-player-theme="plyr"]) .asr-icon {
   width: 18px;
   height: 18px;
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 9999px;
+  color: #ffffff;
+  opacity: 1;
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-icon {
+  transition: transform 200ms ease;
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill:hover,
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill:hover .asr-icon {
+  transform: scale(1.1);
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill:active {
+  background: rgba(255, 255, 255, 0.15);
+  transform: none;
+}
+
+:host([data-dock="control-bar"][data-player-theme="twitter"]) .asr-pill[data-state="active"]::after {
+  bottom: 5px;
+  width: 12px;
+  height: 2px;
 }
 
 :host([data-dock="control-bar"][data-player-theme="vimeo"]) .asr-pill {
@@ -819,14 +888,14 @@ const MENU_PORTAL_STYLES = `
   display: none;
 }
 
-/* Transparent hover bridge between icon button and portal popover */
+/* Transparent hover bridge between icon button and portal popover (matches 6px gap + 2px seam) */
 .asr-menu::after {
   content: "";
   position: absolute;
-  left: -16px;
-  right: -16px;
+  left: -12px;
+  right: -12px;
   top: 100%;
-  height: 32px;
+  height: 8px;
   background: transparent;
   pointer-events: auto;
 }
@@ -1293,6 +1362,70 @@ function buildShadowUi(
   };
 }
 
+function isFixedPositionSafeAncestor(el: HTMLElement): boolean {
+  try {
+    const style = window.getComputedStyle(el);
+    const hasTransform =
+      Boolean(style.transform && style.transform !== "none") ||
+      Boolean(style.filter && style.filter !== "none") ||
+      Boolean(
+        style.backdropFilter && style.backdropFilter !== "none",
+      ) ||
+      Boolean(style.perspective && style.perspective !== "none");
+    const hasContain = Boolean(
+      style.contain &&
+        style.contain !== "none" &&
+        style.contain !== "style" &&
+        style.contain !== "size",
+    );
+    return !hasTransform && !hasContain;
+  } catch {
+    return false;
+  }
+}
+
+function findTwitterHoverRoot(video: HTMLVideoElement): HTMLElement | null {
+  if (!/(?:^|\.)(?:x|twitter)\.com$/i.test(window.location.hostname)) {
+    return null;
+  }
+  const vRect = video.getBoundingClientRect();
+  let cur = video.parentElement;
+  let best: HTMLElement | null = null;
+  for (let depth = 0; depth < 4 && cur; depth += 1) {
+    if (!isFixedPositionSafeAncestor(cur)) {
+      return null;
+    }
+    const r = cur.getBoundingClientRect();
+    const matchesPlayerBox =
+      vRect.width === 0 ||
+      (Math.abs(r.width - vRect.width) <= 32 &&
+        Math.abs(r.height - vRect.height) <= 32);
+    if (matchesPlayerBox) {
+      best = cur;
+      try {
+        if (depth >= 2 && window.getComputedStyle(cur).isolation === "auto") {
+          return cur;
+        }
+      } catch {
+        // Continue scanning up to depth 3.
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return best;
+}
+
+function hasTwitterGroupControlsShell(video: HTMLVideoElement): boolean {
+  if (!/(?:^|\.)(?:x|twitter)\.com$/i.test(window.location.hostname)) {
+    return false;
+  }
+  const root =
+    video.closest(
+      '[data-testid="videoPlayer"], [data-testid="videoComponent"]',
+    ) ?? video.parentElement;
+  return Boolean(root?.querySelector('[class*="group/controls"]'));
+}
+
 function getPortalMountRoot(video?: HTMLVideoElement): HTMLElement {
   const fsEl = getFullscreenElement();
   if (fsEl instanceof HTMLElement) return fsEl;
@@ -1400,6 +1533,7 @@ function applyHostDockStyle(
     delete host.dataset.revealed;
     const isYouTube = theme === "youtube";
     const isVimeo = theme === "vimeo";
+    const isTwitter = theme === "twitter";
     host.style.cssText = [
       "position:relative",
       "overflow:visible",
@@ -1407,14 +1541,24 @@ function applyHostDockStyle(
       "align-items:center",
       "justify-content:center",
       isYouTube ? "vertical-align:top" : "vertical-align:middle",
-      isVimeo ? "height:24px" : "height:100%",
-      isYouTube ? "width:44px" : isVimeo ? "width:30px" : "width:36px",
-      isYouTube ? "min-width:40px" : isVimeo ? "min-width:28px" : "min-width:32px",
+      isVimeo ? "height:24px" : isTwitter ? "height:36px" : "height:100%",
+      isYouTube
+        ? "width:44px"
+        : isVimeo
+          ? "width:30px"
+          : "width:36px",
+      isYouTube
+        ? "min-width:40px"
+        : isVimeo
+          ? "min-width:28px"
+          : isTwitter
+            ? "min-width:36px"
+            : "min-width:32px",
       "padding:0",
-      isYouTube ? "margin:0" : "margin:0 2px",
+      isYouTube || isTwitter ? "margin:0" : "margin:0 2px",
       "border:0",
       "background-color:transparent",
-      "pointer-events:auto",
+      isTwitter ? "pointer-events:inherit" : "pointer-events:auto",
       "flex:0 0 auto",
       "z-index:auto",
     ].join(";");
@@ -1805,6 +1949,26 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       return;
     }
 
+    // On X/Twitter, once `.group/controls` exists, X unmounts the right-hand icon buttons
+    // whenever the pointer leaves the player. Stay in dormant `control-bar` mode rather than
+    // downgrading to a floating black pill that would flash or close an open menu.
+    if (hasTwitterGroupControlsShell(video)) {
+      state.cleanupHover?.();
+      releasePositionedContainer(state.positionedContainer);
+      state.positionedContainer = undefined;
+      if (
+        state.dockMode !== "control-bar" ||
+        state.host.dataset.playerTheme !== "twitter"
+      ) {
+        state.dockMode = "control-bar";
+        applyHostDockStyle(state.host, "control-bar", "twitter");
+      }
+      if (state.host.isConnected) {
+        state.host.remove();
+      }
+      return;
+    }
+
     const container = resolveFloatingMountContainer(video);
     if (!container) return;
     const dockChanged = state.dockMode !== "floating";
@@ -1877,10 +2041,13 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
   const mountButtonOnVideo = (video: HTMLVideoElement): void => {
     if (disposed || mounted.has(video) || isDecorativeLoopVideo(video)) return;
     const controlBar = resolveControlBarMount(video);
-    const floatingContainer = controlBar
-      ? null
-      : resolveFloatingMountContainer(video);
-    if (!controlBar && !floatingContainer) return;
+    const twitterControlsShell =
+      !controlBar && hasTwitterGroupControlsShell(video);
+    const floatingContainer =
+      controlBar || twitterControlsShell
+        ? null
+        : resolveFloatingMountContainer(video);
+    if (!controlBar && !twitterControlsShell && !floatingContainer) return;
 
     const host = document.createElement("div");
     host.dataset.byok = "video-asr-btn";
@@ -1891,10 +2058,13 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
     const { btn, labelEl, menuRefs } = buildShadowUi(host, menuPortal);
     getPortalMountRoot(video).append(menuPortal);
 
-    const dockMode: "control-bar" | "floating" = controlBar
-      ? "control-bar"
-      : "floating";
-    applyHostDockStyle(host, dockMode, controlBar?.theme);
+    const dockMode: "control-bar" | "floating" =
+      controlBar || twitterControlsShell ? "control-bar" : "floating";
+    applyHostDockStyle(
+      host,
+      dockMode,
+      controlBar?.theme ?? (twitterControlsShell ? "twitter" : undefined),
+    );
 
     const positionedContainer =
       !controlBar && floatingContainer && acquirePositionedContainer(floatingContainer)
@@ -1964,7 +2134,59 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       positionMenuInViewport(host, menuRefs.menu);
     };
 
+    let twitterHoverBridgeRoot: HTMLElement | null = null;
+    const onTwitterHoverRootLeave = (e: Event): void => {
+      if (!state.menuOpen) return;
+      const related = (e as MouseEvent).relatedTarget;
+      if (
+        related instanceof Node &&
+        (isDescendantThroughShadow(menuPortal, related) ||
+          isDescendantThroughShadow(menuRefs.menu, related))
+      ) {
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const attachTwitterHoverRootGuard = (): void => {
+      const nextRoot = findTwitterHoverRoot(video);
+      if (twitterHoverBridgeRoot === nextRoot) return;
+      detachTwitterHoverRootGuard(false);
+      if (!nextRoot) return;
+      twitterHoverBridgeRoot = nextRoot;
+      nextRoot.addEventListener("pointerout", onTwitterHoverRootLeave, true);
+      nextRoot.addEventListener("pointerleave", onTwitterHoverRootLeave, true);
+      nextRoot.addEventListener("mouseout", onTwitterHoverRootLeave, true);
+      nextRoot.addEventListener("mouseleave", onTwitterHoverRootLeave, true);
+    };
+
+    const detachTwitterHoverRootGuard = (notifyIfOutside: boolean): void => {
+      const root = twitterHoverBridgeRoot;
+      if (!root) return;
+      twitterHoverBridgeRoot = null;
+      root.removeEventListener("pointerout", onTwitterHoverRootLeave, true);
+      root.removeEventListener("pointerleave", onTwitterHoverRootLeave, true);
+      root.removeEventListener("mouseout", onTwitterHoverRootLeave, true);
+      root.removeEventListener("mouseleave", onTwitterHoverRootLeave, true);
+      if (notifyIfOutside && root.isConnected) {
+        let stillHovered: boolean;
+        try {
+          stillHovered = root.matches(":hover");
+        } catch {
+          stillHovered = false;
+        }
+        if (!stillHovered && typeof PointerEvent !== "undefined") {
+          root.dispatchEvent(
+            new PointerEvent("pointerout", { bubbles: true }),
+          );
+          root.dispatchEvent(
+            new PointerEvent("pointerleave", { bubbles: false }),
+          );
+        }
+      }
+    };
+
     const detachOutsideListeners = (): void => {
+      detachTwitterHoverRootGuard(true);
       if (!outsideListenersAttached) return;
       outsideListenersAttached = false;
       document.removeEventListener(
@@ -2015,8 +2237,29 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       }
     };
 
+    const isHostFadedOut = (): boolean => {
+      let cur: HTMLElement | null = host;
+      for (let depth = 0; depth < 6 && cur; depth += 1) {
+        try {
+          const style = window.getComputedStyle(cur);
+          if (
+            style.display === "none" ||
+            style.visibility === "hidden" ||
+            Number.parseFloat(style.opacity || "1") <= 0.05
+          ) {
+            return true;
+          }
+        } catch {
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
     const openMenu = (source: "hover" | "explicit"): void => {
       if (disposed || host.dataset.visible === "0") return;
+      if (source === "hover" && isHostFadedOut()) return;
       clearCloseMenuTimer();
       for (const [, other] of mounted) {
         if (other !== state && other.menuOpen) {
@@ -2039,6 +2282,7 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
       menuRefs.menu.hidden = false;
       menuRefs.menu.dataset.open = "1";
       positionMenuInViewport(host, menuRefs.menu);
+      attachTwitterHoverRootGuard();
       attachOutsideListeners();
     };
 
@@ -2728,26 +2972,31 @@ export function initVideoAsrOverlay(opts: AsrOverlayOptions): AsrOverlayDisposer
   if (typeof MutationObserver !== "undefined" && document.documentElement) {
     observer = new MutationObserver((records) => {
       if (disposed) return;
-      let hasFloatingVideo = false;
+      let needsControlBarWatch = false;
       for (const state of mounted.values()) {
-        if (state.dockMode === "floating") {
-          hasFloatingVideo = true;
+        if (state.dockMode === "floating" || !state.host.isConnected) {
+          needsControlBarWatch = true;
           break;
         }
       }
       for (const record of records) {
-        if (mounted.size > 0 && record.removedNodes.length > 0) {
-          scheduleScan();
-          return;
-        }
         for (const node of record.addedNodes) {
-          if (
-            nodeContainsVideo(node) ||
-            (hasFloatingVideo && nodeContainsControlBar(node))
-          ) {
+          if (needsControlBarWatch && nodeContainsControlBar(node)) {
+            if (scanTimer !== undefined) {
+              clearTimeout(scanTimer);
+              scanTimer = undefined;
+            }
+            scanVideos();
+            return;
+          }
+          if (nodeContainsVideo(node)) {
             scheduleScan();
             return;
           }
+        }
+        if (mounted.size > 0 && record.removedNodes.length > 0) {
+          scheduleScan();
+          return;
         }
       }
     });

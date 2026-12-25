@@ -11,6 +11,7 @@
 import browser from "webextension-polyfill";
 
 import { loadConfig } from "../shared/config";
+import { purgeDetectionCache } from "../manga/detection-cache";
 import { sendTabMessageWithRecover } from "../shared/tab-messaging";
 import type { Config, MangaUpscaleModel, ServiceConfig } from "../shared/types";
 import {
@@ -336,6 +337,115 @@ export function purgeBgMangaMemoryCache(maxAgeMs = 0): void {
   }
 }
 
+export interface MangaCachePurgeResult {
+  ok?: boolean;
+  removed?: number;
+  error?: string;
+}
+
+const MANGA_VISION_IDB_NAME = "imt_byok_vision_cache";
+const MANGA_VISION_IDB_STORE = "pages";
+const MANGA_PURGE_COALESCE_WINDOW_MS = 300;
+
+interface InFlightExplicitMangaPurge {
+  promise: Promise<MangaCachePurgeResult>;
+  coalesced: boolean;
+}
+
+const inFlightExplicitMangaPurges = new Map<
+  number,
+  InFlightExplicitMangaPurge
+>();
+const recentExplicitMangaPurges = new Map<
+  number,
+  { completedAt: number; promise: Promise<MangaCachePurgeResult> }
+>();
+
+export function __resetMangaPurgeCoalesceForTest(): void {
+  inFlightExplicitMangaPurges.clear();
+  recentExplicitMangaPurges.clear();
+}
+
+function normalizePurgeMaxAgeMs(rawMaxAgeMs: unknown): number {
+  return typeof rawMaxAgeMs === "number" && rawMaxAgeMs > 0 ? rawMaxAgeMs : 0;
+}
+
+async function purgeVisionIndexedDbFallback(maxAgeMs = 0): Promise<void> {
+  if (typeof indexedDB === "undefined" || !indexedDB) return;
+  await new Promise<void>((resolve) => {
+    let db: IDBDatabase | null = null;
+    const finish = () => {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+      resolve();
+    };
+    try {
+      const openReq = indexedDB.open(MANGA_VISION_IDB_NAME, 1);
+      openReq.onupgradeneeded = () => {
+        const upgDb = openReq.result;
+        if (!upgDb.objectStoreNames.contains(MANGA_VISION_IDB_STORE)) {
+          const store = upgDb.createObjectStore(MANGA_VISION_IDB_STORE, {
+            keyPath: "key",
+          });
+          store.createIndex("ts", "ts", { unique: false });
+        }
+      };
+      openReq.onerror = () => finish();
+      openReq.onblocked = () => finish();
+      openReq.onsuccess = () => {
+        db = openReq.result;
+        if (!db.objectStoreNames.contains(MANGA_VISION_IDB_STORE)) {
+          finish();
+          return;
+        }
+        try {
+          const cutoff = maxAgeMs > 0 ? Date.now() - maxAgeMs : 0;
+          const tx = db.transaction(MANGA_VISION_IDB_STORE, "readwrite");
+          tx.oncomplete = () => finish();
+          tx.onerror = () => finish();
+          tx.onabort = () => finish();
+          const store = tx.objectStore(MANGA_VISION_IDB_STORE);
+          if (cutoff <= 0) {
+            store.clear();
+          } else {
+            const curReq = store.openCursor();
+            curReq.onsuccess = () => {
+              const cursor = curReq.result;
+              if (!cursor) return;
+              const rec = cursor.value as { ts?: unknown } | undefined;
+              if (rec && typeof rec.ts === "number" && rec.ts >= cutoff) {
+                cursor.delete();
+              }
+              cursor.continue();
+            };
+          }
+        } catch {
+          finish();
+        }
+      };
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function broadcastMangaCachePurgedToTabs(maxAgeMs: number): Promise<void> {
+  const tabs = await browser.tabs.query({}).catch(() => []);
+  for (const tab of tabs) {
+    if (tab.id !== undefined) {
+      void browser.tabs
+        .sendMessage(tab.id, {
+          type: "byok_manga_cache_purged",
+          maxAgeMs,
+        })
+        .catch(() => undefined);
+    }
+  }
+}
+
 interface InProcessMangaRuntime {
   dispatchMangaRuntimeMessage(msg: unknown): Promise<unknown> | null;
   retireInProcessMangaRuntime(): Promise<void>;
@@ -402,10 +512,40 @@ let retireWhenIdle = false;
 let latestCpuThreads: Config["manga"]["cpuThreads"] | undefined;
 let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
+export const OFFSCREEN_IDLE_ALARM_NAME = "byok:offscreen-idle-close";
+
+interface OptionalAlarmsApi {
+  create?: (name: string, alarmInfo: { delayInMinutes: number }) => unknown;
+  clear?: (name: string) => unknown;
+  onAlarm?: {
+    addListener?: (callback: (alarm: { name?: string }) => void) => void;
+  };
+}
+
+function getOptionalAlarmsApi(): OptionalAlarmsApi | undefined {
+  const chromeAlarms = (
+    globalThis as unknown as { chrome?: { alarms?: OptionalAlarmsApi } }
+  ).chrome?.alarms;
+  if (chromeAlarms) return chromeAlarms;
+  return (
+    browser as unknown as { alarms?: OptionalAlarmsApi } | undefined
+  )?.alarms;
+}
+
 function clearOffscreenIdleTimer(): void {
   if (offscreenIdleTimer !== null) {
     clearTimeout(offscreenIdleTimer);
     offscreenIdleTimer = null;
+  }
+  try {
+    const alarms = getOptionalAlarmsApi();
+    if (typeof alarms?.clear === "function") {
+      void Promise.resolve(alarms.clear(OFFSCREEN_IDLE_ALARM_NAME)).catch(
+        () => undefined,
+      );
+    }
+  } catch {
+    // ignore in environments without alarms permission/mock
   }
 }
 
@@ -448,6 +588,18 @@ function scheduleOffscreenIdleClose(): void {
     return;
   }
   offscreenIdleTimer = setTimeout(retireMangaRuntime, OFFSCREEN_IDLE_CLOSE_MS);
+  try {
+    const alarms = getOptionalAlarmsApi();
+    if (typeof alarms?.create === "function") {
+      void Promise.resolve(
+        alarms.create(OFFSCREEN_IDLE_ALARM_NAME, {
+          delayInMinutes: OFFSCREEN_IDLE_CLOSE_MS / 60_000,
+        }),
+      ).catch(() => undefined);
+    }
+  } catch {
+    // ignore in environments without alarms permission/mock
+  }
 }
 
 export async function ensureOffscreenDocument(): Promise<void> {
@@ -552,6 +704,223 @@ async function sendOffscreenMessage<T>(
       scheduleOffscreenIdleClose();
     }
   }
+}
+
+async function detectStandalonePurgeTarget(): Promise<
+  "in-process" | "active-offscreen" | "inactive-offscreen" | "stub-runtime"
+> {
+  if (useInProcessMangaRuntime()) {
+    return "in-process";
+  }
+  if (__TARGET_BROWSER__ === "firefox") {
+    return "inactive-offscreen";
+  }
+
+  const chromeAny = (
+    globalThis as unknown as {
+      chrome?: {
+        offscreen?: { createDocument?: unknown };
+        runtime?: {
+          getURL?: (path: string) => string;
+          getContexts?: (filter: {
+            contextTypes?: string[];
+            documentUrls?: string[];
+          }) => Promise<unknown[]>;
+        };
+      };
+    }
+  ).chrome;
+
+  if (typeof chromeAny?.offscreen?.createDocument !== "function") {
+    return "stub-runtime";
+  }
+  if (offscreenCreating) {
+    return "active-offscreen";
+  }
+  if (typeof chromeAny.runtime?.getContexts === "function") {
+    try {
+      const offscreenUrl =
+        typeof chromeAny.runtime.getURL === "function"
+          ? chromeAny.runtime.getURL(OFFSCREEN_PATH)
+          : OFFSCREEN_PATH;
+      const existing = await chromeAny.runtime.getContexts({
+        contextTypes: ["OFFSCREEN_DOCUMENT"],
+        documentUrls: [offscreenUrl],
+      });
+      return existing.length > 0 ? "active-offscreen" : "inactive-offscreen";
+    } catch {
+      return "inactive-offscreen";
+    }
+  }
+  return "inactive-offscreen";
+}
+
+function runExplicitMangaCachePurge(
+  rawMaxAgeMs: unknown,
+): Promise<MangaCachePurgeResult> {
+  const maxAgeMs = normalizePurgeMaxAgeMs(rawMaxAgeMs);
+  const existing = inFlightExplicitMangaPurges.get(maxAgeMs);
+  if (existing) {
+    return existing.promise;
+  }
+
+  purgeBgMangaMemoryCache(maxAgeMs);
+  const record: InFlightExplicitMangaPurge = {
+    coalesced: false,
+    promise: Promise.resolve({ ok: false }),
+  };
+
+  const task = (async (): Promise<MangaCachePurgeResult> => {
+    try {
+      const [res] = await Promise.all([
+        sendOffscreenMessage<MangaCachePurgeResult>({
+          type: "byok_offscreen_purge_manga_cache",
+          maxAgeMs,
+        }).catch(
+          (err: unknown): MangaCachePurgeResult => ({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
+        purgeDetectionCache(maxAgeMs).catch(() => undefined),
+      ]);
+
+      await broadcastMangaCachePurgedToTabs(maxAgeMs);
+
+      if (res?.ok !== true) {
+        return {
+          ok: false,
+          error:
+            res?.error || "Offscreen failed to confirm manga cache purge",
+        };
+      }
+      void appendByokLog(
+        "info",
+        "manga:cache",
+        `purged maxAgeMs=${maxAgeMs} removed=${res.removed ?? 0}`,
+      );
+      return res;
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  })().finally(() => {
+    if (inFlightExplicitMangaPurges.get(maxAgeMs) === record) {
+      inFlightExplicitMangaPurges.delete(maxAgeMs);
+      if (!record.coalesced) {
+        recentExplicitMangaPurges.set(maxAgeMs, {
+          completedAt: Date.now(),
+          promise: record.promise,
+        });
+      }
+    }
+  });
+
+  record.promise = task;
+  inFlightExplicitMangaPurges.set(maxAgeMs, record);
+  return task;
+}
+
+/**
+ * Sync manga caches when global `clearCache` is invoked:
+ * - Yields one macrotask so a companion `byok_purge_manga_cache` dispatched in `Promise.all`
+ *   registers first; coalesces onto that shared promise so `removed` count is preserved
+ *   and tab broadcasts are never duplicated.
+ * - When running standalone, never cold-spawns an MV3 Offscreen Document if none is open;
+ *   if an Offscreen Document (or in-process runtime) is already active, routes through
+ *   `sendOffscreenMessage` so `offscreenInFlightCount` and idle close timers stay balanced.
+ */
+export async function coalesceOrRunMangaCachePurge(
+  rawMaxAgeMs: unknown = 0,
+): Promise<void> {
+  const maxAgeMs = normalizePurgeMaxAgeMs(rawMaxAgeMs);
+
+  const immediateInFlight = inFlightExplicitMangaPurges.get(maxAgeMs);
+  if (immediateInFlight) {
+    immediateInFlight.coalesced = true;
+    const res = await immediateInFlight.promise.catch(() => undefined);
+    if (res?.ok !== true) {
+      await purgeVisionIndexedDbFallback(maxAgeMs);
+    }
+    return;
+  }
+
+  // Yield one macrotask so any companion `byok_purge_manga_cache` from Promise.all registers first.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  const postYieldInFlight = inFlightExplicitMangaPurges.get(maxAgeMs);
+  if (postYieldInFlight) {
+    postYieldInFlight.coalesced = true;
+    const res = await postYieldInFlight.promise.catch(() => undefined);
+    if (res?.ok !== true) {
+      await purgeVisionIndexedDbFallback(maxAgeMs);
+    }
+    return;
+  }
+
+  const recent = recentExplicitMangaPurges.get(maxAgeMs);
+  if (
+    recent &&
+    Date.now() - recent.completedAt <= MANGA_PURGE_COALESCE_WINDOW_MS
+  ) {
+    recentExplicitMangaPurges.delete(maxAgeMs);
+    const res = await recent.promise.catch(() => undefined);
+    if (res?.ok !== true) {
+      await purgeVisionIndexedDbFallback(maxAgeMs);
+    }
+    return;
+  }
+
+  purgeBgMangaMemoryCache(maxAgeMs);
+
+  const purgePersistentAndRuntime = async (): Promise<void> => {
+    let runtimePurged = false;
+    try {
+      const target = await detectStandalonePurgeTarget();
+      if (target === "in-process" || target === "active-offscreen") {
+        const res = await sendOffscreenMessage<MangaCachePurgeResult>({
+          type: "byok_offscreen_purge_manga_cache",
+          maxAgeMs,
+        });
+        runtimePurged = res?.ok === true;
+      } else if (target === "stub-runtime") {
+        const chromeSend = (
+          globalThis as unknown as {
+            chrome?: {
+              runtime?: { sendMessage?: (msg: unknown) => Promise<unknown> };
+            };
+          }
+        ).chrome?.runtime?.sendMessage;
+        const sendFn =
+          typeof chromeSend === "function"
+            ? chromeSend
+            : typeof browser?.runtime?.sendMessage === "function"
+              ? browser.runtime.sendMessage.bind(browser.runtime)
+              : undefined;
+        if (sendFn) {
+          const res = (await sendFn({
+            type: "byok_offscreen_purge_manga_cache",
+            maxAgeMs,
+          })) as MangaCachePurgeResult | undefined;
+          runtimePurged = res?.ok === true;
+        }
+      }
+    } catch {
+      // Offscreen or test stub runtime may be unavailable; fall back to direct IDB clear.
+    }
+
+    if (!runtimePurged) {
+      await purgeVisionIndexedDbFallback(maxAgeMs);
+    }
+  };
+
+  await Promise.allSettled([
+    purgeDetectionCache(maxAgeMs),
+    purgePersistentAndRuntime(),
+    broadcastMangaCachePurgedToTabs(maxAgeMs),
+  ]);
 }
 
 export interface ResolvedVisionConfig {
@@ -1055,6 +1424,17 @@ export function registerMangaBackgroundHandlers(): void {
   void registerMangaContextMenu();
 
   try {
+    getOptionalAlarmsApi()?.onAlarm?.addListener?.((alarm) => {
+      if (alarm?.name !== OFFSCREEN_IDLE_ALARM_NAME) return;
+      if (offscreenInFlightCount === 0 && !offscreenCreating) {
+        retireMangaRuntime();
+      }
+    });
+  } catch {
+    // ignore in tests
+  }
+
+  try {
     chrome.contextMenus?.onClicked?.addListener((info, tab) => {
       const clickInfo = info as {
         menuItemId: string | number;
@@ -1457,52 +1837,9 @@ export function registerMangaBackgroundHandlers(): void {
     }
 
     if (type === "byok_purge_manga_cache") {
-      const maxAgeMs =
-        typeof raw.maxAgeMs === "number" && raw.maxAgeMs > 0 ? raw.maxAgeMs : 0;
-      purgeBgMangaMemoryCache(maxAgeMs);
-      void (async () => {
-        try {
-          const res = await sendOffscreenMessage<{
-            ok?: boolean;
-            removed?: number;
-            error?: string;
-          }>({
-            type: "byok_offscreen_purge_manga_cache",
-            maxAgeMs,
-          }).catch((err: unknown) => ({
-            ok: false as const,
-            error: err instanceof Error ? err.message : String(err),
-          }));
-
-          // Notify open tabs to drop in-page translated image caches
-          const tabs = await browser.tabs.query({}).catch(() => []);
-          for (const tab of tabs) {
-            if (tab.id !== undefined) {
-              void browser.tabs
-                .sendMessage(tab.id, {
-                  type: "byok_manga_cache_purged",
-                  maxAgeMs,
-                })
-                .catch(() => undefined);
-            }
-          }
-
-          if (res?.ok !== true) {
-            return { ok: false, error: res?.error || "Offscreen failed to confirm manga cache purge" };
-          }
-          void appendByokLog(
-            "info",
-            "manga:cache",
-            `purged maxAgeMs=${maxAgeMs} removed=${res.removed ?? 0}`,
-          );
-          return res;
-        } catch (err) {
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          };
-        }
-      })().then((res) => sendResponse(res));
+      void runExplicitMangaCachePurge(raw.maxAgeMs).then((res) =>
+        sendResponse(res),
+      );
       return true;
     }
 

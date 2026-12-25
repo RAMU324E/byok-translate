@@ -348,6 +348,139 @@ describe("Local Manga Studio — Export (ZIP / CBZ / PDF)", () => {
 
     await book.dispose();
   });
+
+  it("streams PDF and CBZ exports strictly page-by-page without pre-materializing all pages and zeroes dirty canvases immediately", async () => {
+    const p0 = makeMinimalBaselineJpeg(800, 1200, 0x10);
+    const p1 = makeMinimalBaselineJpeg(800, 1200, 0x20);
+    const p2 = makeMinimalBaselineJpeg(800, 1200, 0x30);
+    const rerendered0 = makeMinimalBaselineJpeg(800, 1200, 0x99);
+
+    const book = loadImageFilesBook([
+      makeFileWithBytes(p0, "p1.jpg", "image/jpeg", "StreamBook/p1.jpg"),
+      makeFileWithBytes(p1, "p2.jpg", "image/jpeg", "StreamBook/p2.jpg"),
+      makeFileWithBytes(p2, "p3.jpg", "image/jpeg", "StreamBook/p3.jpg"),
+    ]);
+
+    const origLoad = book.loadPageDataUrl.bind(book);
+    const trace: string[] = [];
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    book.loadPageDataUrl = async (index: number) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      trace.push(`load:${index}`);
+      try {
+        return await origLoad(index);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const states = new Map<number, StudioPageState>([
+      [
+        0,
+        {
+          ...createInitialPageState(),
+          status: "translated",
+          upscaledBaseDataUrl: bytesToDataUrl(p0, "image/jpeg"),
+          editableBoxes: normalizeEditableBoxes([
+            { bounding: [10, 10, 80, 120], text: "流式嵌字" },
+          ]),
+          dirty: true,
+        },
+      ],
+      [
+        1,
+        {
+          ...createInitialPageState(),
+          status: "idle",
+        },
+      ],
+      [
+        2,
+        {
+          ...createInitialPageState(),
+          status: "idle",
+        },
+      ],
+    ]);
+
+    let canvasW = 800;
+    let canvasH = 1200;
+    const trackedCanvas = {
+      get width() {
+        return canvasW;
+      },
+      set width(v: number) {
+        canvasW = v;
+        if (v === 0) trace.push("zeroCanvasWidth:0");
+      },
+      get height() {
+        return canvasH;
+      },
+      set height(v: number) {
+        canvasH = v;
+        if (v === 0) trace.push("zeroCanvasHeight:0");
+      },
+      toDataURL: vi.fn(() => bytesToDataUrl(rerendered0, "image/jpeg")),
+    } as unknown as HTMLCanvasElement;
+
+    const decodeToCanvas = vi.fn(async () => {
+      canvasW = 800;
+      canvasH = 1200;
+      trace.push("rerender:0");
+      return {
+        canvas: trackedCanvas,
+        ctx: { canvas: trackedCanvas } as CanvasRenderingContext2D,
+      };
+    });
+
+    const pdfRes = await exportStudioBook(book, states, "pdf", {
+      renderOptions: {
+        decodeToCanvas,
+        renderer: { renderPageBoxes: vi.fn() },
+      },
+      convertPage: async (dataUrl) => {
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        trace.push(`convert:${dataUrl.length > 0 ? "ok" : "empty"}`);
+        inFlight -= 1;
+        return { jpegBytes: rerendered0, width: 800, height: 1200 };
+      },
+    });
+
+    expect(pdfRes.pageCount).toBe(3);
+    expect(pdfRes.translatedPageCount).toBe(1);
+    expect(maxConcurrent).toBe(1);
+    // Page 0 must be re-rendered, canvas zeroed, and transcoded to JPEG BEFORE page 1 is loaded
+    expect(trace).toEqual([
+      "rerender:0",
+      "zeroCanvasWidth:0",
+      "zeroCanvasHeight:0",
+      "convert:ok",
+      "load:1",
+      "convert:ok",
+      "load:2",
+      "convert:ok",
+    ]);
+
+    // Verify cooperative cancellation via AbortSignal stops CBZ export mid-stream
+    const abortCtrl = new AbortController();
+    const cbzLoaded: number[] = [];
+    book.loadPageDataUrl = async (index: number) => {
+      cbzLoaded.push(index);
+      if (index === 1) abortCtrl.abort();
+      return origLoad(index);
+    };
+
+    await expect(
+      exportStudioBook(book, new Map(), "cbz", { signal: abortCtrl.signal }),
+    ).rejects.toThrow(/cancel|abort/i);
+    expect(cbzLoaded).toEqual([0, 1]);
+
+    await book.dispose();
+  });
 });
 
 describe("Local Manga Studio — Translation Bridge & Zero-Cost Bubble Re-render", () => {

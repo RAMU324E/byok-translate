@@ -4,7 +4,11 @@ import {
   applySelectorCandidates,
   hasSelectorCandidates,
 } from "../../background/rules/merge";
-import { isBlockedSiteUrl } from "../../shared/blocked-sites";
+import {
+  isBailoutHostOrPath,
+  isBlockedSiteUrl,
+  resolveEffectiveFrameUrl,
+} from "../bailout";
 import type {
   ControllerCommandMessage,
   PageCommandId,
@@ -361,33 +365,14 @@ const MAX_URL_CHANGE_DELAY_MS = 3000;
 const FRAME_TEXT_POLL_MAX_MS = 2500;
 const FRAME_TEXT_POLL_INTERVAL_MS = 250;
 
-const BAILOUT_HOSTS: readonly string[] = [
-  "challenges.cloudflare.com",
-  "login.dingtalk.com",
-  "open.weixin.qq.com",
-  "js.stripe.com",
-  "doubleclick.net",
-  "googlesyndication.com",
-  "pubmatic.com",
-  "criteo.com",
-  "taboola.com",
-  "outbrain.com",
-  "imasdk.googleapis.com",
-];
-
-function hostMatchesDomain(hostname: string, domain: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === domain || lower.endsWith(`.${domain}`);
-}
-
 /**
  * Fast early bailout check for challenge pages, OAuth/payment/ad/tracking
  * iframes, and 1x1 hidden tracking frames before full controller init.
  */
 export function shouldBailoutFrame(win: Window = window): boolean {
-  let href = "";
-  let hostname = "";
-  let pathname = "";
+  let href: string;
+  let hostname: string;
+  let pathname: string;
   try {
     href = win.location?.href ?? "";
     hostname = win.location?.hostname ?? "";
@@ -399,16 +384,8 @@ export function shouldBailoutFrame(win: Window = window): boolean {
     return true;
   }
 
-  if (pathname.startsWith("/cdn-cgi/challenge-platform/")) {
+  if (isBailoutHostOrPath(hostname, pathname)) {
     return true;
-  }
-
-  if (hostname) {
-    for (const domain of BAILOUT_HOSTS) {
-      if (hostMatchesDomain(hostname, domain)) {
-        return true;
-      }
-    }
   }
 
   try {
@@ -425,69 +402,7 @@ export function shouldBailoutFrame(win: Window = window): boolean {
   return false;
 }
 
-/**
- * Resolve the effective document URL for `about:blank`, `about:srcdoc`, or
- * `blob:` child frames so rule lookup and blocked-site checks inherit parent origin.
- */
-export function resolveEffectiveFrameUrl(
-  win: Window = window,
-  doc: Document = document,
-): string {
-  const href = win.location?.href ?? "";
-  if (
-    href &&
-    href !== "about:blank" &&
-    href !== "about:srcdoc" &&
-    !href.startsWith("about:") &&
-    !href.startsWith("blob:")
-  ) {
-    return href;
-  }
-
-  try {
-    const ancestorOrigin = win.location?.ancestorOrigins?.[0];
-    if (ancestorOrigin && ancestorOrigin !== "null") {
-      try {
-        const parentHref = win.parent?.location?.href;
-        if (
-          parentHref &&
-          !parentHref.startsWith("about:") &&
-          !parentHref.startsWith("blob:")
-        ) {
-          return parentHref;
-        }
-      } catch {
-        // Cross-origin parent; fall back to ancestorOrigin below.
-      }
-      return `${ancestorOrigin}/`;
-    }
-  } catch {
-    // ancestorOrigins unavailable.
-  }
-
-  try {
-    const parentHref = win.parent?.location?.href;
-    if (
-      parentHref &&
-      !parentHref.startsWith("about:") &&
-      !parentHref.startsWith("blob:")
-    ) {
-      return parentHref;
-    }
-  } catch {
-    // Cross-origin parent.
-  }
-
-  if (
-    doc.referrer &&
-    !doc.referrer.startsWith("about:") &&
-    !doc.referrer.startsWith("blob:")
-  ) {
-    return doc.referrer;
-  }
-
-  return href;
-}
+export { resolveEffectiveFrameUrl };
 
 /** Register the phase-3 page controller. The content entry calls this once. */
 export async function init(): Promise<() => void> {

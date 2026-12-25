@@ -1,6 +1,6 @@
 import browser from "webextension-polyfill";
 
-import { setUiLocaleOverride, t } from "../../ui/shared/i18n";
+import { setUiLocaleOverride, t } from "../i18n-content";
 import type { FeatureContext } from "./context";
 
 const ARXIV_CONTAINER_SELECTOR = ".extra-services .full-text ul";

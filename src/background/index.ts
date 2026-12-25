@@ -56,9 +56,10 @@ import { routeExtensionCommand } from "./commands";
 import { createContextMenus, routeContextMenuClick } from "./context-menus";
 import { registerAsrBackgroundHandlers } from "./asr-service";
 import {
+  coalesceOrRunMangaCachePurge,
+  onMangaThreadsChanged,
   registerMangaBackgroundHandlers,
   registerMangaContextMenu,
-  onMangaThreadsChanged,
 } from "./manga-service";
 import { matchRule, validateRule } from "./rules/match";
 import { getRemoteRules, registerRemoteRules } from "./rules/remote-rules";
@@ -1052,16 +1053,34 @@ browser.runtime.onMessage.addListener(
       case "getCacheStats":
         return getTranslationCacheCount().then((count) => ({ count }));
       case "clearCache": {
-        const maxAgeMs = (request as { maxAgeMs?: unknown }).maxAgeMs;
-        if (typeof maxAgeMs === "number" && maxAgeMs > 0) {
-          return clearRecentTranslationCache(maxAgeMs).then((cleared) => ({
+        const rawMaxAgeMs = (request as { maxAgeMs?: unknown }).maxAgeMs;
+        const maxAgeMs =
+          typeof rawMaxAgeMs === "number" && rawMaxAgeMs > 0 ? rawMaxAgeMs : 0;
+        // Start manga cache purge coalescing synchronously before awaiting text cache count
+        // so companion Promise.all([clearCache, byok_purge_manga_cache]) calls always latch
+        // onto the in-flight manga purge even when IndexedDB count() takes > 300ms.
+        const mangaPurgePromise = coalesceOrRunMangaCachePurge(maxAgeMs);
+        if (maxAgeMs > 0) {
+          return Promise.all([
+            clearRecentTranslationCache(maxAgeMs),
+            mangaPurgePromise,
+          ]).then(([cleared]) => ({
+            ok: true,
             cleared,
           }));
         }
-        return getTranslationCacheCount().then(async (cleared) => {
-          await clearTranslationCache();
-          return { cleared };
-        });
+        const textClearPromise = getTranslationCacheCount().then(
+          async (cleared) => {
+            await clearTranslationCache();
+            return cleared;
+          },
+        );
+        return Promise.all([textClearPromise, mangaPurgePromise]).then(
+          ([cleared]) => ({
+            ok: true,
+            cleared,
+          }),
+        );
       }
       case "getUsageStats":
         if (!isExtPage) {

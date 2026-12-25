@@ -16,7 +16,7 @@ import {
 import { sendToBackground } from "../../../shared/messages";
 import type { MangaUpscaleModel } from "../../../shared/types";
 import { createStyleEl, h, svgEl } from "../../render/dom-builder";
-import { setUiLocaleOverride, t } from "../../../ui/shared/i18n";
+import { setUiLocaleOverride, t } from "../../i18n-content";
 import type { FeatureContext } from "../context";
 import {
   FLOAT_BALL_EXPORT_MANGA_EVENT,

@@ -60,6 +60,7 @@ const PLAYER_ROOT_SELECTORS =
   ".html5-video-player, .bpx-player-container, .bilibili-player-area, .video-js, .vp-player-inner, .video-player, .plyr, .jwplayer";
 
 const CONTROL_BAR_CANDIDATE_SELECTORS: readonly string[] = [
+  '[class*="group/controls"]',
   ".bpx-player-control-wrap",
   ".bpx-player-control-bottom",
   ".vp-controls",

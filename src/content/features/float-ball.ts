@@ -3,7 +3,7 @@ import browser from "webextension-polyfill";
 import { sendToBackground } from "../../shared/messages";
 import type { MangaUpscaleModel, TranslationMode } from "../../shared/types";
 import { createStyleEl, h, svgEl } from "../render/dom-builder";
-import { setUiLocaleOverride, t } from "../../ui/shared/i18n";
+import { setUiLocaleOverride, t } from "../i18n-content";
 import type { FeatureContext } from "./context";
 
 const UPSCALE_OPTIONS: ReadonlyArray<{

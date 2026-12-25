@@ -12,3 +12,4 @@ native-asr/yt-asr-host.bat
 *.crx
 *.xpi
 .keys/
+docs/images/store/

@@ -2,6 +2,10 @@ import { PDFDocument } from "pdf-lib";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  buildMangaPdf,
+  buildMangaPdfFromProducer,
+  buildMangaZip,
+  buildMangaZipFromProducer,
   buildPdfBytesFromJpegs,
   buildTranslatedMangaPdf,
   buildTranslatedMangaZip,
@@ -153,6 +157,239 @@ describe("manga exporter", () => {
     expect(() => buildTranslatedMangaZip([])).toThrow();
     expect(() => buildPdfBytesFromJpegs([])).toThrow();
     await expect(buildTranslatedMangaPdf([])).rejects.toThrow();
+    await expect(
+      buildMangaPdfFromProducer(0, async () => ({ dataUrl: TINY_JPEG_DATA_URL })),
+    ).rejects.toThrow();
+    await expect(
+      buildMangaZipFromProducer(0, async () => ({ dataUrl: TINY_JPEG_DATA_URL })),
+    ).rejects.toThrow();
+  });
+
+  it("streams PDF one page at a time via buildMangaPdfFromProducer with byte-identical output to buildMangaPdf", async () => {
+    const { bytes: jpegBytes } = decodeDataUrlBytes(TINY_JPEG_DATA_URL);
+    const pages = [
+      { dataUrl: `${TINY_JPEG_DATA_URL}#p0` },
+      { dataUrl: "" },
+      { dataUrl: `${TINY_JPEG_DATA_URL}#p2` },
+      { dataUrl: `${TINY_JPEG_DATA_URL}#p3` },
+    ];
+    const dimsByTag: Record<string, { width: number; height: number }> = {
+      [`${TINY_JPEG_DATA_URL}#p0`]: { width: 1000, height: 1500 },
+      [`${TINY_JPEG_DATA_URL}#p2`]: { width: 1200, height: 600 },
+      [`${TINY_JPEG_DATA_URL}#p3`]: { width: 900, height: 1350 },
+    };
+
+    const arrayBlob = await buildMangaPdf(pages, async (url) => ({
+      jpegBytes,
+      ...(dimsByTag[url] ?? { width: 800, height: 1200 }),
+    }));
+
+    const events: string[] = [];
+    const progressTicks: Array<[number, number]> = [];
+    let activePages = 0;
+    let maxConcurrent = 0;
+    let liveUnconvertedDataUrls = 0;
+
+    const streamedBlob = await buildMangaPdfFromProducer(
+      pages.length,
+      async (index) => {
+        // Previous page must be fully converted and released before next page is requested
+        expect(liveUnconvertedDataUrls).toBe(0);
+        activePages += 1;
+        maxConcurrent = Math.max(maxConcurrent, activePages);
+        events.push(`produce:${index}`);
+        await new Promise((r) => setTimeout(r, 1));
+        activePages -= 1;
+        const entry = pages[index];
+        if (entry?.dataUrl) {
+          liveUnconvertedDataUrls += 1;
+        }
+        return entry ? { dataUrl: entry.dataUrl } : null;
+      },
+      {
+        convertPage: async (url) => {
+          activePages += 1;
+          maxConcurrent = Math.max(maxConcurrent, activePages);
+          const idx = pages.findIndex((p) => p.dataUrl === url);
+          events.push(`convert:${idx}`);
+          await new Promise((r) => setTimeout(r, 1));
+          liveUnconvertedDataUrls -= 1;
+          activePages -= 1;
+          return {
+            jpegBytes,
+            ...(dimsByTag[url] ?? { width: 800, height: 1200 }),
+          };
+        },
+        onProgress: (done, total) => progressTicks.push([done, total]),
+      },
+    );
+
+    expect(maxConcurrent).toBe(1);
+    expect(liveUnconvertedDataUrls).toBe(0);
+    expect(events).toEqual([
+      "produce:0",
+      "convert:0",
+      "produce:1",
+      "produce:2",
+      "convert:2",
+      "produce:3",
+      "convert:3",
+    ]);
+    expect(progressTicks).toEqual([
+      [1, 4],
+      [2, 4],
+      [3, 4],
+      [4, 4],
+    ]);
+
+    const arrayBytes = await readBlobBytes(arrayBlob);
+    const streamedBytes = await readBlobBytes(streamedBlob);
+    expect(streamedBytes).toEqual(arrayBytes);
+
+    const doc = await PDFDocument.load(streamedBytes);
+    expect(doc.getPageCount()).toBe(3);
+    expect(doc.getPage(0).getSize().height).toBeCloseTo(892.5, 1);
+    expect(doc.getPage(1).getSize().height).toBeCloseTo(297.5, 1);
+    expect(doc.getPage(2).getSize().height).toBeCloseTo(892.5, 1);
+  });
+
+  it("streams ZIP/CBZ one page at a time via buildMangaZipFromProducer with byte-identical output and AbortSignal support", async () => {
+    const fixedNow = new Date(2026, 5, 15, 10, 20, 30);
+    const pages = [
+      { dataUrl: TINY_WEBP_DATA_URL },
+      { dataUrl: TINY_PNG_DATA_URL },
+      { dataUrl: TINY_JPEG_DATA_URL },
+    ];
+
+    const arrayZip = buildMangaZip(pages, fixedNow);
+
+    let active = 0;
+    let maxConcurrent = 0;
+    const producedOrder: number[] = [];
+    const streamedCbz = await buildMangaZipFromProducer(
+      pages.length,
+      async (index) => {
+        active += 1;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        producedOrder.push(index);
+        await new Promise((r) => setTimeout(r, 1));
+        active -= 1;
+        return pages[index];
+      },
+      {
+        now: fixedNow,
+        mimeType: "application/vnd.comicbook+zip",
+      },
+    );
+
+    expect(maxConcurrent).toBe(1);
+    expect(producedOrder).toEqual([0, 1, 2]);
+    expect(streamedCbz.type).toBe("application/vnd.comicbook+zip");
+    expect(await readBlobBytes(streamedCbz)).toEqual(
+      await readBlobBytes(arrayZip),
+    );
+
+    // AbortSignal stops streaming before remaining pages are requested
+    const { bytes: stubJpeg } = decodeDataUrlBytes(TINY_JPEG_DATA_URL);
+    const controller = new AbortController();
+    const requestedBeforeAbort: number[] = [];
+    await expect(
+      buildMangaPdfFromProducer(
+        5,
+        async (index) => {
+          requestedBeforeAbort.push(index);
+          if (index === 1) controller.abort();
+          return { dataUrl: TINY_JPEG_DATA_URL };
+        },
+        {
+          signal: controller.signal,
+          convertPage: async () => ({
+            jpegBytes: stubJpeg,
+            width: 100,
+            height: 140,
+          }),
+        },
+      ),
+    ).rejects.toThrow(/cancel|abort/i);
+    expect(requestedBeforeAbort).toEqual([0, 1]);
+
+    // AbortSignal triggered inside the LAST page's convertPage / getPage must reject before finalize()
+    const lastPagePdfCtrl = new AbortController();
+    await expect(
+      buildMangaPdfFromProducer(
+        2,
+        async () => ({ dataUrl: TINY_JPEG_DATA_URL }),
+        {
+          signal: lastPagePdfCtrl.signal,
+          convertPage: async () => {
+            lastPagePdfCtrl.abort();
+            return { jpegBytes: stubJpeg, width: 100, height: 140 };
+          },
+        },
+      ),
+    ).rejects.toThrow(/cancel|abort/i);
+
+    const lastPageZipCtrl = new AbortController();
+    await expect(
+      buildMangaZipFromProducer(
+        2,
+        async (index) => {
+          if (index === 1) lastPageZipCtrl.abort();
+          return { dataUrl: TINY_JPEG_DATA_URL };
+        },
+        { signal: lastPageZipCtrl.signal },
+      ),
+    ).rejects.toThrow(/cancel|abort/i);
+  });
+
+  it("snapshots caller-reused mutable Uint8Array buffers across pages in both buildMangaZipFromProducer and buildMangaPdfFromProducer", async () => {
+    // Baseline 8-bit 3-component SOF0 JPEG template (SOI + SOF0 320x240 + SOS + payloadByte + EOI)
+    const makeJpegInto = (target: Uint8Array, payloadByte: number): void => {
+      const bytes = [
+        0xff, 0xd8,
+        0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0xf0, 0x01, 0x40, 0x03,
+        0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+        payloadByte & 0xff,
+        0xff, 0xd9,
+      ];
+      target.set(bytes);
+    };
+
+    const expectedPage1 = new Uint8Array(34);
+    const expectedPage2 = new Uint8Array(34);
+    makeJpegInto(expectedPage1, 0x11);
+    makeJpegInto(expectedPage2, 0xee);
+
+    // 1. Streaming ZIP with a single reused mutable scratch Uint8Array
+    const zipScratch = new Uint8Array(34);
+    const zipBlob = await buildMangaZipFromProducer(2, async (index) => {
+      makeJpegInto(zipScratch, index === 0 ? 0x11 : 0xee);
+      return { bytes: zipScratch, mime: "image/jpeg" };
+    });
+    // Mutate scratch buffer even after producer completes before reading Blob
+    zipScratch.fill(0x00);
+
+    const zipEntries = parseStoreZipEntries(await readBlobBytes(zipBlob));
+    expect(zipEntries).toHaveLength(2);
+    expect(zipEntries[0]!.bytes).toEqual(expectedPage1);
+    expect(zipEntries[1]!.bytes).toEqual(expectedPage2);
+
+    // 2. Streaming PDF with a single reused mutable scratch Uint8Array
+    const pdfScratch = new Uint8Array(34);
+    const pdfBlob = await buildMangaPdfFromProducer(2, async (index) => {
+      makeJpegInto(pdfScratch, index === 0 ? 0x11 : 0xee);
+      return { bytes: pdfScratch, mime: "image/jpeg" };
+    });
+    pdfScratch.fill(0x00);
+
+    const pdfBytes = await readBlobBytes(pdfBlob);
+    const latin1 = new TextDecoder("latin1");
+    const pdfText = latin1.decode(pdfBytes);
+    expect(pdfText).toContain(latin1.decode(expectedPage1));
+    expect(pdfText).toContain(latin1.decode(expectedPage2));
+    const loadedDoc = await PDFDocument.load(pdfBytes);
+    expect(loadedDoc.getPageCount()).toBe(2);
   });
 
   it("triggers anchor download and revokes object URL", () => {

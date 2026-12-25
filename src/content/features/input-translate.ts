@@ -4,7 +4,7 @@ import {
 } from "../../shared/k-types";
 import { isSameLang, LANGUAGE_CODES, normalizeLang } from "../../shared/lang";
 import type { Config, LangCode } from "../../shared/types";
-import { languageName, setUiLocaleOverride, t } from "../../ui/shared/i18n";
+import { languageName, setUiLocaleOverride, t } from "../i18n-content";
 import { detectTextLanguage } from "../extract/language";
 import type { FeatureContext } from "./context";
 

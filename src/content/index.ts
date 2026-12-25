@@ -1,15 +1,19 @@
+import { isBlockedSiteUrl, resolveEffectiveFrameUrl } from "./bailout";
 import { init } from "./controller";
-import { matchingSubtitleAdapters } from "./features/subtitle/adapters";
 import { installEarlySubtitleCapture } from "./features/subtitle/capture-bridge";
+import { collectEarlySubtitleCapturePatterns } from "./features/subtitle/early-patterns";
 
 const CONTENT_BOOTSTRAPPED_KEY = "__byokTranslateContentBootstrapped";
 const contentGlobal = globalThis as Record<string, unknown>;
 
-if (!contentGlobal[CONTENT_BOOTSTRAPPED_KEY]) {
+if (
+  !contentGlobal[CONTENT_BOOTSTRAPPED_KEY] &&
+  !isBlockedSiteUrl(resolveEffectiveFrameUrl(window, document))
+) {
   contentGlobal[CONTENT_BOOTSTRAPPED_KEY] = true;
 
-  const earlyPatterns = matchingSubtitleAdapters(window.location.href).flatMap(
-    (adapter) => adapter.capturePatterns,
+  const earlyPatterns = collectEarlySubtitleCapturePatterns(
+    window.location.href,
   );
   installEarlySubtitleCapture(earlyPatterns);
 

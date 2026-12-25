@@ -4,6 +4,7 @@ import {
   degrees,
   PDFDocument,
   rgb,
+  StandardFonts,
   type PDFEmbeddedPage,
   type PDFFont,
   type PDFPage,
@@ -11,22 +12,44 @@ import {
 
 import type { TranslationMode } from "../shared/types";
 import { computeParagraphBounds } from "./layout";
-import type { PdfBoundingBox, PositionedPdfParagraph } from "./types";
+import type {
+  PdfBoundingBox,
+  PdfExportReport,
+  PositionedPdfParagraph,
+} from "./types";
+
+export type { PdfExportReport } from "./types";
 
 export interface ExportPdfParagraph extends PositionedPdfParagraph {
   translation: string;
 }
 
-export interface ExportPdfOptions {
+export interface ExportBilingualPdfOptions {
   mode?: TranslationMode;
   fontScale?: number;
   /** Non-translated or filtered source boxes per 1-based page number to protect from whiteout overlap. */
   obstaclesByPage?: ReadonlyMap<number, readonly PdfBoundingBox[]>;
+  onReport?: (report: PdfExportReport) => void;
+}
+
+export type ExportPdfOptions = ExportBilingualPdfOptions;
+
+interface LoadedExportFont {
+  font: PDFFont;
+  supported: ReadonlySet<number>;
+  unitWidthCache: Map<string, number>;
 }
 
 interface OverflowNote {
   pageNumber: number;
   text: string;
+  targetFont: LoadedExportFont;
+}
+
+interface MutableExportStats {
+  translatedBlocks: number;
+  skippedGlyphBlocks: number;
+  overflowBlocks: number;
 }
 
 const SPREAD_GAP = 14;
@@ -42,13 +65,14 @@ export async function loadBundledPdfFont(): Promise<Uint8Array> {
  * - `mode: "dual"` (default): side-by-side spread (original left, whiteout-replaced translation right).
  * - `mode: "translation"`: in-place whiteout replacement preserving source rotation and cropBox.
  * - Paragraphs with empty `translation` still participate in collision avoidance so retained source text is never covered.
+ * - Latin/European translations use lazily embedded `StandardFonts.Helvetica` when supported cleanly.
  * - Any lines that still overflow at minimum readable font size are preserved in appendix overflow pages.
  */
 export async function exportBilingualPdf(
   original: Uint8Array,
   paragraphs: readonly ExportPdfParagraph[],
   fontBytes: Uint8Array | Promise<Uint8Array> = loadBundledPdfFont(),
-  options: ExportPdfOptions = {},
+  options: ExportBilingualPdfOptions = {},
 ): Promise<Uint8Array> {
   const mode: TranslationMode = options.mode ?? "dual";
   const byPage = new Map<number, ExportPdfParagraph[]>();
@@ -65,6 +89,7 @@ export async function exportBilingualPdf(
       fontBytes,
       options.obstaclesByPage,
       options.fontScale ?? 1,
+      options.onReport,
     );
   }
   return exportSideBySidePdf(
@@ -73,7 +98,107 @@ export async function exportBilingualPdf(
     fontBytes,
     options.obstaclesByPage,
     options.fontScale ?? 1,
+    options.onReport,
   );
+}
+
+function createFontBundle(font: PDFFont): LoadedExportFont {
+  return {
+    font,
+    supported: new Set(font.getCharacterSet()),
+    unitWidthCache: new Map<string, number>(),
+  };
+}
+
+function createLazyHelveticaLoader(
+  pdfDoc: PDFDocument,
+): () => Promise<LoadedExportFont> {
+  let cached: Promise<LoadedExportFont> | undefined;
+  return () => {
+    if (!cached) {
+      cached = pdfDoc
+        .embedFont(StandardFonts.Helvetica)
+        .then((font) => createFontBundle(font));
+    }
+    return cached;
+  };
+}
+
+function countSupportedChars(
+  chars: readonly string[],
+  supported: ReadonlySet<number>,
+): number {
+  let count = 0;
+  for (const ch of chars) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined && supported.has(cp)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+async function selectParagraphFont(
+  text: string,
+  primaryFont: LoadedExportFont,
+  getHelvetica: () => Promise<LoadedExportFont>,
+): Promise<LoadedExportFont | null> {
+  const nonSpaceChars = Array.from(text).filter((ch) => !/\s/u.test(ch));
+  if (nonSpaceChars.length === 0) return primaryFont;
+
+  const primarySupportedCount = countSupportedChars(
+    nonSpaceChars,
+    primaryFont.supported,
+  );
+  const primarySupportedRatio = primarySupportedCount / nonSpaceChars.length;
+
+  // Evaluate bundled Noto Sans SC first: if it supports 100% of glyphs (including ASCII, CJK, and
+  // Unicode math symbols such as U+2212 `−`), keep Noto Sans SC so WinAnsi never degrades `−` to `?`.
+  if (primarySupportedCount === nonSpaceChars.length) {
+    return primaryFont;
+  }
+
+  // Only consider StandardFonts.Helvetica when the paragraph contains WinAnsi-range characters
+  // and Helvetica encodes strictly more characters than the bundled Noto Sans SC subset.
+  const winAnsiCandidateChars = nonSpaceChars.filter((ch) => {
+    const cp = ch.codePointAt(0) ?? 0;
+    return cp <= 0x024f || (cp >= 0x2000 && cp <= 0x2122);
+  }).length;
+
+  if (winAnsiCandidateChars / nonSpaceChars.length >= 0.6) {
+    const helvetica = await getHelvetica();
+    const helveticaSupportedCount = countSupportedChars(
+      nonSpaceChars,
+      helvetica.supported,
+    );
+    const helveticaSupportedRatio =
+      helveticaSupportedCount / nonSpaceChars.length;
+
+    if (
+      helveticaSupportedCount > primarySupportedCount &&
+      helveticaSupportedRatio >= 0.6
+    ) {
+      return helvetica;
+    }
+  }
+
+  if (primarySupportedRatio >= 0.6) {
+    return primaryFont;
+  }
+
+  return null;
+}
+
+function removeFailedEmbeddedPage(
+  pdfDoc: PDFDocument,
+  failed: PDFEmbeddedPage,
+): void {
+  const internal = pdfDoc as unknown as { embeddedPages?: PDFEmbeddedPage[] };
+  if (!Array.isArray(internal.embeddedPages)) return;
+  const idx = internal.embeddedPages.indexOf(failed);
+  if (idx !== -1) {
+    internal.embeddedPages.splice(idx, 1);
+  }
 }
 
 async function exportSideBySidePdf(
@@ -82,6 +207,7 @@ async function exportSideBySidePdf(
   fontBytes: Uint8Array | Promise<Uint8Array>,
   obstaclesByPage?: ReadonlyMap<number, readonly PdfBoundingBox[]>,
   fontScale = 1,
+  onReport?: (report: PdfExportReport) => void,
 ): Promise<Uint8Array> {
   const sourcePdf = await PDFDocument.load(original.slice(), {
     ignoreEncryption: true,
@@ -99,8 +225,10 @@ async function exportSideBySidePdf(
 
   const outputPdf = await PDFDocument.create();
   outputPdf.registerFontkit(fontkit);
-  const font = await outputPdf.embedFont(await fontBytes, { subset: true });
-  const supported = new Set(font.getCharacterSet());
+  const primaryFont = createFontBundle(
+    await outputPdf.embedFont(await fontBytes, { subset: true }),
+  );
+  const getHelvetica = createLazyHelveticaLoader(outputPdf);
 
   const pageCount = sourcePdf.getPageCount();
   const embeddableIndexes: number[] = [];
@@ -126,32 +254,64 @@ async function exportSideBySidePdf(
     });
   }
 
-  // Batch embed all non-empty pages in a single call to reuse shared fonts and images via one copier.
+  // Batch embed all non-empty pages in a single call to reuse shared fonts and images via one copier,
+  // then eagerly flush each embedded page so a corrupt content stream on one page never crashes save().
   const embeddedByIndex = new Map<number, PDFEmbeddedPage>();
+  const failedPages: number[] = [];
   if (embeddablePages.length > 0) {
+    let batch: PDFEmbeddedPage[] | undefined;
     try {
-      const batch = await outputPdf.embedPages(embeddablePages, embeddableBoxes);
-      embeddableIndexes.forEach((pageIndex, idx) => {
-        const embedded = batch[idx];
-        if (embedded) embeddedByIndex.set(pageIndex, embedded);
-      });
+      batch = await outputPdf.embedPages(embeddablePages, embeddableBoxes);
     } catch {
-      // Fallback per-page if a single malformed page fails batch embedding.
-      for (let i = 0; i < embeddablePages.length; i += 1) {
+      batch = undefined;
+    }
+
+    if (batch) {
+      for (let idx = 0; idx < embeddableIndexes.length; idx += 1) {
+        const pageIndex = embeddableIndexes[idx]!;
+        const embedded = batch[idx];
+        if (!embedded) {
+          failedPages.push(pageIndex + 1);
+          continue;
+        }
         try {
-          const [single] = await outputPdf.embedPages(
+          await embedded.embed();
+          embeddedByIndex.set(pageIndex, embedded);
+        } catch {
+          removeFailedEmbeddedPage(outputPdf, embedded);
+          failedPages.push(pageIndex + 1);
+        }
+      }
+    } else {
+      // Fallback per-page if a single malformed page object failed batch copying.
+      for (let i = 0; i < embeddablePages.length; i += 1) {
+        const pageIndex = embeddableIndexes[i]!;
+        let single: PDFEmbeddedPage | undefined;
+        try {
+          [single] = await outputPdf.embedPages(
             [embeddablePages[i]!],
             [embeddableBoxes[i]!],
           );
-          if (single) embeddedByIndex.set(embeddableIndexes[i]!, single);
+          if (single) {
+            await single.embed();
+            embeddedByIndex.set(pageIndex, single);
+          } else {
+            failedPages.push(pageIndex + 1);
+          }
         } catch {
-          // Leave blank if page stream cannot be embedded.
+          if (single) removeFailedEmbeddedPage(outputPdf, single);
+          failedPages.push(pageIndex + 1);
         }
       }
     }
   }
 
   const overflowNotes: OverflowNote[] = [];
+  const stats: MutableExportStats = {
+    translatedBlocks: 0,
+    skippedGlyphBlocks: 0,
+    overflowBlocks: 0,
+  };
 
   for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
     const srcPage = sourcePdf.getPage(pageIndex);
@@ -200,11 +360,11 @@ async function exportSideBySidePdf(
     const pageEntries = byPage.get(pageNumber);
     if (!pageEntries?.length) continue;
 
-    drawReplacementParagraphs(
+    await drawReplacementParagraphs(
       spreadPage,
       pageEntries,
-      font,
-      supported,
+      primaryFont,
+      getHelvetica,
       {
         visualWidth,
         visualHeight,
@@ -216,12 +376,22 @@ async function exportSideBySidePdf(
       },
       obstaclesByPage?.get(pageNumber) ?? [],
       overflowNotes,
+      stats,
       fontScale,
     );
   }
 
-  appendOverflowPages(outputPdf, overflowNotes, font, supported);
-  return outputPdf.save();
+  appendOverflowPages(outputPdf, overflowNotes, primaryFont);
+  const saved = await outputPdf.save();
+  onReport?.({
+    totalPages: pageCount,
+    embeddedPages: embeddedByIndex.size,
+    failedPages,
+    translatedBlocks: stats.translatedBlocks,
+    skippedGlyphBlocks: stats.skippedGlyphBlocks,
+    overflowBlocks: stats.overflowBlocks,
+  });
+  return saved;
 }
 
 async function exportInPlacePdf(
@@ -230,18 +400,30 @@ async function exportInPlacePdf(
   fontBytes: Uint8Array | Promise<Uint8Array>,
   obstaclesByPage?: ReadonlyMap<number, readonly PdfBoundingBox[]>,
   fontScale = 1,
+  onReport?: (report: PdfExportReport) => void,
 ): Promise<Uint8Array> {
   const pdf = await PDFDocument.load(original.slice(), {
     ignoreEncryption: true,
   });
   pdf.registerFontkit(fontkit);
-  const font = await pdf.embedFont(await fontBytes, { subset: true });
-  const supported = new Set(font.getCharacterSet());
+  const totalPages = pdf.getPageCount();
+  const primaryFont = createFontBundle(
+    await pdf.embedFont(await fontBytes, { subset: true }),
+  );
+  const getHelvetica = createLazyHelveticaLoader(pdf);
   const overflowNotes: OverflowNote[] = [];
+  const stats: MutableExportStats = {
+    translatedBlocks: 0,
+    skippedGlyphBlocks: 0,
+    overflowBlocks: 0,
+  };
 
   for (const [pageNumber, pageEntries] of byPage) {
+    if (pageNumber < 1 || pageNumber > totalPages || !pageEntries.length) {
+      continue;
+    }
     const page = pdf.getPage(pageNumber - 1);
-    if (!page || !pageEntries.length) continue;
+    if (!page) continue;
     const cropBox = page.getCropBox();
     const rotationAngle = ((page.getRotation().angle % 360) + 360) % 360;
     const isQuarterTurn = rotationAngle === 90 || rotationAngle === 270;
@@ -264,11 +446,11 @@ async function exportInPlacePdf(
       return { x: cropBox.x + x, y: cropBox.y + y };
     };
 
-    drawReplacementParagraphs(
+    await drawReplacementParagraphs(
       page,
       pageEntries,
-      font,
-      supported,
+      primaryFont,
+      getHelvetica,
       {
         visualWidth,
         visualHeight,
@@ -277,12 +459,22 @@ async function exportInPlacePdf(
       },
       obstaclesByPage?.get(pageNumber) ?? [],
       overflowNotes,
+      stats,
       fontScale,
     );
   }
 
-  appendOverflowPages(pdf, overflowNotes, font, supported);
-  return pdf.save();
+  appendOverflowPages(pdf, overflowNotes, primaryFont);
+  const saved = await pdf.save();
+  onReport?.({
+    totalPages,
+    embeddedPages: totalPages,
+    failedPages: [],
+    translatedBlocks: stats.translatedBlocks,
+    skippedGlyphBlocks: stats.skippedGlyphBlocks,
+    overflowBlocks: stats.overflowBlocks,
+  });
+  return saved;
 }
 
 function drawRotatedEmbeddedPage(
@@ -321,11 +513,57 @@ function drawRotatedEmbeddedPage(
   target.drawPage(embedded, { x: offsetX, y: offsetY });
 }
 
-function drawReplacementParagraphs(
+function measureUnitChar(targetFont: LoadedExportFont, ch: string): number {
+  let cached = targetFont.unitWidthCache.get(ch);
+  if (cached === undefined) {
+    cached = targetFont.font.widthOfTextAtSize(ch, 1);
+    targetFont.unitWidthCache.set(ch, cached);
+  }
+  return cached;
+}
+
+function fastWrap(
+  linesInput: readonly string[],
+  targetFont: LoadedExportFont,
+  size: number,
+  maxWidth: number,
+): string[] {
+  const lines: string[] = [];
+  for (const sourceLine of linesInput) {
+    let line = "";
+    let lineWidth = 0;
+    for (const ch of sourceLine) {
+      const chWidth = measureUnitChar(targetFont, ch) * size;
+      if (line && lineWidth + chWidth > maxWidth) {
+        lines.push(line.trimEnd());
+        line = ch.trimStart();
+        lineWidth = line ? measureUnitChar(targetFont, line) * size : 0;
+      } else {
+        line += ch;
+        lineWidth += chWidth;
+      }
+    }
+    if (line || !sourceLine) lines.push(line.trimEnd());
+  }
+  return lines;
+}
+
+function sanitizeLinesForFont(
+  text: string,
+  supported: ReadonlySet<number>,
+): string[] {
+  return text
+    .split(/\r?\n/u)
+    .map((line) =>
+      replaceUnsupportedCharacters(line.replace(/\t/gu, " "), supported),
+    );
+}
+
+async function drawReplacementParagraphs(
   page: PDFPage,
   entries: readonly ExportPdfParagraph[],
-  font: PDFFont,
-  supported: ReadonlySet<number>,
+  primaryFont: LoadedExportFont,
+  getHelvetica: () => Promise<LoadedExportFont>,
   geom: {
     visualWidth: number;
     visualHeight: number;
@@ -334,8 +572,9 @@ function drawReplacementParagraphs(
   },
   extraObstacles: readonly PdfBoundingBox[],
   overflowNotes: OverflowNote[],
+  stats: MutableExportStats,
   fontScale = 1,
-): void {
+): Promise<void> {
   const first = entries[0]!;
   const scaleX = geom.visualWidth / first.viewportWidth;
   const scaleY = geom.visualHeight / first.viewportHeight;
@@ -347,53 +586,21 @@ function drawReplacementParagraphs(
     extraObstacles,
   );
   const rotate = degrees(geom.rotationAngle);
-  // Cache single-character unit widths so multi-size fitting never repeats O(N^2) fontkit shaping.
-  const unitWidthCache = new Map<string, number>();
-  const measureUnitChar = (ch: string): number => {
-    let cached = unitWidthCache.get(ch);
-    if (cached === undefined) {
-      cached = font.widthOfTextAtSize(ch, 1);
-      unitWidthCache.set(ch, cached);
-    }
-    return cached;
-  };
-  const fastWrap = (text: string, size: number, maxWidth: number): string[] => {
-    const lines: string[] = [];
-    for (const sourceLine of text.split(/\r?\n/u)) {
-      let line = "";
-      let lineWidth = 0;
-      for (const ch of sourceLine) {
-        const chWidth = measureUnitChar(ch) * size;
-        if (line && lineWidth + chWidth > maxWidth) {
-          lines.push(line.trimEnd());
-          line = ch.trimStart();
-          lineWidth = line ? measureUnitChar(line) * size : 0;
-        } else {
-          line += ch;
-          lineWidth += chWidth;
-        }
-      }
-      if (line || !sourceLine) lines.push(line.trimEnd());
-    }
-    return lines;
-  };
 
-  entries.forEach((paragraph, index) => {
-    if (!paragraph.translation.trim()) return;
+  for (let index = 0; index < entries.length; index += 1) {
+    const paragraph = entries[index]!;
+    if (!paragraph.translation.trim()) continue;
 
-    // Skip whiteout replacement if the bundled font cannot render most glyphs of the target script
-    // (e.g. Korean/Russian/Arabic) so we never erase readable source text with question marks.
-    const nonSpaceChars = Array.from(paragraph.translation).filter(
-      (ch) => !/\s/u.test(ch),
+    // Select Helvetica for Latin/WinAnsi translations or Noto Sans SC for CJK;
+    // skip whiteout replacement if neither font supports >= 60% of non-space glyphs.
+    const chosenFont = await selectParagraphFont(
+      paragraph.translation,
+      primaryFont,
+      getHelvetica,
     );
-    if (nonSpaceChars.length > 0) {
-      const unsupportedCount = nonSpaceChars.filter((ch) => {
-        const cp = ch.codePointAt(0);
-        return cp === undefined || !supported.has(cp);
-      }).length;
-      if (unsupportedCount / nonSpaceChars.length > 0.4) {
-        return;
-      }
+    if (!chosenFont) {
+      stats.skippedGlyphBlocks += 1;
+      continue;
     }
 
     const layout = layouts[index]!;
@@ -412,9 +619,9 @@ function drawReplacementParagraphs(
       Math.min(layout.maxHeight * scaleY, geom.visualHeight - boxTop - 2),
     );
 
-    const safeText = replaceUnsupportedCharacters(
+    const safeLines = sanitizeLinesForFont(
       paragraph.translation,
-      supported,
+      chosenFont.supported,
     );
     const clampedFontScale = clamp(fontScale, 0.75, 1.45);
     const baseSize = clamp(
@@ -422,7 +629,10 @@ function drawReplacementParagraphs(
       7,
       40,
     );
-    const minSize = Math.max(4.8, Math.min(baseSize, paragraph.fontSize * scaleY * 0.5));
+    const minSize = Math.max(
+      4.8,
+      Math.min(baseSize, paragraph.fontSize * scaleY * 0.5),
+    );
     const wrapWidth = Math.max(16, boxWidth - 2);
 
     let chosenSize = baseSize;
@@ -433,7 +643,7 @@ function drawReplacementParagraphs(
       const ratio = step / 10;
       const size = baseSize - (baseSize - minSize) * ratio;
       const lh = size * (ratio === 0 ? 1.42 : ratio > 0.6 ? 1.18 : 1.3);
-      const lines = fastWrap(safeText, size, wrapWidth);
+      const lines = fastWrap(safeLines, chosenFont, size, wrapWidth);
       chosenSize = size;
       chosenLineHeight = lh;
       wrapped = lines;
@@ -442,19 +652,24 @@ function drawReplacementParagraphs(
 
     const visibleLines: string[] = [];
     for (const line of wrapped) {
-      if ((visibleLines.length + 1) * chosenLineHeight > maxHeight + chosenSize * 0.25) {
+      if (
+        (visibleLines.length + 1) * chosenLineHeight >
+        maxHeight + chosenSize * 0.25
+      ) {
         if (visibleLines.length > 0) break;
       }
       visibleLines.push(line);
     }
-    if (!visibleLines.length) return;
+    if (!visibleLines.length) continue;
 
     // Never silently drop overflowing text: preserve full translation in an appendix note.
     if (visibleLines.length < wrapped.length) {
       overflowNotes.push({
         pageNumber: paragraph.pageNumber,
-        text: safeText,
+        text: safeLines.join(" "),
+        targetFont: chosenFont,
       });
+      stats.overflowBlocks += 1;
     }
 
     const usedHeight = Math.max(
@@ -475,6 +690,7 @@ function drawReplacementParagraphs(
     });
 
     let baselineVy = geom.visualHeight - boxTop - chosenSize * 0.96;
+    let drewAnyLine = false;
     for (const line of visibleLines) {
       if (baselineVy < 2) break;
       const origin = geom.toPagePoint(boxLeft + 1, baselineVy);
@@ -482,21 +698,24 @@ function drawReplacementParagraphs(
         x: origin.x,
         y: origin.y,
         size: chosenSize,
-        font,
+        font: chosenFont.font,
         rotate,
         color: rgb(0.11, 0.1, 0.09),
         opacity: 1,
       });
+      drewAnyLine = true;
       baselineVy -= chosenLineHeight;
     }
-  });
+    if (drewAnyLine) {
+      stats.translatedBlocks += 1;
+    }
+  }
 }
 
 function appendOverflowPages(
   pdf: PDFDocument,
   notes: readonly OverflowNote[],
-  font: PDFFont,
-  supported: ReadonlySet<number>,
+  headingFont: LoadedExportFont,
 ): void {
   if (!notes.length) return;
   const pageWidth = 595;
@@ -511,13 +730,13 @@ function appendOverflowPages(
 
   const heading = replaceUnsupportedCharacters(
     "Continuation Notes (Full Text of Dense Paragraphs)",
-    supported,
+    headingFont.supported,
   );
   page.drawText(heading, {
     x: margin,
     y: cursorY,
     size: 13,
-    font,
+    font: headingFont.font,
     color: rgb(0.11, 0.1, 0.09),
   });
   cursorY -= 24;
@@ -525,9 +744,14 @@ function appendOverflowPages(
   for (const note of notes) {
     const label = replaceUnsupportedCharacters(
       `[Page ${note.pageNumber}]`,
-      supported,
+      note.targetFont.supported,
     );
-    const lines = wrapPdfText(`${label} ${note.text}`, font, fontSize, contentWidth);
+    const lines = wrapPdfText(
+      `${label} ${note.text}`,
+      note.targetFont.font,
+      fontSize,
+      contentWidth,
+    );
     for (const line of lines) {
       if (cursorY < margin) {
         page = pdf.addPage([pageWidth, pageHeight]);
@@ -537,7 +761,7 @@ function appendOverflowPages(
         x: margin,
         y: cursorY,
         size: fontSize,
-        font,
+        font: note.targetFont.font,
         color: rgb(0.11, 0.1, 0.09),
       });
       cursorY -= lineHeight;

@@ -11,10 +11,31 @@ export interface TranslatedMangaExportPage {
   dataUrl: string;
 }
 
+export type ExportableMangaPage =
+  | TranslatedMangaExportPage
+  | {
+      bytes: Uint8Array;
+      mime: string;
+      dataUrl?: undefined;
+    };
+
 export interface JpegPageData {
   jpegBytes: Uint8Array;
   width: number;
   height: number;
+}
+
+export interface MangaPdfProducerOptions {
+  convertPage?: (dataUrl: string) => Promise<JpegPageData>;
+  onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+export interface MangaZipProducerOptions {
+  mimeType?: string;
+  now?: Date;
+  onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
 }
 
 const textEncoder = new TextEncoder();
@@ -77,7 +98,7 @@ export function decodeDataUrlBytes(dataUrl: string): {
 }
 
 function mimeToImageExt(mime: string): string {
-  switch (mime) {
+  switch (mime.toLowerCase()) {
     case "image/webp":
       return "webp";
     case "image/jpeg":
@@ -85,12 +106,34 @@ function mimeToImageExt(mime: string): string {
       return "jpg";
     case "image/gif":
       return "gif";
+    case "image/bmp":
+      return "bmp";
     case "image/avif":
       return "avif";
     case "image/png":
     default:
       return "png";
   }
+}
+
+function bytesToBase64DataUrl(bytes: Uint8Array, mime: string): string {
+  const CHUNK = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    let chunkStr = "";
+    for (let j = 0; j < slice.length; j++) {
+      chunkStr += String.fromCharCode(slice[j]!);
+    }
+    parts.push(chunkStr);
+  }
+  return `data:${mime || "image/png"};base64,${btoa(parts.join(""))}`;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) throw signal.reason;
+  throw new DOMException("Export cancelled", "AbortError");
 }
 
 function encodeDosTimeDate(date: Date): { dosTime: number; dosDate: number } {
@@ -103,6 +146,118 @@ function encodeDosTimeDate(date: Date): { dosTime: number; dosDate: number } {
   const dosTime = ((hours & 0x1f) << 11) | ((minutes & 0x3f) << 5) | (seconds & 0x1f);
   const dosDate = (((year - 1980) & 0x7f) << 9) | ((month & 0x0f) << 5) | (day & 0x1f);
   return { dosTime, dosDate };
+}
+
+interface StoreZipAssembler {
+  appendEntry(mime: string, bytes: Uint8Array, ownedBuffer?: boolean): void;
+  finalize(): Blob;
+}
+
+function createStoreZipAssembler(
+  expectedTotal: number,
+  options: { mimeType?: string; now?: Date } = {},
+): StoreZipAssembler {
+  const MAX_UINT16 = 0xffff;
+  const MAX_UINT32 = 0xffffffff;
+
+  const padWidth = Math.max(3, String(Math.max(1, expectedTotal)).length);
+  const { dosTime, dosDate } = encodeDosTimeDate(options.now ?? new Date());
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+  let entryCount = 0;
+
+  return {
+    appendEntry(mime: string, bytes: Uint8Array, ownedBuffer = false): void {
+      if (!bytes.length) return;
+      const payload = ownedBuffer ? bytes : bytes.slice();
+
+      entryCount += 1;
+      if (entryCount >= MAX_UINT16) {
+        throw new Error("ZIP entry count exceeds 65534 ZIP32 limit");
+      }
+      const ext = mimeToImageExt(mime);
+      const name = `${String(entryCount).padStart(padWidth, "0")}.${ext}`;
+      const nameBytes = textEncoder.encode(name);
+      const crc = computeCrc32(payload);
+      const size = payload.length;
+      if (size > MAX_UINT32 || offset + 30 + nameBytes.length + size > MAX_UINT32) {
+        throw new Error("ZIP archive exceeds 4GB standard ZIP32 limit");
+      }
+
+      // Local File Header (30 bytes + filename)
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 0x04034b50, true); // Local file header signature
+      lv.setUint16(4, 20, true); // Version needed to extract (2.0)
+      lv.setUint16(6, 0x0800, true); // General purpose bit flag: UTF-8 filename
+      lv.setUint16(8, 0, true); // Compression method: 0 (Store)
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true); // Compressed size
+      lv.setUint32(22, size, true); // Uncompressed size
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true); // Extra field length
+      localHeader.set(nameBytes, 30);
+
+      // Central Directory File Header (46 bytes + filename)
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 0x02014b50, true); // Central file header signature
+      cv.setUint16(4, 20, true); // Version made by
+      cv.setUint16(6, 20, true); // Version needed to extract
+      cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
+      cv.setUint16(10, 0, true); // Compression method: 0 (Store)
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true); // Extra length
+      cv.setUint16(32, 0, true); // Comment length
+      cv.setUint16(34, 0, true); // Disk number start
+      cv.setUint16(36, 0, true); // Internal file attributes
+      cv.setUint32(38, 0, true); // External file attributes
+      cv.setUint32(42, offset, true); // Relative offset of local header
+      centralHeader.set(nameBytes, 46);
+
+      localParts.push(localHeader, payload);
+      centralParts.push(centralHeader);
+      offset += localHeader.length + payload.length;
+    },
+
+    finalize(): Blob {
+      if (entryCount === 0) {
+        throw new Error("No valid translated images to export");
+      }
+
+      let centralSize = 0;
+      for (const part of centralParts) {
+        centralSize += part.length;
+      }
+      if (centralSize > MAX_UINT32 || offset + centralSize > MAX_UINT32) {
+        throw new Error("ZIP central directory exceeds ZIP32 limit");
+      }
+
+      // End of Central Directory Record (22 bytes)
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true); // EOCD signature
+      ev.setUint16(4, 0, true); // Number of this disk
+      ev.setUint16(6, 0, true); // Disk where central directory starts
+      ev.setUint16(8, entryCount, true); // Entries on this disk
+      ev.setUint16(10, entryCount, true); // Total entries
+      ev.setUint32(12, centralSize, true); // Size of central directory
+      ev.setUint32(16, offset, true); // Offset of start of central directory
+      ev.setUint16(20, 0, true); // Comment length
+
+      return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], {
+        type: options.mimeType ?? "application/zip",
+      });
+    },
+  };
 }
 
 /**
@@ -118,105 +273,77 @@ export function buildTranslatedMangaZip(
     throw new Error("No translated images to export");
   }
 
-  const MAX_UINT16 = 0xffff;
-  const MAX_UINT32 = 0xffffffff;
-
-  const padWidth = Math.max(3, String(pages.length).length);
-  const { dosTime, dosDate } = encodeDosTimeDate(now);
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let offset = 0;
-  let entryCount = 0;
-
+  const assembler = createStoreZipAssembler(pages.length, { now });
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
     if (!page?.dataUrl) continue;
     const { mime, bytes } = decodeDataUrlBytes(page.dataUrl);
-    if (!bytes.length) continue;
-
-    entryCount += 1;
-    if (entryCount > MAX_UINT16) {
-      throw new Error("ZIP entry count exceeds 65535 limit");
-    }
-    const ext = mimeToImageExt(mime);
-    const name = `${String(entryCount).padStart(padWidth, "0")}.${ext}`;
-    const nameBytes = textEncoder.encode(name);
-    const crc = computeCrc32(bytes);
-    const size = bytes.length;
-    if (size > MAX_UINT32 || offset + 30 + nameBytes.length + size > MAX_UINT32) {
-      throw new Error("ZIP archive exceeds 4GB standard ZIP32 limit");
-    }
-
-    // Local File Header (30 bytes + filename)
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true); // Local file header signature
-    lv.setUint16(4, 20, true); // Version needed to extract (2.0)
-    lv.setUint16(6, 0x0800, true); // General purpose bit flag: UTF-8 filename
-    lv.setUint16(8, 0, true); // Compression method: 0 (Store)
-    lv.setUint16(10, dosTime, true);
-    lv.setUint16(12, dosDate, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true); // Compressed size
-    lv.setUint32(22, size, true); // Uncompressed size
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true); // Extra field length
-    localHeader.set(nameBytes, 30);
-
-    // Central Directory File Header (46 bytes + filename)
-    const centralHeader = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(centralHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true); // Central file header signature
-    cv.setUint16(4, 20, true); // Version made by
-    cv.setUint16(6, 20, true); // Version needed to extract
-    cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
-    cv.setUint16(10, 0, true); // Compression method: 0 (Store)
-    cv.setUint16(12, dosTime, true);
-    cv.setUint16(14, dosDate, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, size, true);
-    cv.setUint32(24, size, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true); // Extra length
-    cv.setUint16(32, 0, true); // Comment length
-    cv.setUint16(34, 0, true); // Disk number start
-    cv.setUint16(36, 0, true); // Internal file attributes
-    cv.setUint32(38, 0, true); // External file attributes
-    cv.setUint32(42, offset, true); // Relative offset of local header
-    centralHeader.set(nameBytes, 46);
-
-    localParts.push(localHeader, bytes);
-    centralParts.push(centralHeader);
-    offset += localHeader.length + bytes.length;
+    assembler.appendEntry(mime, bytes, true);
   }
+  return assembler.finalize();
+}
 
-  if (entryCount === 0) {
-    throw new Error("No valid translated images to export");
+export const buildMangaZip = buildTranslatedMangaZip;
+
+/**
+ * Stream-assemble a Store-mode ZIP/CBZ archive one page at a time via a lazy producer.
+ * Releases each page's base64 data URL before requesting the next page.
+ */
+export async function buildMangaZipFromProducer(
+  pageCount: number,
+  getPage: (
+    index: number,
+  ) =>
+    | Promise<ExportableMangaPage | null | undefined>
+    | ExportableMangaPage
+    | null
+    | undefined,
+  optionsOrProgress?:
+    | MangaZipProducerOptions
+    | ((done: number, total: number) => void),
+): Promise<Blob> {
+  if (!Number.isInteger(pageCount) || pageCount <= 0) {
+    throw new Error("No translated images to export");
   }
+  const opts: MangaZipProducerOptions =
+    typeof optionsOrProgress === "function"
+      ? { onProgress: optionsOrProgress }
+      : (optionsOrProgress ?? {});
+  throwIfAborted(opts.signal);
 
-  let centralSize = 0;
-  for (const part of centralParts) {
-    centralSize += part.length;
-  }
-  if (centralSize > MAX_UINT32 || offset + centralSize > MAX_UINT32) {
-    throw new Error("ZIP central directory exceeds ZIP32 limit");
-  }
-
-  // End of Central Directory Record (22 bytes)
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true); // EOCD signature
-  ev.setUint16(4, 0, true); // Number of this disk
-  ev.setUint16(6, 0, true); // Disk where central directory starts
-  ev.setUint16(8, entryCount, true); // Entries on this disk
-  ev.setUint16(10, entryCount, true); // Total entries
-  ev.setUint32(12, centralSize, true); // Size of central directory
-  ev.setUint32(16, offset, true); // Offset of start of central directory
-  ev.setUint16(20, 0, true); // Comment length
-
-  return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], {
-    type: "application/zip",
+  const assembler = createStoreZipAssembler(pageCount, {
+    mimeType: opts.mimeType,
+    now: opts.now,
   });
+
+  const processSingleZipPage = async (index: number): Promise<void> => {
+    const page = await getPage(index);
+    throwIfAborted(opts.signal);
+    if (!page) return;
+    if ("bytes" in page && page.bytes instanceof Uint8Array) {
+      if (page.bytes.length > 0) {
+        assembler.appendEntry(page.mime || "image/png", page.bytes, false);
+      }
+      return;
+    }
+    if (page.dataUrl) {
+      const { mime, bytes } = decodeDataUrlBytes(page.dataUrl);
+      if (bytes.length > 0) {
+        assembler.appendEntry(mime, bytes, true);
+      }
+    }
+  };
+
+  for (let i = 0; i < pageCount; i++) {
+    throwIfAborted(opts.signal);
+    await processSingleZipPage(i);
+    throwIfAborted(opts.signal);
+    opts.onProgress?.(i + 1, pageCount);
+    throwIfAborted(opts.signal);
+  }
+
+  throwIfAborted(opts.signal);
+  return assembler.finalize();
 }
 
 export const MAX_SAFE_CANVAS_DIM = 16_384;
@@ -341,7 +468,7 @@ export async function convertDataUrlToJpeg(
   const canvas = document.createElement("canvas");
   canvas.width = targetW;
   canvas.height = targetH;
-  let jpegDataUrl = "";
+  let jpegDataUrl: string;
   try {
     const ctx = canvas.getContext("2d");
     if (!ctx) {
@@ -355,6 +482,13 @@ export async function convertDataUrlToJpeg(
   } finally {
     canvas.width = 0;
     canvas.height = 0;
+    img.onload = null;
+    img.onerror = null;
+    try {
+      img.src = "";
+    } catch {
+      // ignore
+    }
   }
 
   const { mime, bytes } = decodeDataUrlBytes(jpegDataUrl);
@@ -372,103 +506,150 @@ export async function convertDataUrlToJpeg(
 const PDF_DEFAULT_WIDTH_PT = 595;
 const PDF_MAX_MEDIABOX_PT = 14_400;
 
+interface PdfStreamAssembler {
+  appendPage(img: JpegPageData, ownedBuffer?: boolean): void;
+  finalize(): { chunks: Uint8Array[]; totalBytes: number };
+}
+
+function createPdfStreamAssembler(): PdfStreamAssembler {
+  const bodyChunks: Uint8Array[] = [];
+  const relativeOffsets: number[] = [];
+  let bodyCursor = 0;
+  let emittedPages = 0;
+
+  const pushBodyBytes = (bytes: Uint8Array): void => {
+    bodyChunks.push(bytes);
+    bodyCursor += bytes.length;
+  };
+  const pushBodyAscii = (str: string): void => {
+    pushBodyBytes(textEncoder.encode(str));
+  };
+
+  return {
+    appendPage(img: JpegPageData, ownedBuffer = false): void {
+      const safeJpegBytes = ownedBuffer ? img.jpegBytes : img.jpegBytes.slice();
+      const pageIndex = emittedPages++;
+      const imgObjId = 3 + pageIndex * 3;
+      const contentObjId = imgObjId + 1;
+      const pageObjId = imgObjId + 2;
+      const safeW = Math.max(1, img.width);
+      const safeH = Math.max(1, img.height);
+      let pageWidthPt = PDF_DEFAULT_WIDTH_PT;
+      let pageHeightPt = (safeH / safeW) * pageWidthPt;
+      // Clamp ultra-tall stitched webtoon strips to PDF 1.4 MediaBox 14,400 pt ceiling while preserving aspect ratio
+      if (pageHeightPt > PDF_MAX_MEDIABOX_PT) {
+        const scale = PDF_MAX_MEDIABOX_PT / pageHeightPt;
+        pageWidthPt = Math.max(1, Number((pageWidthPt * scale).toFixed(2)));
+        pageHeightPt = PDF_MAX_MEDIABOX_PT;
+      } else {
+        pageHeightPt = Math.max(1, Number(pageHeightPt.toFixed(2)));
+      }
+
+      relativeOffsets.push(bodyCursor);
+      pushBodyAscii(
+        `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${safeW} /Height ${safeH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${safeJpegBytes.length} >>\nstream\n`,
+      );
+      pushBodyBytes(safeJpegBytes);
+      pushBodyAscii("\nendstream\nendobj\n");
+
+      const drawCmd = `q\n${pageWidthPt} 0 0 ${pageHeightPt} 0 0 cm\n/Im0 Do\nQ\n`;
+      const drawBytes = textEncoder.encode(drawCmd);
+      relativeOffsets.push(bodyCursor);
+      pushBodyAscii(
+        `${contentObjId} 0 obj\n<< /Length ${drawBytes.length} >>\nstream\n`,
+      );
+      pushBodyBytes(drawBytes);
+      pushBodyAscii("endstream\nendobj\n");
+
+      relativeOffsets.push(bodyCursor);
+      pushBodyAscii(
+        `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${pageWidthPt} ${pageHeightPt} ] /Resources << /XObject << /Im0 ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`,
+      );
+    },
+
+    finalize(): { chunks: Uint8Array[]; totalBytes: number } {
+      if (emittedPages === 0) {
+        throw new Error("No valid translated images to export");
+      }
+
+      const prefixChunks: Uint8Array[] = [];
+      let prefixCursor = 0;
+      const pushPrefixBytes = (bytes: Uint8Array): void => {
+        prefixChunks.push(bytes);
+        prefixCursor += bytes.length;
+      };
+      const pushPrefixAscii = (str: string): void => {
+        pushPrefixBytes(textEncoder.encode(str));
+      };
+
+      // PDF 1.4 header + 4 high-bit binary comment bytes
+      pushPrefixBytes(
+        new Uint8Array([
+          0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, // %PDF-1.4\n
+          0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a, // %\xE2\xE3\xCF\xD3\n
+        ]),
+      );
+
+      const totalObjects = 2 + emittedPages * 3;
+      const offsets = new Array<number>(totalObjects + 1).fill(0);
+
+      // Object 1: Catalog
+      offsets[1] = prefixCursor;
+      pushPrefixAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+      // Object 2: Pages tree
+      const kidRefs: string[] = [];
+      for (let i = 0; i < emittedPages; i++) {
+        const pageObjId = 3 + i * 3 + 2;
+        kidRefs.push(`${pageObjId} 0 R`);
+      }
+      offsets[2] = prefixCursor;
+      pushPrefixAscii(
+        `2 0 obj\n<< /Type /Pages /Count ${emittedPages} /Kids [ ${kidRefs.join(" ")} ] >>\nendobj\n`,
+      );
+
+      for (let idx = 0; idx < relativeOffsets.length; idx++) {
+        offsets[3 + idx] = prefixCursor + relativeOffsets[idx]!;
+      }
+
+      const trailerChunks: Uint8Array[] = [];
+      let totalCursor = prefixCursor + bodyCursor;
+      const pushTrailerAscii = (str: string): void => {
+        const encoded = textEncoder.encode(str);
+        trailerChunks.push(encoded);
+        totalCursor += encoded.length;
+      };
+
+      // Cross-reference table
+      const xrefStart = totalCursor;
+      pushTrailerAscii(`xref\n0 ${totalObjects + 1}\n`);
+      pushTrailerAscii("0000000000 65535 f \n");
+      for (let id = 1; id <= totalObjects; id++) {
+        pushTrailerAscii(`${String(offsets[id]!).padStart(10, "0")} 00000 n \n`);
+      }
+      pushTrailerAscii(
+        `trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`,
+      );
+
+      return {
+        chunks: [...prefixChunks, ...bodyChunks, ...trailerChunks],
+        totalBytes: totalCursor,
+      };
+    },
+  };
+}
+
 function buildPdfChunksFromJpegs(
   images: readonly JpegPageData[],
 ): { chunks: Uint8Array[]; totalBytes: number } {
   if (!images.length) {
     throw new Error("No JPEG pages provided");
   }
-
-  const chunks: Uint8Array[] = [];
-  let cursor = 0;
-  const pushBytes = (bytes: Uint8Array): void => {
-    chunks.push(bytes);
-    cursor += bytes.length;
-  };
-  const pushAscii = (str: string): void => {
-    pushBytes(textEncoder.encode(str));
-  };
-
-  // PDF 1.4 header + 4 high-bit binary comment bytes
-  pushBytes(
-    new Uint8Array([
-      0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, // %PDF-1.4\n
-      0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a, // %\xE2\xE3\xCF\xD3\n
-    ]),
-  );
-
-  const pageCount = images.length;
-  const totalObjects = 2 + pageCount * 3;
-  const offsets = new Array<number>(totalObjects + 1).fill(0);
-
-  // Object 1: Catalog
-  offsets[1] = cursor;
-  pushAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
-  // Object 2: Pages tree
-  const kidRefs: string[] = [];
-  for (let i = 0; i < pageCount; i++) {
-    const pageObjId = 3 + i * 3 + 2;
-    kidRefs.push(`${pageObjId} 0 R`);
+  const assembler = createPdfStreamAssembler();
+  for (let i = 0; i < images.length; i++) {
+    assembler.appendPage(images[i]!);
   }
-  offsets[2] = cursor;
-  pushAscii(
-    `2 0 obj\n<< /Type /Pages /Count ${pageCount} /Kids [ ${kidRefs.join(" ")} ] >>\nendobj\n`,
-  );
-
-  // Per-page objects: Image XObject, Content stream, Page dict
-  for (let i = 0; i < pageCount; i++) {
-    const img = images[i]!;
-    const imgObjId = 3 + i * 3;
-    const contentObjId = imgObjId + 1;
-    const pageObjId = imgObjId + 2;
-    const safeW = Math.max(1, img.width);
-    const safeH = Math.max(1, img.height);
-    let pageWidthPt = PDF_DEFAULT_WIDTH_PT;
-    let pageHeightPt = (safeH / safeW) * pageWidthPt;
-    // Clamp ultra-tall stitched webtoon strips to PDF 1.4 MediaBox 14,400 pt ceiling while preserving aspect ratio
-    if (pageHeightPt > PDF_MAX_MEDIABOX_PT) {
-      const scale = PDF_MAX_MEDIABOX_PT / pageHeightPt;
-      pageWidthPt = Math.max(1, Number((pageWidthPt * scale).toFixed(2)));
-      pageHeightPt = PDF_MAX_MEDIABOX_PT;
-    } else {
-      pageHeightPt = Math.max(1, Number(pageHeightPt.toFixed(2)));
-    }
-
-    offsets[imgObjId] = cursor;
-    pushAscii(
-      `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${safeW} /Height ${safeH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.jpegBytes.length} >>\nstream\n`,
-    );
-    pushBytes(img.jpegBytes);
-    pushAscii("\nendstream\nendobj\n");
-
-    const drawCmd = `q\n${pageWidthPt} 0 0 ${pageHeightPt} 0 0 cm\n/Im0 Do\nQ\n`;
-    const drawBytes = textEncoder.encode(drawCmd);
-    offsets[contentObjId] = cursor;
-    pushAscii(
-      `${contentObjId} 0 obj\n<< /Length ${drawBytes.length} >>\nstream\n`,
-    );
-    pushBytes(drawBytes);
-    pushAscii("endstream\nendobj\n");
-
-    offsets[pageObjId] = cursor;
-    pushAscii(
-      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${pageWidthPt} ${pageHeightPt} ] /Resources << /XObject << /Im0 ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`,
-    );
-  }
-
-  // Cross-reference table
-  const xrefStart = cursor;
-  pushAscii(`xref\n0 ${totalObjects + 1}\n`);
-  pushAscii("0000000000 65535 f \n");
-  for (let id = 1; id <= totalObjects; id++) {
-    pushAscii(`${String(offsets[id]!).padStart(10, "0")} 00000 n \n`);
-  }
-  pushAscii(
-    `trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`,
-  );
-
-  return { chunks, totalBytes: cursor };
+  return assembler.finalize();
 }
 
 /**
@@ -490,6 +671,91 @@ export function buildPdfBytesFromJpegs(
 }
 
 /**
+ * Stream-assemble a PDF 1.4 Blob strictly one page at a time via a lazy producer.
+ * Each page is fetched, transcoded to baseline JPEG, and serialized into PDF object
+ * stream chunks immediately so intermediate base64 DataURLs and canvases are eligible
+ * for GC before the next page is requested.
+ */
+export async function buildMangaPdfFromProducer(
+  pageCount: number,
+  getPage: (
+    index: number,
+  ) =>
+    | Promise<ExportableMangaPage | null | undefined>
+    | ExportableMangaPage
+    | null
+    | undefined,
+  optionsOrProgress?:
+    | MangaPdfProducerOptions
+    | ((done: number, total: number) => void),
+): Promise<Blob> {
+  if (!Number.isInteger(pageCount) || pageCount <= 0) {
+    throw new Error("No translated images to export");
+  }
+  const opts: MangaPdfProducerOptions =
+    typeof optionsOrProgress === "function"
+      ? { onProgress: optionsOrProgress }
+      : (optionsOrProgress ?? {});
+  throwIfAborted(opts.signal);
+
+  const customConvert = opts.convertPage;
+  const convertPage = customConvert ?? convertDataUrlToJpeg;
+  const assembler = createPdfStreamAssembler();
+
+  const processSinglePdfPage = async (index: number): Promise<void> => {
+    const page = await getPage(index);
+    throwIfAborted(opts.signal);
+    if (!page) return;
+
+    if ("bytes" in page && page.bytes instanceof Uint8Array) {
+      const rawBytes = page.bytes;
+      if (!rawBytes.length) return;
+      const rawMime = (page.mime || "image/png").toLowerCase();
+      if (
+        !customConvert &&
+        (rawMime === "image/jpeg" || rawMime === "image/jpg")
+      ) {
+        const dims = parseBaselineJpegDimensions(rawBytes);
+        if (dims) {
+          assembler.appendPage(
+            {
+              jpegBytes: rawBytes,
+              width: dims.width,
+              height: dims.height,
+            },
+            false,
+          );
+          return;
+        }
+      }
+      const dataUrl = bytesToBase64DataUrl(rawBytes.slice(), rawMime);
+      const jpeg = await convertPage(dataUrl);
+      throwIfAborted(opts.signal);
+      assembler.appendPage(jpeg, !customConvert);
+      return;
+    }
+
+    if (page.dataUrl) {
+      const jpeg = await convertPage(page.dataUrl);
+      throwIfAborted(opts.signal);
+      assembler.appendPage(jpeg, !customConvert);
+    }
+  };
+
+  for (let i = 0; i < pageCount; i++) {
+    throwIfAborted(opts.signal);
+    await processSinglePdfPage(i);
+    throwIfAborted(opts.signal);
+    opts.onProgress?.(i + 1, pageCount);
+    throwIfAborted(opts.signal);
+  }
+
+  throwIfAborted(opts.signal);
+  const { chunks } = assembler.finalize();
+  return new Blob(chunks as BlobPart[], { type: "application/pdf" });
+}
+
+/**
  * Convert translated manga images sequentially to baseline JPEG and pack them into a single PDF 1.4 Blob.
  */
 export async function buildTranslatedMangaPdf(
@@ -499,17 +765,12 @@ export async function buildTranslatedMangaPdf(
   if (!pages.length) {
     throw new Error("No translated images to export");
   }
-  const jpegs: JpegPageData[] = [];
-  for (const page of pages) {
-    if (!page?.dataUrl) continue;
-    jpegs.push(await convertPage(page.dataUrl));
-  }
-  if (!jpegs.length) {
-    throw new Error("No valid translated images to export");
-  }
-  const { chunks } = buildPdfChunksFromJpegs(jpegs);
-  return new Blob(chunks as BlobPart[], { type: "application/pdf" });
+  return buildMangaPdfFromProducer(pages.length, (i) => pages[i], {
+    convertPage,
+  });
 }
+
+export const buildMangaPdf = buildTranslatedMangaPdf;
 
 /** Trigger a browser file download from an in-memory Blob. */
 export function triggerBlobDownload(blob: Blob, filename: string): void {

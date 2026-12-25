@@ -1,20 +1,32 @@
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { h } from "preact";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("webextension-polyfill", () => ({
-  default: {
-    runtime: {
-      connect: vi.fn(),
-      sendMessage: vi.fn(),
-      onConnect: { addListener: vi.fn(), removeListener: vi.fn() },
-    },
-    storage: {
-      local: { get: vi.fn(), set: vi.fn() },
-      onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
-    },
+const epubBrowserMock = vi.hoisted(() => ({
+  runtime: {
+    connect: vi.fn(),
+    sendMessage: vi.fn(),
+    onConnect: { addListener: vi.fn(), removeListener: vi.fn() },
+  },
+  storage: {
+    local: { get: vi.fn(), set: vi.fn() },
+    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
   },
 }));
 
+vi.mock("webextension-polyfill", () => ({
+  default: epubBrowserMock,
+}));
+
 import { DEFAULT_CONFIG } from "../shared/config";
+import {
+  clearAllDocumentSessions,
+  computeBytesSha256,
+  documentSessionStore,
+  fnv1aHex,
+  loadDocumentSession,
+  saveDocumentSession,
+} from "../shared/document-session";
 import type {
   ContentTranslatePort,
   TranslatePortRequest,
@@ -33,6 +45,12 @@ import {
   translatedEpubFilename,
 } from "./builder";
 import { epubErrorText, epubText } from "./i18n";
+import {
+  buildEpubParagraphAnchor,
+  EpubTranslatorPage,
+  hydrateEpubBookFromSession,
+  prepareEpubBookForRetranslate,
+} from "./index";
 import { hasXmlParserError, parseEpubBuffer } from "./parser";
 import { rewriteChapterXhtml, translateEpubBook } from "./translator";
 import { EpubError } from "./types";
@@ -1040,5 +1058,492 @@ describe("EPUB builder", () => {
       (err: unknown) =>
         err instanceof EpubError && err.code === "MISSING_CONTAINER",
     );
+  });
+});
+
+describe("EPUB session persistence, inline editing & Recent Bookshelf", () => {
+  afterEach(async () => {
+    cleanup();
+    await clearAllDocumentSessions();
+    vi.restoreAllMocks();
+  });
+
+  it("inline edits a paragraph with inline tags without breaking XHTML, preserves editedText across service switch & retranslate, and restores chapter progress + edits with 0 extra translation calls", async () => {
+    const chapter1WithInlineTags = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter One</title></head>
+  <body>
+    <h1 id="ch1-title">The Dawn of Glass</h1>
+    <p id="p-inline">The <em>observatory</em> stood quiet<a id="fn1" epub:type="noteref" href="#n1">[1]</a> above the harbor.</p>
+    <aside id="n1" epub:type="footnote"><p>Harbor log entry.</p></aside>
+  </body>
+</html>`;
+
+    const epubBytes = await buildSyntheticEpubBuffer({
+      chapter1Xml: chapter1WithInlineTags,
+    });
+    const docHash = await computeBytesSha256(epubBytes);
+
+    const storedConfig = makeTestConfig({
+      uiLanguage: "zh-CN",
+      service: "google",
+      targetLanguage: "zh-CN",
+      services: {
+        ...DEFAULT_CONFIG.services,
+        google: { kind: "google", enabled: true },
+        "openai-compatible": {
+          kind: "openai-compatible",
+          enabled: true,
+          apiKey: "sk-test",
+        },
+      },
+    });
+    epubBrowserMock.storage.local.get.mockImplementation(async () => ({
+      config: storedConfig,
+    }));
+
+    const allRequests: Array<Extract<TranslatePortRequest, { type: "translate" }>> = [];
+    const openFreshPort = (): ContentTranslatePort => {
+      const instance = createMockTranslatePort((req, emit) => {
+        allRequests.push(req);
+        emit({
+          type: "translateResult",
+          requestId: req.requestId,
+          results: req.paragraphs.map((p) => ({
+            id: p.id,
+            text: `[${req.service}] ${p.text}`,
+          })),
+          done: true,
+        });
+      });
+      return instance.port;
+    };
+
+    const firstView = render(
+      h(EpubTranslatorPage, { openPort: openFreshPort }),
+    );
+    await screen.findByRole("heading", { name: "翻译本地 EPUB 电子书" });
+
+    const epubFile = new File([new Uint8Array(epubBytes)], "starlight-inline.epub", {
+      type: EPUB_MIME_TYPE,
+    });
+    const mainEl = firstView.container.querySelector("main")!;
+    fireEvent.drop(mainEl, { dataTransfer: { files: [epubFile] } });
+
+    await screen.findByRole("heading", { name: "The Starlight Archive" });
+
+    // Translate entire book initially with google
+    fireEvent.click(screen.getByRole("button", { name: "开始翻译" }));
+    await screen.findByRole("button", { name: "重新翻译" });
+    expect(allRequests.length).toBe(2); // Chapter 1 + Chapter 2
+
+    // Edit segment 0 ("The observatory stood quiet") inline in Chapter 1
+    const editButtons = screen.getAllByRole("button", { name: "编辑" });
+    fireEvent.click(editButtons[1]!);
+    const textarea = screen.getByRole("textbox", {
+      name: "编辑",
+    }) as HTMLTextAreaElement;
+    expect(textarea.value).toBe("[google] The observatory stood quiet");
+
+    fireEvent.input(textarea, {
+      target: { value: "人工校订：天文台静静伫立" },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+
+    await screen.findByText("已校订");
+    expect(screen.getByText("人工校订：天文台静静伫立")).toBeTruthy();
+
+    // Verify anchor format & persisted session state, and build exported .epub XHTML
+    const parsedForCheck = await parseEpubBuffer(
+      epubBytes,
+      "starlight-inline.epub",
+    );
+    const ch1Seg0Anchor = buildEpubParagraphAnchor(
+      parsedForCheck.chapters[0]!,
+      1,
+      "The observatory stood quiet",
+    );
+    expect(ch1Seg0Anchor.anchorKey).toBe(
+      `ch1#1:${fnv1aHex("The observatory stood quiet")}`,
+    );
+    expect(ch1Seg0Anchor.scopeKey).toBe("ch1");
+
+    await waitFor(async () => {
+      const s = await loadDocumentSession("epub", docHash, "zh-CN");
+      expect(s?.blocks[ch1Seg0Anchor.anchorKey]?.editedText).toBe(
+        "人工校订：天文台静静伫立",
+      );
+      expect(s?.blocks[ch1Seg0Anchor.anchorKey]?.machineText).toBe(
+        "[google] The observatory stood quiet",
+      );
+    });
+    const savedSession = await loadDocumentSession("epub", docHash, "zh-CN");
+
+    const hydratedExport = hydrateEpubBookFromSession(
+      parsedForCheck,
+      savedSession,
+    ).book;
+    for (const exportMode of ["dual", "translation"] as const) {
+      const zipBytes = await blobToUint8Array(
+        buildTranslatedEpub(hydratedExport, exportMode, "zh-CN"),
+      );
+      const entries = await readZipEntries(zipBytes);
+      const ch1Xml = decoder.decode(entries.get("OEBPS/Text/Chapter 1.xhtml")!);
+      const doc = new DOMParser().parseFromString(
+        ch1Xml,
+        "application/xhtml+xml",
+      );
+      expect(hasXmlParserError(doc)).toBe(false);
+      // Protected footnote anchor id="fn1" stays unique and intact alongside inline edit!
+      expect(doc.querySelectorAll('[id="fn1"]')).toHaveLength(1);
+      expect(doc.getElementById("fn1")?.getAttribute("href")).toBe("#n1");
+      if (exportMode === "dual") {
+        const transSibling = doc.querySelector("#p-inline + .byok-epub-trans");
+        expect(transSibling?.textContent).toBe(
+          "人工校订：天文台静静伫立[1] [google] above the harbor.",
+        );
+        expect(transSibling?.querySelector("a")?.getAttribute("href")).toBe(
+          "#n1",
+        );
+      } else {
+        expect(doc.getElementById("p-inline")?.textContent).toBe(
+          "人工校订：天文台静静伫立[1] [google] above the harbor.",
+        );
+      }
+    }
+
+    // Switch service to openai-compatible: unedited blocks clear, edited block stays locked!
+    const serviceSelect = screen.getByLabelText("翻译服务") as HTMLSelectElement;
+    fireEvent.change(serviceSelect, {
+      target: { value: "openai-compatible" },
+    });
+    expect(screen.getByText("人工校订：天文台静静伫立")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "继续翻译" })).toBeTruthy();
+
+    const prevReqCount = allRequests.length;
+    fireEvent.click(screen.getByRole("button", { name: "继续翻译" }));
+    await screen.findByRole("button", { name: "重新翻译" });
+
+    const serviceSwitchSentTexts = allRequests
+      .slice(prevReqCount)
+      .flatMap((r) => r.paragraphs.map((p) => p.text));
+    expect(serviceSwitchSentTexts).not.toContain("The observatory stood quiet");
+    expect(serviceSwitchSentTexts).toContain("above the harbor.");
+    expect(screen.getByText("人工校订：天文台静静伫立")).toBeTruthy();
+    expect(screen.getByText("[openai-compatible] above the harbor.")).toBeTruthy();
+
+    // Clicking "重新翻译" (Retranslate All) also preserves editedText and skips sending it
+    const beforeRetranslateCount = allRequests.length;
+    fireEvent.click(screen.getByRole("button", { name: "重新翻译" }));
+    await waitFor(() =>
+      expect(allRequests.length).toBeGreaterThan(beforeRetranslateCount),
+    );
+    await screen.findByRole("button", { name: "重新翻译" });
+    const retranslateSentTexts = allRequests
+      .slice(beforeRetranslateCount)
+      .flatMap((r) => r.paragraphs.map((p) => p.text));
+    expect(retranslateSentTexts).not.toContain("The observatory stood quiet");
+    expect(screen.getByText("人工校订：天文台静静伫立")).toBeTruthy();
+
+    // Select Chapter 2 ("星降る夜") and switch mode to "translation" so reading position is persisted
+    fireEvent.click(screen.getByText("星降る夜"));
+    const modeSelect = screen.getByLabelText("排版模式") as HTMLSelectElement;
+    fireEvent.change(modeSelect, { target: { value: "translation" } });
+
+    await waitFor(async () => {
+      const s = await loadDocumentSession("epub", docHash, "zh-CN");
+      expect(s?.selectedChapterIdx).toBe(1);
+      expect(s?.viewMode).toBe("translation");
+    });
+
+    // Unmount and reopen a fresh EpubTranslatorPage: Recent Bookshelf 1-click Resume restores
+    // Chapter 2, viewMode="translation", and all translations/edits with 0 extra port calls!
+    const requestsBeforeReopen = allRequests.length;
+    cleanup();
+
+    render(h(EpubTranslatorPage, { openPort: openFreshPort }));
+    await screen.findByRole("heading", { name: "最近阅读" });
+    expect(screen.getByText("starlight-inline.epub")).toBeTruthy();
+    expect(screen.getByText("已校订 1 处")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "继续阅读" }));
+    await screen.findByRole("heading", { name: "The Starlight Archive" });
+
+    // Restored directly to Chapter 2 in translation-only mode with 100% progress and 0 port calls!
+    expect(allRequests.length).toBe(requestsBeforeReopen);
+    expect(
+      (screen.getByLabelText("排版模式") as HTMLSelectElement).value,
+    ).toBe("translation");
+    expect(
+      screen.getByText("[openai-compatible] 古い魔法の本が開かれた。"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新翻译" })).toBeTruthy();
+
+    // Navigate back to Chapter 1: edited paragraph and "恢复原译" are intact
+    fireEvent.click(screen.getByText("The Dawn of Glass"));
+    expect(screen.getByText("人工校订：天文台静静伫立")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复原译" }));
+    await screen.findByText("[google] The observatory stood quiet");
+  });
+
+  it("shows re-select hint for sessions without stored binary (>20 MB) and restores progress when re-dropping bytes", async () => {
+    const epubBytes = await buildSyntheticEpubBuffer();
+    const docHash = await computeBytesSha256(epubBytes);
+    const parsed = await parseEpubBuffer(epubBytes, "large-book.epub");
+    const anchor = buildEpubParagraphAnchor(
+      parsed.chapters[1]!,
+      1,
+      parsed.chapters[1]!.paragraphs[1]!.text,
+    );
+
+    // Simulate a >20 MB book session (no stored binary, saved progress at chapter 1 with an edit)
+    await saveDocumentSession({
+      docType: "epub",
+      docHash,
+      targetLanguage: "zh-CN",
+      fileName: "large-book.epub",
+      selectedChapterIdx: 1,
+      viewMode: "dual",
+      totalBlocks: parsed.totalParagraphs,
+      userEdit: {
+        anchorKey: anchor.anchorKey,
+        scopeKey: anchor.scopeKey,
+        textHash: anchor.textHash,
+        editedText: "大体积电子书的手工校订译文",
+      },
+    });
+
+    epubBrowserMock.storage.local.get.mockImplementation(async () => ({
+      config: makeTestConfig({ uiLanguage: "zh-CN" }),
+    }));
+
+    const view = render(h(EpubTranslatorPage, null));
+    await screen.findByText("重新选择同名文件即可秒恢复进度与校订");
+
+    // Recent Ebook single-item delete is guarded by window.confirm
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    fireEvent.click(
+      screen.getByRole("button", { name: "删除记录: large-book.epub" }),
+    );
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("large-book.epub")).toBeTruthy();
+
+    // Re-selecting the same .epub bytes restores chapter 1 and the manual edit immediately
+    const file = new File([new Uint8Array(epubBytes)], "large-book.epub", {
+      type: EPUB_MIME_TYPE,
+    });
+    fireEvent.drop(view.container.querySelector("main")!, {
+      dataTransfer: { files: [file] },
+    });
+    await screen.findByText("大体积电子书的手工校订译文");
+    expect(screen.getByText("已校订")).toBeTruthy();
+
+    // Duplicate paragraphs ("Yes." / "Yes.") in the same chapter never share edits on hydration
+    const dupBookBytes = await buildSyntheticEpubBuffer({
+      chapter1Xml: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Dup</title></head><body><p>Yes.</p><p>Yes.</p></body></html>`,
+    });
+    const dupParsed = await parseEpubBuffer(dupBookBytes, "dup.epub");
+    const dupAnchor0 = buildEpubParagraphAnchor(
+      dupParsed.chapters[0]!,
+      0,
+      "Yes.",
+    );
+    const hydratedDup = hydrateEpubBookFromSession(dupParsed, {
+      sessionKey: "epub:duphash:zh-CN",
+      docType: "epub",
+      docHash: "duphash",
+      targetLanguage: "zh-CN",
+      fileName: "dup.epub",
+      translatedCount: 1,
+      editedCount: 1,
+      hasStoredBinary: false,
+      blocks: {
+        [dupAnchor0.anchorKey]: {
+          anchorKey: dupAnchor0.anchorKey,
+          scopeKey: dupAnchor0.scopeKey,
+          textHash: dupAnchor0.textHash,
+          editedText: "第一句是的",
+          updatedAt: 1,
+        },
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    expect(hydratedDup.book.chapters[0]!.paragraphs[0]!.translation).toBe(
+      "第一句是的",
+    );
+    expect(
+      hydratedDup.book.chapters[0]!.paragraphs[1]!.translation,
+    ).toBeUndefined();
+
+    // prepareEpubBookForRetranslate helper preserves locked edits cleanly
+    const prepared = prepareEpubBookForRetranslate(parsed, {
+      [anchor.anchorKey]: "大体积电子书的手工校订译文",
+    });
+    expect(prepared.chapters[1]!.paragraphs[1]!.translation).toBe(
+      "大体积电子书的手工校订译文",
+    );
+    expect(prepared.chapters[0]!.paragraphs[0]!.translation).toBeUndefined();
+  });
+
+  it("persists completed batches incrementally during long-chapter translation when cancelled mid-chapter and disables inline Edit while busy", async () => {
+    const thirtyParagraphs = Array.from(
+      { length: 30 },
+      (_, idx) => `<p id="lp-${idx}">Long chapter paragraph number ${idx + 1}.</p>`,
+    ).join("\n");
+    const longChapterXml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Long Chapter</title></head>
+  <body>${thirtyParagraphs}</body>
+</html>`;
+
+    const epubBytes = await buildSyntheticEpubBuffer({
+      chapter1Xml: longChapterXml,
+    });
+    const docHash = await computeBytesSha256(epubBytes);
+
+    epubBrowserMock.storage.local.get.mockImplementation(async () => ({
+      config: makeTestConfig({ uiLanguage: "zh-CN" }),
+    }));
+
+    let batchCallCount = 0;
+    const openStallingSecondBatchPort = (): ContentTranslatePort => {
+      const instance = createMockTranslatePort((req, emit) => {
+        batchCallCount += 1;
+        if (batchCallCount === 1) {
+          // Batch 1 (25 paragraphs) resolves immediately
+          emit({
+            type: "translateResult",
+            requestId: req.requestId,
+            results: req.paragraphs.map((p) => ({
+              id: p.id,
+              text: `[batch1] ${p.text}`,
+            })),
+            done: true,
+          });
+        }
+        // Batch 2 (remaining 5 paragraphs) intentionally stalls so user can click Cancel mid-chapter!
+      });
+      return instance.port;
+    };
+
+    const view = render(
+      h(EpubTranslatorPage, { openPort: openStallingSecondBatchPort }),
+    );
+    await screen.findByRole("heading", { name: "翻译本地 EPUB 电子书" });
+
+    const file = new File([new Uint8Array(epubBytes)], "long-book.epub", {
+      type: EPUB_MIME_TYPE,
+    });
+    fireEvent.drop(view.container.querySelector("main")!, {
+      dataTransfer: { files: [file] },
+    });
+    await screen.findByRole("heading", { name: "The Starlight Archive" });
+
+    fireEvent.click(screen.getByRole("button", { name: "开始翻译" }));
+
+    // Wait until Batch 1 streams into the UI while Batch 2 is still in flight
+    await screen.findByText("[batch1] Long chapter paragraph number 1.");
+    expect(batchCallCount).toBe(2);
+
+    // Inline Edit buttons must be disabled while translation is busy
+    const editButtonsWhileBusy = screen.getAllByRole("button", {
+      name: "编辑",
+    }) as HTMLButtonElement[];
+    expect(editButtonsWhileBusy[0]!.disabled).toBe(true);
+
+    // Cancel mid-chapter!
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await screen.findByRole("button", { name: "继续翻译" });
+
+    // Verify all 25 paragraphs from Batch 1 were persisted to IndexedDB despite mid-chapter cancel!
+    await waitFor(async () => {
+      const saved = await loadDocumentSession("epub", docHash, "zh-CN");
+      expect(saved?.translatedCount).toBe(25);
+    });
+  });
+
+  it("keeps quota warning active until earlier failed edits are successfully replayed and persisted", async () => {
+    const epubBytes = await buildSyntheticEpubBuffer();
+    const docHash = await computeBytesSha256(epubBytes);
+
+    epubBrowserMock.storage.local.get.mockImplementation(async () => ({
+      config: makeTestConfig({ uiLanguage: "zh-CN" }),
+    }));
+
+    const view = render(h(EpubTranslatorPage, null));
+    await screen.findByRole("heading", { name: "翻译本地 EPUB 电子书" });
+
+    const file = new File([new Uint8Array(epubBytes)], "quota-replay.epub", {
+      type: EPUB_MIME_TYPE,
+    });
+    fireEvent.drop(view.container.querySelector("main")!, {
+      dataTransfer: { files: [file] },
+    });
+    await screen.findByRole("heading", { name: "The Starlight Archive" });
+
+    const realSave = documentSessionStore.saveDocumentSession.bind(
+      documentSessionStore,
+    );
+    let failEditA = true;
+    const saveSpy = vi
+      .spyOn(documentSessionStore, "saveDocumentSession")
+      .mockImplementation(async (input) => {
+        if (failEditA && input.userEdit?.editedText === "超大校订A") {
+          return { persisted: false, reason: "quota_exceeded" };
+        }
+        return realSave(input);
+      });
+
+    // 1. Edit A fails with quota_exceeded -> warning banner appears
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]!);
+    fireEvent.input(screen.getByRole("textbox", { name: "编辑" }), {
+      target: { value: "超大校订A" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByText(/本地存储空间已满/);
+
+    // 2. Edit B succeeds while Edit A replay still fails -> warning MUST remain active!
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[1]!);
+    fireEvent.input(screen.getByRole("textbox", { name: "编辑" }), {
+      target: { value: "短校订B" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(async () => {
+      const s = await loadDocumentSession("epub", docHash, "zh-CN");
+      expect(s?.editedCount).toBe(1);
+    });
+    expect(screen.getByText(/本地存储空间已满/)).toBeTruthy();
+
+    // 2.5 Switch target language zh-CN -> ja while Edit A is still unpersisted:
+    // warning MUST stay visible, and saving an edit in ja once space frees must ALSO replay zh-CN's Edit A!
+    const targetSelect = screen.getByLabelText("目标语言") as HTMLSelectElement;
+    fireEvent.change(targetSelect, { target: { value: "ja" } });
+    await waitFor(() => expect(targetSelect.value).toBe("ja"));
+    expect(screen.getByText(/本地存储空间已满/)).toBeTruthy();
+
+    // Switch back to zh-CN: unpersisted Edit A ("超大校订A") is overlaid in UI and warning remains active!
+    fireEvent.change(targetSelect, { target: { value: "zh-CN" } });
+    await screen.findByText("超大校订A");
+    expect(screen.getByText(/本地存储空间已满/)).toBeTruthy();
+
+    // 3. Space frees up (failEditA = false) and Edit C runs -> replays Edit A + saves Edit C -> warning clears!
+    failEditA = false;
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[2]!);
+    fireEvent.input(screen.getByRole("textbox", { name: "编辑" }), {
+      target: { value: "校订C" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(async () => {
+      const s = await loadDocumentSession("epub", docHash, "zh-CN");
+      expect(s?.editedCount).toBe(3);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(/本地存储空间已满/)).toBeNull(),
+    );
+
+    saveSpy.mockRestore();
   });
 });
