@@ -50,6 +50,8 @@ export interface Paragraph {
   container: Element;
   /** Source text nodes and inline elements represented by this paragraph. */
   nodes: Node[];
+  /** Inline sources included at extraction, even when formatting is flattened. */
+  sourceElements?: readonly Element[];
   /** Plain text with encoded rich-text placeholders. */
   text: string;
   /** Placeholder identifier to original inline element. */
@@ -444,6 +446,7 @@ export interface Config {
   translationFontSize?: string | number;
   translationColor?: string;
   translationLineHeight?: string | number;
+  translationGap?: string | number;
   globalCustomCss: string;
   remoteRules: RemoteRuleSubscription[];
   searchEnhancement: { enabled: boolean };

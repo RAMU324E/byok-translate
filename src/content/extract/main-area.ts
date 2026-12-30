@@ -1,4 +1,6 @@
-const EXCLUDED_ANCESTORS = "nav, aside, footer, [role='navigation'], [aria-hidden='true']";
+import { createVisibilityCheck, isAriaHidden, isQuickHidden } from "./visibility";
+
+const EXCLUDED_ANCESTORS = "nav, aside, footer, [role='navigation']";
 const CANDIDATE_SELECTOR = "article, main, [role='main'], section, div";
 const EXPLICIT_SELECTOR = "article, main, [role='main']";
 const MAIN_LANDMARK_SELECTOR = "main, [role='main']";
@@ -106,7 +108,10 @@ function hasDirectNonWhitespaceText(element: Element): boolean {
  * nested inside content landmarks (`<article>`, `<main>`, `<section>`, `<aside>`) are never
  * treated as chrome.
  */
-export function isShortChromeRegion(element: Element): boolean {
+export function isShortChromeRegion(
+  element: Element,
+  onSkippedHidden?: (element: Element) => void,
+): boolean {
   if (isDialogElement(element)) return false;
 
   const tag = element.tagName.toUpperCase();
@@ -129,6 +134,10 @@ export function isShortChromeRegion(element: Element): boolean {
     if (!isSiteBanner) return false;
   }
 
+  const visible = createVisibilityCheck("scan");
+  // Let the scanner watch hidden landmarks and classify them after reveal.
+  if (!visible(element)) return false;
+  const hidden: Element[] | undefined = onSkippedHidden ? [] : undefined;
   let textLength = 0;
   let wordCount = 0;
   let maxParagraphChars = 0;
@@ -175,15 +184,13 @@ export function isShortChromeRegion(element: Element): boolean {
       if (child.nodeType !== 1) continue;
       const el = child as Element;
       const childTag = el.tagName.toUpperCase();
-      if (
-        CHROME_SKIP_TAGS.has(childTag) ||
-        isQuickHidden(el) ||
-        el.getAttribute("aria-hidden")?.toLowerCase() === "true"
-      ) {
-        continue;
-      }
+      if (CHROME_SKIP_TAGS.has(childTag)) continue;
       const imt = el.getAttribute("data-imt");
       if (imt !== null && imt !== "source") continue;
+      if (!visible(el)) {
+        hidden?.push(el);
+        continue;
+      }
 
       if (isDialogElement(el)) {
         // Never swallow a modal dialog nested inside a chrome container.
@@ -213,6 +220,9 @@ export function isShortChromeRegion(element: Element): boolean {
     recordSegment(remainder);
   }
 
+  // A pruned landmark won't get a normal scanner walk. Keep the outermost
+  // hidden descendants observable without double-reporting unpruned ones.
+  if (!exceeded && onSkippedHidden) hidden?.forEach(el => onSkippedHidden(el));
   return !exceeded;
 }
 
@@ -225,23 +235,11 @@ function normalizedText(element: Element): string {
   return (element.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-function isQuickHidden(element: Element): boolean {
-  if (element.hasAttribute("hidden")) return true;
-  const inlineStyle = (element as HTMLElement).style;
-  return (
-    inlineStyle?.display === "none" ||
-    inlineStyle?.visibility === "hidden" ||
-    inlineStyle?.visibility === "collapse" ||
-    inlineStyle?.opacity === "0" ||
-    inlineStyle?.contentVisibility === "hidden"
-  );
-}
-
-function measureMainContent(element: Element): ContentMetrics {
-  if (element.matches(EXCLUDED_ANCESTORS) || element.closest(EXCLUDED_ANCESTORS)) {
-    return { score: 0, textLength: 0 };
-  }
-  if (!isElementVisible(element)) {
+function measureMainContent(
+  element: Element,
+  visible = createVisibilityCheck("sample"),
+): ContentMetrics {
+  if (element.closest(EXCLUDED_ANCESTORS) || !visible(element)) {
     return { score: 0, textLength: 0 };
   }
 
@@ -282,7 +280,7 @@ function measureMainContent(element: Element): ContentMetrics {
     }
   };
 
-  const walk = (node: Node, inLink: boolean): void => {
+  const walk = (node: Node, inLink: boolean, insideAria: boolean): void => {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (child.nodeType === 3) {
         const value = child.nodeValue;
@@ -292,9 +290,9 @@ function measureMainContent(element: Element): ContentMetrics {
       if (child.nodeType !== 1) continue;
 
       const el = child as Element;
-      if (el.matches(EXCLUDED_ANCESTORS) || isQuickHidden(el)) {
-        continue;
-      }
+      if (el.matches(EXCLUDED_ANCESTORS)) continue;
+      const marked = insideAria || isAriaHidden(el);
+      if (marked ? !visible(el) : isQuickHidden(el, visible)) continue;
 
       descendants += 1;
       const tag = el.tagName.toUpperCase();
@@ -307,7 +305,7 @@ function measureMainContent(element: Element): ContentMetrics {
       if (isLink && !inLink) {
         linkLastWasSpace = true;
       }
-      walk(el, inLink || isLink);
+      walk(el, inLink || isLink, marked);
       if (isLink && !inLink && linkLastWasSpace && linkTextLen > startLinkLen) {
         // Trim trailing space counted inside this <a>.
         linkTextLen -= 1;
@@ -315,7 +313,7 @@ function measureMainContent(element: Element): ContentMetrics {
     }
   };
 
-  walk(element, element.tagName.toUpperCase() === "A");
+  walk(element, element.tagName.toUpperCase() === "A", !!element.closest("[aria-hidden='true' i]"));
   if (lastWasSpace && textLength > 0) {
     textLength -= 1;
   }
@@ -340,66 +338,9 @@ export function mainContentScore(element: Element): number {
   return measureMainContent(element).score;
 }
 
-function isElementVisible(element: Element): boolean {
+function hasTinyHeadlineBox(element: Element): boolean {
   let current: Element | null = element;
   while (current) {
-    if (current.hasAttribute("hidden")) return false;
-    const inlineStyle = (current as HTMLElement).style;
-    if (
-      inlineStyle?.display === "none" ||
-      inlineStyle?.visibility === "hidden" ||
-      inlineStyle?.visibility === "collapse" ||
-      inlineStyle?.opacity === "0" ||
-      inlineStyle?.contentVisibility === "hidden"
-    ) {
-      return false;
-    }
-    try {
-      const style =
-        current.ownerDocument.defaultView?.getComputedStyle(current);
-      if (
-        style?.display === "none" ||
-        style?.visibility === "hidden" ||
-        style?.visibility === "collapse" ||
-        style?.opacity === "0" ||
-        style?.contentVisibility === "hidden"
-      ) {
-        return false;
-      }
-    } catch {
-      // Detached jsdom nodes may not have a usable Window.
-    }
-    current = current.parentElement;
-  }
-  return true;
-}
-
-const ZERO_CLIP_RE =
-  /^rect\(\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*\)$/i;
-
-function isVisuallyHidden(element: Element): boolean {
-  let current: Element | null = element;
-  while (current) {
-    if (
-      current.classList.contains("sr-only") ||
-      current.classList.contains("visually-hidden") ||
-      current.classList.contains("visuallyhidden")
-    ) {
-      return true;
-    }
-    const inlineStyle = (current as HTMLElement).style;
-    if (inlineStyle?.clip && ZERO_CLIP_RE.test(inlineStyle.clip.trim())) {
-      return true;
-    }
-    try {
-      const style =
-        current.ownerDocument.defaultView?.getComputedStyle(current);
-      if (style?.clip && ZERO_CLIP_RE.test(style.clip.trim())) {
-        return true;
-      }
-    } catch {
-      // Detached jsdom nodes may not have a usable Window.
-    }
     if (typeof current.getBoundingClientRect === "function") {
       const rect = current.getBoundingClientRect();
       if (
@@ -454,12 +395,13 @@ export function findMainHeadline(
   const scope = root instanceof Document ? root.body : root;
   if (!scope || mainContent === scope) return null;
 
+  const visible = createVisibilityCheck("sample");
   // If the main container already holds a visible <h1>, leave outside mastheads alone.
   for (const inside of mainContent.querySelectorAll("h1")) {
     if (
       normalizedText(inside).length > 0 &&
-      isElementVisible(inside) &&
-      !isVisuallyHidden(inside)
+      visible(inside) &&
+      !hasTinyHeadlineBox(inside)
     ) {
       return null;
     }
@@ -477,7 +419,7 @@ export function findMainHeadline(
     }
     if (isInsideSiteHeader(heading)) continue;
     if (matchesOrInsideExcluded(heading, excludeSelectors)) continue;
-    if (!isElementVisible(heading) || isVisuallyHidden(heading)) continue;
+    if (!visible(heading) || hasTinyHeadlineBox(heading)) continue;
     if (normalizedText(heading).length === 0) continue;
     best = heading;
   }
@@ -523,11 +465,12 @@ export function findMainContent(root: Document | Element): Element | null {
   const scope = root instanceof Document ? root.body : root;
   if (!scope) return null;
 
+  const visible = createVisibilityCheck("sample");
   const metricsCache = new Map<Element, ContentMetrics>();
   const metricsOf = (el: Element): ContentMetrics => {
     let cached = metricsCache.get(el);
     if (!cached) {
-      cached = measureMainContent(el);
+      cached = measureMainContent(el, visible);
       metricsCache.set(el, cached);
     }
     return cached;

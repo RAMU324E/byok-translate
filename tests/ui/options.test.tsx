@@ -768,6 +768,56 @@ describe("Options", () => {
     }
   });
 
+  it.each([["weakening", "0.56"], ["grey", "0.72"]])(
+    "previews %s with the custom text color and renderer opacity",
+    async (theme, opacity) => {
+      stored.theme = theme;
+      stored.translationColor = "#123456";
+      const style = document.createElement("style");
+      style.textContent = readFileSync("src/ui/options/options.css", "utf8");
+      document.head.append(style);
+      try {
+        render(<Options />);
+        await screen.findByLabelText("原文与译文间距");
+        const sample = document.querySelector(`.theme-preview > .theme-${theme}`)!;
+        expect(getComputedStyle(sample).opacity).toBe(opacity);
+        expect(getComputedStyle(sample).color).toBe("rgb(18, 52, 86)");
+        fireEvent.input(document.querySelector("#translation-color")!, {
+          target: { value: "#336699" },
+        });
+        expect(getComputedStyle(sample).color).toBe("rgb(51, 102, 153)");
+      } finally {
+        style.remove();
+      }
+    },
+  );
+
+  it("previews valid bilingual gaps immediately, rejects invalid input and resets on clear", async () => {
+    render(<Options />);
+    const input = await screen.findByLabelText("原文与译文间距");
+    const preview = document.querySelector<HTMLElement>(".theme-preview")!;
+    expect(preview.style.marginTop).toBe("0.45em");
+    fireEvent.input(input, { target: { value: "0" } });
+    expect(preview.style.marginTop).toBe("0px");
+    fireEvent.blur(input);
+    await waitFor(() => expect(stored.translationGap).toBe("0"));
+
+    fireEvent.input(input, { target: { value: "6px; color: red" } });
+    fireEvent.blur(input);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(preview.style.marginTop).toBe("0px");
+    expect(stored.translationGap).toBe("0");
+
+    fireEvent.input(input, { target: { value: "0.8rem" } });
+    expect(preview.style.marginTop).toBe("0.8rem");
+    fireEvent.blur(input);
+    await waitFor(() => expect(stored.translationGap).toBe("0.8rem"));
+    fireEvent.input(input, { target: { value: "" } });
+    expect(preview.style.marginTop).toBe("0.45em");
+    fireEvent.blur(input);
+    await waitFor(() => expect(stored.translationGap).toBeUndefined());
+  });
+
   it("supports custom web translation font input with immediate live preview and preset switching", async () => {
     render(<Options />);
     await screen.findByRole("heading", { name: "基本", level: 2 });

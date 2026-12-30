@@ -1,32 +1,43 @@
 import type { GlossaryEntry, TranslationContext } from "../../shared/types";
 
-function firstWords(text: string, limit: number): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (!normalized || limit <= 0) return "";
-
-  if (typeof Intl.Segmenter === "function") {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-    const segments = [...segmenter.segment(normalized)];
-    let words = 0;
-    let end = 0;
-    for (const segment of segments) {
-      end = segment.index + segment.segment.length;
-      if (segment.isWordLike && ++words >= limit) break;
+function firstWords(texts: Iterable<string>, limit: number): string {
+  if (limit <= 0) return "";
+  const segmenter =
+    typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter(undefined, { granularity: "word" })
+      : null;
+  const parts: string[] = [];
+  // Pull only as many visible paragraphs as needed. Each additional item
+  // may require a fresh style/layout check at dispatch time.
+  for (const text of texts) {
+    const normalized = text.replace(/\s+/g, " ").trim();
+    if (!normalized) continue;
+    if (!segmenter) {
+      const words = normalized.split(" ");
+      parts.push(...words.slice(0, limit));
+      limit -= words.length;
+      if (limit <= 0) break;
+      continue;
     }
-    return normalized.slice(0, end).trim();
+    for (const segment of segmenter.segment(normalized)) {
+      if (segment.isWordLike && --limit <= 0) {
+        parts.push(normalized.slice(0, segment.index + segment.segment.length));
+        return parts.join(" ");
+      }
+    }
+    parts.push(normalized);
   }
-
-  return normalized.split(" ").slice(0, limit).join(" ");
+  return parts.join(" ");
 }
 
 /** Build stable prompt context from title and the first N source words. */
 export function buildPageContext(
   doc: Document,
-  sourceTexts: readonly string[],
+  sourceTexts: Iterable<string>,
   wordLimit = 80,
 ): TranslationContext {
   const title = doc.title.trim();
-  const summary = firstWords(sourceTexts.join(" "), wordLimit);
+  const summary = firstWords(sourceTexts, wordLimit);
   return {
     ...(title ? { title } : {}),
     ...(summary ? { summary } : {}),

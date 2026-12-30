@@ -1,15 +1,94 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("webextension-polyfill", () => ({ default: {} }));
+const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+vi.mock("webextension-polyfill", () => ({ default: { storage: { local: storage } } }));
 
 import {
   CONFIG_VERSION,
+  configSchema,
   DEFAULT_CONFIG,
+  loadConfig,
   migrateConfig,
+  saveConfig,
   serviceConfigSchema,
 } from "../../src/shared/config";
+import {
+  mergeImportedConfig,
+  parseImportedConfig,
+  serializeConfig,
+} from "../../src/ui/shared/config-transfer";
+
+describe("configuration imports", () => {
+  it.each([
+    '{"services":{"google":{"enabled":true}}}',
+    '{"services":{"google":{"kind":"google","enabled":true}}}',
+  ])("preserves unmentioned providers through save and reload of %s", async (raw) => {
+    const current = structuredClone(DEFAULT_CONFIG);
+    current.services.google = { kind: "google", enabled: false, timeoutMs: 9000 };
+    current.services["openai-compatible"].apiKey = "test-openai-key";
+    current.services.custom = { kind: "claude", apiKey: "test-custom-key" };
+    let stored = { config: current };
+    storage.get.mockImplementation(async () => structuredClone(stored));
+    storage.set.mockImplementation(async (next) => { stored = structuredClone(next); });
+
+    const imported = parseImportedConfig(raw);
+    expect(Object.keys(imported.patch.services ?? {})).toEqual(["google"]);
+    await saveConfig(mergeImportedConfig(current, imported));
+    const reloaded = await loadConfig();
+    expect(reloaded.services["openai-compatible"].apiKey).toBe("test-openai-key");
+    expect(reloaded.services.custom).toEqual(current.services.custom);
+    expect(reloaded.services.google).toMatchObject({ enabled: true, timeoutMs: 9000 });
+  });
+
+  it("patches only valid supplied settings, with or without a version", () => {
+    const current = structuredClone(DEFAULT_CONFIG);
+    current.theme = "paper";
+    current.globalCustomCss = ".imt-target { opacity: 0.9; }";
+    current.glossaries = [{ k: "gap", v: "间距" }];
+    current.services.custom = { kind: "openai-compatible", enabled: true };
+    for (const metadata of [{}, { version: CONFIG_VERSION }]) {
+      const parse = (translationGap: string) =>
+        parseImportedConfig(JSON.stringify({ ...metadata, translationGap }));
+      const patch = mergeImportedConfig(current, parse("6px"));
+      expect(patch).toStrictEqual({ translationGap: "6px" });
+      expect({ ...current, ...patch }).toEqual({ ...current, translationGap: "6px" });
+      expect(() => parse("-1em")).toThrow();
+    }
+    const mixed = parseImportedConfig('{"theme":"marker","translationGap":"9999px"}');
+    expect(mixed.patch).toStrictEqual({ theme: "marker" });
+  });
+
+  it("restores both custom and omitted default gaps from complete v2 backups", () => {
+    const current = { ...DEFAULT_CONFIG, translationGap: "9px" };
+    for (const translationGap of [undefined, 0, "0.8rem"]) {
+      const backup = serializeConfig({ ...DEFAULT_CONFIG, translationGap }, true);
+      const patch = mergeImportedConfig(current, parseImportedConfig(backup));
+      expect({ ...current, ...patch }.translationGap).toBe(translationGap);
+    }
+  });
+});
 
 describe("configuration migration", () => {
+  it("accepts non-negative translation gaps and drops invalid gaps without losing other settings", () => {
+    for (const gap of [
+      0, 6, "0", "0px", "6px", "0.45em", ".8rem", "0.8rem",
+      64, "64", "64px", "4em", "4rem", "4REM",
+    ]) {
+      expect(configSchema.parse({ translationGap: gap }).translationGap).toBe(gap);
+    }
+    for (const gap of [
+      -1, Infinity, NaN, "", "-1px", "6 px", "auto", "10%", "var(--gap)",
+      64.01, "64.01", "64.01px", "4.01em", "4.01rem", "9999px", "9999rem", 1e24, "1e24",
+      "calc(1em + 2px)", "6px; color: red", "url(https://example.org)", {},
+    ]) {
+      const raw = { translationGap: gap, translationLineHeight: 1.8 };
+      expect(configSchema.safeParse(raw).success).toBe(false);
+      const recovered = migrateConfig(raw);
+      expect(recovered.translationGap).toBeUndefined();
+      expect(recovered.translationLineHeight).toBe(1.8);
+    }
+  });
+
   it("defaults old or invalid manga thread settings to auto without changing concurrency", () => {
     for (const cpuThreads of [undefined, 3, "4", -1, null]) {
       const config = migrateConfig({

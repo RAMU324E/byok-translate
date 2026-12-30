@@ -1,6 +1,6 @@
 import browser from "webextension-polyfill";
 
-import { getParagraphIdForTarget } from "../render/inject";
+import { getParagraphIdForTarget, syncInlinePaintInner } from "../render/inject";
 
 export const TRANSLATION_OVERRIDES_KEY = "imt.translationOverrides.v1";
 
@@ -60,10 +60,13 @@ export function installEditableTranslations(
       const inner = target.querySelector<HTMLElement>(':scope > [data-imt="inner"]');
       if (inner) {
         inner.textContent = original;
+        if (target.childNodes.length > 1) target.replaceChildren(inner);
       } else {
         target.textContent = original;
       }
     }
+    // Select-all replacement can remove the inline paint wrapper itself.
+    syncInlinePaintInner(target);
     target.removeAttribute("contenteditable");
     target.removeAttribute("spellcheck");
     target.removeAttribute("data-imt-editing");

@@ -40,12 +40,18 @@ import {
 } from "../extract/main-area";
 import { joinPreLikeTranslation, splitPreLikeText } from "../extract/pre-like";
 import {
-  extractParagraphs,
+  chromeHiddenReporter,
+  extractParagraphs as scanParagraphs,
   extractTitle,
   isVisible,
   matchesExcludeRegexps,
   type ExtractParagraphsOptions,
 } from "../extract/scanner";
+import {
+  createVisibilityCheck,
+  parentElementCrossingShadow as parentCrossingShadow,
+  shouldWatchHidden,
+} from "../extract/visibility";
 import {
   getActiveInputSnapshot,
   resolveInputTargetLanguage,
@@ -54,7 +60,7 @@ import {
 import { observeMutations } from "../observe/mutation";
 import { translateImmediately } from "../observe/immediate";
 import { observeViewport, type ViewportObserver } from "../observe/viewport";
-import { decodePlaceholders } from "../extract/placeholder";
+import { decodePlaceholders, isEncodedStandaloneElement } from "../extract/placeholder";
 import {
   ensureShadowStyles,
   hasConnectedRenderedTarget,
@@ -306,13 +312,78 @@ export function isShortInteractiveButton(element: Element): boolean {
   return words.length <= SHORT_BUTTON_MAX_WORDS;
 }
 
-function parentCrossingShadow(element: Element): Element | null {
-  if (element.parentElement) return element.parentElement;
-  const root = element.getRootNode();
-  if (root.nodeType === 11 && "host" in root) {
-    return (root as ShadowRoot).host;
+function createDispatchCheck(): (element: Element) => boolean {
+  const visible = createVisibilityCheck("scan");
+  return (element) =>
+    element.isConnected && (element.tagName === "TITLE" || visible(element));
+}
+
+// Remember branches the scanner omitted (e.g. decorative icons). A new child
+// under the same wrapper must be checked even if its text has also changed.
+const omittedBranches = new WeakMap<Paragraph, WeakSet<Element>>();
+
+function rememberInlineSources(paragraph: Paragraph): void {
+  if (!paragraph.sourceElements?.length) {
+    omittedBranches.delete(paragraph);
+    return;
   }
-  return null;
+  const sources = new Set(paragraph.sourceElements);
+  const omitted = new WeakSet<Element>();
+  for (const source of sources) {
+    if (!source.childElementCount || isEncodedStandaloneElement(source)) continue;
+    for (const child of source.children) {
+      if (!sources.has(child)) omitted.add(child);
+    }
+  }
+  omittedBranches.set(paragraph, omitted);
+}
+
+// Capture every run before the first asynchronous override lookup. A child
+// inserted while storage is loading was never omitted by the scanner.
+function extractParagraphs(...args: Parameters<typeof scanParagraphs>): Paragraph[] {
+  const paragraphs = scanParagraphs(...args);
+  paragraphs.forEach(rememberInlineSources);
+  return paragraphs;
+}
+
+function hiddenSource(
+  paragraph: Paragraph,
+  visible: (element: Element) => boolean,
+): Element | undefined {
+  if (!visible(paragraph.container)) return paragraph.container;
+  const hidden = paragraph.sourceElements?.find(element => !visible(element));
+  if (hidden) return hidden;
+
+  const omitted = omittedBranches.get(paragraph);
+  const visit = (node: Node): Element | undefined => {
+    if (node.nodeType === 3) {
+      const parent = node.parentElement;
+      if (parent && parent !== paragraph.container && !visible(parent)) return parent;
+      return;
+    }
+    if (node.nodeType !== 1 || !omitted) return;
+    const element = node as Element;
+    if (
+      omitted.has(element) ||
+      element.hasAttribute("data-imt") ||
+      element.hasAttribute("data-byok") ||
+      element.hasAttribute("data-byok-spinner") ||
+      isEncodedStandaloneElement(element)
+    ) return;
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      const blocked = visit(child);
+      if (blocked) return blocked;
+    }
+  };
+  for (const node of paragraph.nodes) {
+    const blocked = visit(node);
+    if (blocked) return blocked;
+  }
+  return undefined;
+}
+
+function detached(node: Node): boolean {
+  return !node.isConnected;
 }
 
 function findShortInteractiveButtonAncestor(element: Element): Element | null {
@@ -333,7 +404,7 @@ function isDialogLike(element: Element): boolean {
   );
 }
 
-function isShortNavRegion(element: Element): boolean {
+function isShortNavRegion(element: Element, onHidden?: (el: Element) => void): boolean {
   const tag = element.tagName.toUpperCase();
   if (
     tag !== "NAV" &&
@@ -341,24 +412,20 @@ function isShortNavRegion(element: Element): boolean {
   ) {
     return false;
   }
-  return isShortChromeRegion(element);
+  return isShortChromeRegion(element, onHidden);
 }
 
-function isInsideShortChromeRegion(element: Element): boolean {
-  let cursor: Element | null = element;
-  while (cursor && cursor !== document.body && cursor !== document.documentElement) {
-    if (isDialogLike(cursor)) return false;
-    if (isShortChromeRegion(cursor)) return true;
-    cursor = cursor.parentElement;
-  }
-  return false;
-}
-
-function isInsideShortNavRegion(element: Element, boundary: Element): boolean {
+function isInsideShortChromeRegion(
+  element: Element,
+  main: Element | null,
+  onHidden?: (el: Element) => void,
+): boolean {
+  const boundary = main ?? document.body;
+  const isShort = main ? isShortNavRegion : isShortChromeRegion;
   let cursor: Element | null = element;
   while (cursor && cursor !== boundary && cursor !== document.documentElement) {
     if (isDialogLike(cursor)) return false;
-    if (isShortNavRegion(cursor)) return true;
+    if (isShort(cursor, onHidden)) return true;
     cursor = cursor.parentElement;
   }
   return false;
@@ -371,6 +438,8 @@ type SavedGlobalAttribute =
 interface PendingRequest {
   message: TranslatePortMessage;
   remaining: Set<string>;
+  /** Synthetic line IDs in this batch all belong to one preformatted block. */
+  lineSource?: AdvancedParagraph;
   resolve(): void;
 }
 
@@ -434,9 +503,12 @@ export class TranslationController implements PageControllerActions {
     string,
     PlaceholderStyle
   >();
-  private dynamicGlossaries: GlossaryEntry[] = [];
-  private aiPageSummary?: string;
-  private aiPageStyleGuide?: string;
+  private dynamicGlossaries: (GlossaryEntry & { sourceIds?: string[] })[] = [];
+  private aiContext?: {
+    summary: string;
+    terms: GlossaryEntry[];
+    sources: Paragraph[];
+  };
   private aiContextAnalyzedUrl?: string;
   private readonly paragraphs = new Map<string, AdvancedParagraph>();
   private readonly paragraphsByContainer = new Map<Element, Set<string>>();
@@ -535,8 +607,7 @@ export class TranslationController implements PageControllerActions {
     this.skippedSameTextIds.clear();
     this.errorIds.clear();
     this.dynamicGlossaries = [];
-    this.aiPageSummary = undefined;
-    this.aiPageStyleGuide = undefined;
+    this.aiContext = undefined;
     this.aiContextAnalyzedUrl = undefined;
     this.disconnectDynamicObservers();
     this.restoreOptionLabels();
@@ -739,8 +810,7 @@ export class TranslationController implements PageControllerActions {
       this.lastKnownHref = currentHref;
       this.cachedMainTarget = null;
       this.dynamicGlossaries = [];
-      this.aiPageSummary = undefined;
-      this.aiPageStyleGuide = undefined;
+      this.aiContext = undefined;
       this.aiContextAnalyzedUrl = undefined;
     }
 
@@ -940,8 +1010,7 @@ export class TranslationController implements PageControllerActions {
     this.paragraphsByContainer.clear();
     this.paragraphPlaceholderStyles.clear();
     this.dynamicGlossaries = [];
-    this.aiPageSummary = undefined;
-    this.aiPageStyleGuide = undefined;
+    this.aiContext = undefined;
     this.aiContextAnalyzedUrl = undefined;
     this.syncTitleGuard(() => {
       removeRenderedTranslations(document);
@@ -1138,6 +1207,7 @@ export class TranslationController implements PageControllerActions {
           : this.config.translationFontSize,
       color: this.config.translationColor,
       lineHeight: this.config.translationLineHeight,
+      gap: this.config.translationGap,
     };
   }
 
@@ -1326,7 +1396,7 @@ export class TranslationController implements PageControllerActions {
     }
   }
 
-  private watchHiddenElement(element: Element): void {
+  private watchHiddenElement(element: Element, rescanRoot = element): void {
     if (this.destroyed || !this.active || this.watchedHidden.has(element)) {
       return;
     }
@@ -1359,7 +1429,7 @@ export class TranslationController implements PageControllerActions {
       }
       if (isVisible(element)) {
         unwatch();
-        void this.rescan([element]);
+        void this.rescan([rescanRoot]);
       }
     };
 
@@ -1380,7 +1450,7 @@ export class TranslationController implements PageControllerActions {
       });
       const attrOptions: MutationObserverInit = {
         attributes: true,
-        attributeFilter: ["class", "style", "hidden", "aria-hidden"],
+        attributeFilter: ["class", "style", "hidden", "aria-hidden", "open"],
       };
       attrObserver.observe(element, attrOptions);
       let ancestor = element.parentElement;
@@ -1634,7 +1704,7 @@ export class TranslationController implements PageControllerActions {
 
   private scanOptions(
     placeholderStyle: PlaceholderStyle,
-    shouldSkipSubtree?: (element: Element) => boolean,
+    shouldSkipSubtree?: ExtractParagraphsOptions["shouldSkipSubtree"],
   ): ExtractParagraphsOptions {
     return {
       placeholderStyle,
@@ -1676,10 +1746,9 @@ export class TranslationController implements PageControllerActions {
     const wholeSkipSubtree = this.wholePageSkipSubtree();
     const outerOpts = this.scanOptions(
       placeholderStyle,
-      isSubtractiveMainMode
-        ? (el: Element) => isShortChromeRegion(el)
-        : wholeSkipSubtree,
+      isSubtractiveMainMode ? isShortChromeRegion : wholeSkipSubtree,
     );
+    const reportHidden = chromeHiddenReporter(rule, outerOpts.onSkippedHidden);
     const mainOpts = this.scanOptions(
       placeholderStyle,
       isSubtractiveMainMode ? isShortNavRegion : wholeSkipSubtree,
@@ -1708,15 +1777,10 @@ export class TranslationController implements PageControllerActions {
       }
 
       const insideMain = Boolean(mainTarget && mainTarget.contains(rawTarget));
-      if (isSubtractiveMainMode) {
-        if (insideMain && mainTarget) {
-          if (isInsideShortNavRegion(rawTarget, mainTarget)) continue;
-        } else if (isInsideShortChromeRegion(rawTarget)) {
-          continue;
-        }
-      }
-
       const boundary = insideMain ? mainTarget : null;
+      if (isSubtractiveMainMode && isInsideShortChromeRegion(rawTarget, boundary, reportHidden)) {
+        continue;
+      }
       const target = this.promoteToTrackedAncestor(rawTarget, boundary);
       if (seenTargets.has(target)) continue;
       seenTargets.add(target);
@@ -1882,10 +1946,10 @@ export class TranslationController implements PageControllerActions {
           rule,
           this.scanOptions(
             placeholderStyle,
-            (el) =>
+            (el, onHidden) =>
               el === mainTarget ||
               el === headline ||
-              isShortChromeRegion(el),
+              isShortChromeRegion(el, onHidden),
           ),
         ),
       );
@@ -2067,6 +2131,43 @@ export class TranslationController implements PageControllerActions {
     return matches;
   }
 
+  private liveRuns({ container, id }: Paragraph): Paragraph[] {
+    return extractParagraphs(
+      container,
+      { ...this.extractionRule(), selectors: [] },
+      {
+        placeholderStyle: this.paragraphPlaceholderStyles.get(id),
+        shouldSkipSubtree: this.wholePageSkipSubtree(),
+      },
+    ).filter(p => p.container === container);
+  }
+
+  // Preserve the identity held by the viewport, pending batches and AI sample
+  // only when the same run survives. Never replay different text under its id.
+  private adoptMatchingRun(paragraph: Paragraph, runs: Paragraph[]): boolean {
+    const matches = runs.filter(p => p.container === paragraph.container && p.text === paragraph.text);
+    const fresh = matches.length === 1 ? matches[0] : matches.find(p => p.id === paragraph.id);
+    if (!fresh) return false;
+    paragraph.nodes = fresh.nodes;
+    paragraph.placeholders = fresh.placeholders;
+    paragraph.sourceElements = fresh.sourceElements;
+    const omitted = omittedBranches.get(fresh);
+    if (omitted) omittedBranches.set(paragraph, omitted);
+    else omittedBranches.delete(paragraph);
+    return true;
+  }
+
+  private refreshSources(paragraph: Paragraph, fresh?: Paragraph): boolean {
+    if (!paragraph.container.isConnected) return false;
+    if (
+      !paragraph.nodes.some(detached) &&
+      !paragraph.sourceElements?.some(detached) &&
+      (!paragraph.placeholders.size || !Array.from(paragraph.placeholders.values()).some(detached))
+    ) return true;
+
+    return this.adoptMatchingRun(paragraph, fresh ? [fresh] : this.liveRuns(paragraph));
+  }
+
   private registerParagraph(
     paragraph: AdvancedParagraph,
     placeholderStyle: PlaceholderStyle = this.currentPlaceholderStyle(),
@@ -2080,6 +2181,7 @@ export class TranslationController implements PageControllerActions {
       if (existing && this.isStaleOrDetached(existing)) {
         this.retireParagraph(existing);
       } else {
+        if (existing) this.refreshSources(existing, paragraph);
         return false;
       }
     }
@@ -2104,6 +2206,7 @@ export class TranslationController implements PageControllerActions {
           retiredIds.add(prev.id);
           continue;
         }
+        this.refreshSources(prev, paragraph);
         return false;
       }
     }
@@ -2160,15 +2263,57 @@ export class TranslationController implements PageControllerActions {
     );
   }
 
+  private canDispatch(
+    paragraph: AdvancedParagraph,
+    visible: (el: Element) => boolean,
+  ): boolean {
+    if (visible(paragraph.container) && !this.refreshSources(paragraph)) {
+      // The old run no longer exists. Let normal scanning register changed
+      // prose and watch newly hidden descendants instead of sending stale text.
+      this.retireParagraph(paragraph);
+      void this.rescan([paragraph.container]);
+      return false;
+    }
+    const hidden = hiddenSource(paragraph, visible);
+    if (!hidden) return true;
+    // A newly inserted decoration can be invisible without hiding any of
+    // the queued prose. Let the scanner omit it and refresh the placeholders.
+    const live = hidden !== paragraph.container ? this.liveRuns(paragraph) : [];
+    if (this.adoptMatchingRun(paragraph, live)) return true;
+    // The viewport observer has consumed this id. Drop the stale snapshot
+    // so the reveal scan can register fresh text, even under the same id.
+    this.retireParagraph(paragraph);
+    if (hidden.isConnected) {
+      // A single hidden wrapper can cover many pending paragraphs.
+      let target = hidden;
+      let parent = parentCrossingShadow(target);
+      while (parent && !visible(parent)) {
+        target = parent;
+        parent = parentCrossingShadow(target);
+      }
+      if (shouldWatchHidden(target)) {
+        // Inline text belongs to the original run. Re-extract the whole run
+        // on reveal rather than translating the newly visible word alone.
+        this.watchHiddenElement(
+          target,
+          hidden === paragraph.container ? target : paragraph.container,
+        );
+      }
+    }
+    // Changed text needs its own id, override lookup and scheduling.
+    if (live.length) void this.rescan([paragraph.container]);
+    return false;
+  }
+
   private async translateParagraphIds(
     ids: readonly string[],
     priority: TranslationPriority,
   ): Promise<void> {
+    const visible = createDispatchCheck();
     const paragraphs = ids.flatMap((id) => {
       const paragraph = this.paragraphs.get(id);
-      return paragraph && !this.pendingIds.has(id) && !this.renderedIds.has(id)
-        ? [paragraph]
-        : [];
+      if (!paragraph || this.pendingIds.has(id) || this.renderedIds.has(id)) return [];
+      return this.canDispatch(paragraph, visible) ? [paragraph] : [];
     });
     if (!paragraphs.length) return;
     const preformatted = paragraphs.filter(
@@ -2177,7 +2322,7 @@ export class TranslationController implements PageControllerActions {
     const regular = paragraphs.filter((paragraph) => !paragraph.preformatted);
     await Promise.all([
       regular.length
-        ? this.requestParagraphs(regular, priority)
+        ? this.requestParagraphs(regular, priority, visible)
         : Promise.resolve(),
       ...preformatted.map((paragraph) =>
         this.translatePreformatted(paragraph, priority),
@@ -2188,7 +2333,9 @@ export class TranslationController implements PageControllerActions {
   private requestParagraphs(
     paragraphs: readonly AdvancedParagraph[],
     priority: TranslationPriority,
+    visible: (el: Element) => boolean,
   ): Promise<void> {
+    const context = this.requestContext(visible);
     for (const paragraph of paragraphs) {
       this.pendingIds.add(paragraph.id);
       this.errorIds.delete(paragraph.id);
@@ -2202,8 +2349,7 @@ export class TranslationController implements PageControllerActions {
       from: this.config.sourceLanguage,
       to: this.config.targetLanguage,
       service: this.runtimeService ?? this.rule.service ?? this.config.service,
-      glossary: this.glossary(),
-      context: this.context(),
+      ...context,
       promptPreset: this.promptPreset(),
       priority,
     };
@@ -2241,6 +2387,7 @@ export class TranslationController implements PageControllerActions {
         .map((line) => line.text);
       const translations = sources.length
         ? await this.requestTextsBatch(
+            paragraph,
             sources,
             this.config.sourceLanguage,
             this.config.targetLanguage,
@@ -2275,6 +2422,7 @@ export class TranslationController implements PageControllerActions {
   }
 
   private requestTextsBatch(
+    lineSource: AdvancedParagraph,
     texts: readonly string[],
     from: string,
     to: string,
@@ -2299,8 +2447,7 @@ export class TranslationController implements PageControllerActions {
       from: normalizeLang(from),
       to: normalizeLang(to),
       service: this.runtimeService ?? this.rule.service ?? this.config.service,
-      glossary: this.glossary(),
-      context: this.context(),
+      ...this.requestContext(),
       promptPreset: this.promptPreset(),
       priority,
     };
@@ -2345,6 +2492,7 @@ export class TranslationController implements PageControllerActions {
     );
     this.requests.set(requestId, {
       message,
+      lineSource,
       remaining: new Set(entries.map(({ id }) => id)),
       resolve: () => {
         clearTimeout(timer);
@@ -2374,8 +2522,7 @@ export class TranslationController implements PageControllerActions {
       from: normalizeLang(from),
       to: normalizeLang(to),
       service: this.runtimeService ?? this.rule.service ?? this.config.service,
-      glossary: this.glossary(),
-      context: this.context(),
+      ...this.requestContext(),
       promptPreset: this.promptPreset(),
       priority,
     };
@@ -2448,21 +2595,25 @@ export class TranslationController implements PageControllerActions {
     this.emitState();
   }
 
-  private mergeDynamicTerms(terms?: readonly GlossaryEntry[]): void {
+  private mergeDynamicTerms(
+    terms?: readonly GlossaryEntry[],
+    destination = this.dynamicGlossaries,
+    sourceIds?: string[],
+  ): void {
     if (!terms?.length) return;
-    if (this.dynamicGlossaries.length >= MAX_DYNAMIC_GLOSSARIES) return;
+    if (destination.length >= MAX_DYNAMIC_GLOSSARIES) return;
     const seen = new Set(
-      this.dynamicGlossaries.map((entry) => entry.k.trim().toLowerCase()),
+      destination.map((entry) => entry.k.trim().toLowerCase()),
     );
     for (const raw of terms) {
-      if (this.dynamicGlossaries.length >= MAX_DYNAMIC_GLOSSARIES) break;
+      if (destination.length >= MAX_DYNAMIC_GLOSSARIES) break;
       const k = raw?.k?.trim();
       const v = raw?.v?.trim();
       if (!k || !v || k.length > 80 || v.length > 120) continue;
       const keyLower = k.toLowerCase();
       if (keyLower === v.toLowerCase() || seen.has(keyLower)) continue;
       seen.add(keyLower);
-      this.dynamicGlossaries.push({ k, v });
+      destination.push({ k, v, sourceIds });
     }
   }
 
@@ -2475,11 +2626,16 @@ export class TranslationController implements PageControllerActions {
     if (typeof browser?.runtime?.sendMessage !== "function") return;
     const href = window.location.href;
     if (this.aiContextAnalyzedUrl === href) return;
-    const sample = found
-      .map((p) => p.text)
-      .join("\n")
-      .slice(0, 2_000)
-      .trim();
+    const visible = createDispatchCheck();
+    const sources: Paragraph[] = [];
+    let sample = "";
+    for (const paragraph of found) {
+      if (hiddenSource(paragraph, visible)) continue;
+      sources.push(paragraph);
+      sample += paragraph.text + "\n";
+      if (sample.length >= 2_000) break;
+    }
+    sample = sample.slice(0, 2_000).trim();
     if (!sample) return;
     this.aiContextAnalyzedUrl = href;
 
@@ -2506,27 +2662,34 @@ export class TranslationController implements PageControllerActions {
       ) {
         return;
       }
-      if (result.summary?.trim()) {
-        this.aiPageSummary = result.summary.trim();
-      }
-      if (result.styleGuide?.trim()) {
-        this.aiPageStyleGuide = result.styleGuide.trim();
-      }
-      if (result.terms?.length) {
-        this.mergeDynamicTerms(result.terms);
-      }
+      const summary = [result.summary?.trim(), result.styleGuide?.trim()]
+        .filter(Boolean)
+        .join("\n");
+      const terms: GlossaryEntry[] = [];
+      this.mergeDynamicTerms(result.terms, terms);
+      if (summary || terms.length) this.aiContext = { summary, sources, terms };
     });
   }
 
-  private glossary(): Array<{ k: string; v: string }> {
+  private glossary(
+    readable: (paragraph: Paragraph) => boolean,
+    aiTerms: readonly GlossaryEntry[] = [],
+  ): Array<{ k: string; v: string }> {
     const base = glossaryForDomain(
       [...this.config.glossaries, ...(this.rule.glossaries ?? [])],
       window.location.hostname,
     ).map(({ k, v }) => ({ k, v }));
-    if (!this.dynamicGlossaries.length) return base;
+    if (!this.dynamicGlossaries.length && !aiTerms.length) return base;
     const seen = new Set(base.map((entry) => entry.k.trim().toLowerCase()));
     const merged = [...base];
-    for (const entry of this.dynamicGlossaries) {
+    const dynamic = this.dynamicGlossaries.filter(({ sourceIds }) =>
+      !sourceIds || sourceIds.every(id => {
+        const source = this.paragraphs.get(id);
+        return source && readable(source);
+      }),
+    );
+    for (const entry of [...aiTerms, ...dynamic]) {
+      if (merged.length - base.length >= MAX_DYNAMIC_GLOSSARIES) break;
       const key = entry.k.trim().toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -2536,20 +2699,31 @@ export class TranslationController implements PageControllerActions {
     return merged;
   }
 
-  private context() {
-    const base = buildPageContext(
-      document,
-      [...this.paragraphs.values()].map((paragraph) => paragraph.text),
-      this.config.contextWordLimit ?? 80,
-    );
-    const enrichedSummary = [this.aiPageSummary, this.aiPageStyleGuide]
-      .filter(Boolean)
-      .join("\n");
-    if (!enrichedSummary) return base;
-    return {
-      ...base,
-      summary: enrichedSummary,
+  private *visibleSourceTexts(readable: (p: Paragraph) => boolean): Iterable<string> {
+    for (const paragraph of this.paragraphs.values()) {
+      if (readable(paragraph)) yield paragraph.text;
+    }
+  }
+
+  private requestContext(visible = createDispatchCheck()) {
+    const checked = new Map<Paragraph, boolean>();
+    const readable = (p: Paragraph) => {
+      const cached = checked.get(p);
+      if (cached !== undefined) return cached;
+      const ok = this.refreshSources(p) && !hiddenSource(p, visible);
+      checked.set(p, ok);
+      return ok;
     };
+    // Both generated summaries and terms can quote a now-hidden inline source.
+    const ai = this.aiContext;
+    const usable = ai?.sources.every(readable) ? ai : undefined;
+    const context = buildPageContext(
+      document,
+      this.visibleSourceTexts(readable),
+      usable?.summary ? 0 : this.config.contextWordLimit ?? 80,
+    );
+    if (usable?.summary) context.summary = usable.summary;
+    return { context, glossary: this.glossary(readable, usable?.terms) };
   }
 
   private promptPreset() {
@@ -2563,7 +2737,7 @@ export class TranslationController implements PageControllerActions {
     return `request-${this.framePrefix}-${Date.now().toString(36)}-${++this.sequence}`;
   }
 
-  private connect(): void {
+  private connect(freshRequestId?: string): void {
     if (this.destroyed || this.port) return;
     if (this.isContextInvalidated()) {
       this.failAllPending("扩展已更新，请刷新当前页面后重试");
@@ -2586,12 +2760,39 @@ export class TranslationController implements PageControllerActions {
           this.scheduleReconnect();
         }
       });
+      const visible = createDispatchCheck();
       for (const request of this.requests.values()) {
-        const paragraphs = request.message.paragraphs.filter(({ id }) =>
-          request.remaining.has(id),
-        );
-        if (paragraphs.length)
-          port.postMessage({ ...request.message, paragraphs });
+        if (request.message.requestId === freshRequestId) {
+          port.postMessage(request.message);
+          continue;
+        }
+        const source = request.lineSource;
+        if (
+          source &&
+          (this.paragraphs.get(source.id) !== source || !this.canDispatch(source, visible))
+        ) {
+          // No line from this snapshot may be replayed. Settle the batch
+          // locally; the original paragraph has already been retired.
+          this.requests.delete(request.message.requestId);
+          for (const id of request.remaining) {
+            this.textWaiters.get(id)?.reject(new Error("Preformatted source retired."));
+            this.textWaiters.delete(id);
+          }
+          request.resolve();
+          continue;
+        }
+        const paragraphs = request.message.paragraphs.filter(({ id }) => {
+          if (!request.remaining.has(id)) return false;
+          const registered = this.paragraphs.get(id);
+          return !registered || this.canDispatch(registered, visible);
+        });
+        if (paragraphs.length) {
+          port.postMessage({
+            ...request.message,
+            paragraphs,
+            ...this.requestContext(visible),
+          });
+        }
       }
     } catch (error) {
       this.port = undefined;
@@ -2617,7 +2818,7 @@ export class TranslationController implements PageControllerActions {
     message: Parameters<ContentTranslatePort["postMessage"]>[0],
   ): void {
     if (!this.port) {
-      if (message.type === "translate") this.connect();
+      if (message.type === "translate") this.connect(message.requestId);
       return;
     }
     try {
@@ -2629,11 +2830,15 @@ export class TranslationController implements PageControllerActions {
   }
 
   private handleResult(message: TranslateResultMessage): void {
-    if (message.newTerms?.length) {
-      this.mergeDynamicTerms(message.newTerms);
-    }
     const request = this.requests.get(message.requestId);
     if (!request) return;
+    if (message.newTerms?.length) {
+      // Terms are attributed to a response batch, not individual results.
+      const sourceIds = request.lineSource
+        ? [request.lineSource.id]
+        : message.results.map(r => r.id).filter(id => !this.textWaiters.has(id));
+      this.mergeDynamicTerms(message.newTerms, this.dynamicGlossaries, sourceIds);
+    }
     for (const result of message.results) {
       request.remaining.delete(result.id);
       const waiter = this.textWaiters.get(result.id);

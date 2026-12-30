@@ -6,6 +6,7 @@ import { matchRule } from "../../src/background/rules/match";
 import { decode as decodePlaceholders } from "../../src/content/extract/placeholder";
 import { extractParagraphs } from "../../src/content/extract/scanner";
 import {
+  applyTargetStyle,
   hasConnectedRenderedTarget,
   injectStyles,
   isActiveInPlaceTextNode,
@@ -43,6 +44,210 @@ function translationFragment(text: string): DocumentFragment {
 afterEach(() => {
   removeAll(document);
   document.body.replaceChildren();
+});
+
+describe("bilingual paragraph spacing", () => {
+  // Vitest stubs CSS imports, including the renderer's ?raw stylesheet.
+  const css = readFileSync("src/content/render/themes.css", "utf8");
+
+  function renderSample(html = "<p>Source text</p>", preformatted = false) {
+    injectStyles(document, [css]);
+    document.body.innerHTML = html;
+    return renderTranslation(
+      makeParagraph(document.body.firstElementChild!),
+      translationFragment("示例译文"),
+      { mode: "dual", theme: "none", wrapperTag: "span", prefix: "smart", preformatted },
+    );
+  }
+
+  it("uses a single gap for plain, painted and framed themes across live changes", () => {
+    const target = renderSample();
+    const prefix = target.previousElementSibling!;
+    expect(getComputedStyle(prefix).display).toBe("none");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--imt-target-gap")).toBe("0.45em");
+    for (const theme of [
+      "none", "marker", "highlight", "underline", "subtleUnderline", "dashed",
+      "dotted", "thinDashed", "nativeUnderline", "nativeDashed", "nativeDotted",
+      "weakening", "blur", "blockquote", "paper", "dividingLine", "solidBorder", "dashedBorder",
+    ]) {
+      updateRenderedStyles(document, { theme });
+      const style = getComputedStyle(target);
+      expect(style.display, theme).toBe("block");
+      expect(style.marginBlockStart, theme).toBe("var(--imt-target-gap, 0.45em)");
+      expect(style.marginTop, theme).toBe("");
+      expect(style.marginBlock, theme).toBe("");
+      if (theme === "marker" || theme === "highlight") {
+        expect(getComputedStyle(target.querySelector(".imt-target-inner")!).display).toBe("inline");
+      } else if (theme === "underline" || theme === "subtleUnderline") {
+        expect(style.textDecorationLine).toBe("underline");
+      } else if (theme === "solidBorder" || theme === "dashedBorder") {
+        expect(style.width).toBe("fit-content");
+        expect(style.padding).toBe("0.36em 0.62em");
+      }
+    }
+  });
+
+  it("removes spacing with the source and restores it only in dual mode", () => {
+    const target = renderSample("<p>Source <a>link</a></p>");
+    updateRenderedStyles(document, { theme: "paper", style: { gap: 8 } });
+    setMode(document, "translation");
+    expect(target.isConnected).toBe(true);
+    expect(document.querySelector(".imt-source-hidden")).not.toBeNull();
+    expect(getComputedStyle(target).display).toBe("block");
+    expect(getComputedStyle(target).marginBlockStart).toBe("");
+    expect(getComputedStyle(target).marginBlock).toBe("");
+    setMode(document, "dual");
+    expect(getComputedStyle(target.previousElementSibling!).display).toBe("none");
+    expect(getComputedStyle(target).marginBlockStart).toContain("--imt-target-gap");
+  });
+
+  it.each(["marker", "highlight"])("never paints the whole %s block during editing", (theme) => {
+    const target = renderSample();
+    updateRenderedStyles(document, { theme });
+    const inner = target.querySelector(".imt-target-inner")!;
+    expect(getComputedStyle(inner).borderRadius).not.toBe("");
+    target.textContent = "Replacement";
+    expect(getComputedStyle(target).borderRadius).toBe("");
+  });
+
+  it("hides only the prefix, preserving explicit suffixes and error breaks", () => {
+    injectStyles(document, [css]);
+    document.body.innerHTML = "<p>Source</p>";
+    const paragraph = makeParagraph(document.body.firstElementChild!);
+    const target = renderTranslation(paragraph, translationFragment("译文"), {
+      mode: "dual", theme: "none", wrapperTag: "font", prefix: "block",
+      wrapperSuffix: "<br>", style: { gap: "6px" },
+    });
+    expect(target.style.getPropertyValue("--imt-target-gap")).toBe("6px");
+    expect(getComputedStyle(target.previousElementSibling!).display).toBe("none");
+    expect(getComputedStyle(target.nextElementSibling!).display).not.toBe("none");
+    setError(paragraph, "Retry", vi.fn());
+    expect(getComputedStyle(document.querySelector("br")!).display).not.toBe("none");
+  });
+
+  it("absorbs a single source break only while a block occupies its place", () => {
+    injectStyles(document, [css]);
+    document.body.innerHTML = "<div>First line<br>Second line</div>";
+    const container = document.body.firstElementChild!;
+    const original = container.innerHTML;
+    const br = container.querySelector("br")!;
+    const paragraph = { ...makeParagraph(container), nodes: [container.firstChild!], text: "First line" };
+    const renderLine = (prefix: "block" | "inline") =>
+      renderTranslation(paragraph, translationFragment("第一行"), {
+        mode: "dual", theme: "none", wrapperTag: "font", prefix, style: { gap: 0 },
+      });
+    const target = renderLine("block");
+    expect(target.nextSibling).toBe(br);
+    expect(getComputedStyle(br).display).toBe("none");
+    setMode(document, "translation");
+    expect(getComputedStyle(br).display).not.toBe("none");
+    setMode(document, "dual");
+    expect(getComputedStyle(br).display).toBe("none");
+    renderLine("inline");
+    expect(getComputedStyle(br).display).not.toBe("none");
+    renderLine("block");
+    removeTranslation(paragraph);
+    expect(getComputedStyle(br).display).not.toBe("none");
+    expect(container.innerHTML).toBe(original);
+    renderLine("block");
+    removeAll(document);
+    expect(container.querySelector("br")).toBe(br);
+    expect(container.innerHTML).toBe(original);
+  });
+
+  it.each([
+    [" <!-- separator --> \n ", undefined],
+    ["", "<br>"],
+    [" <!-- separator --> \n ", "<br>"],
+  ])("absorbs a source break across %j with suffix %j", (between, wrapperSuffix) => {
+    injectStyles(document, [css]);
+    document.body.innerHTML = `<div>First${between}<br>Second</div>`;
+    const container = document.body.firstElementChild!;
+    const original = container.innerHTML;
+    const br = container.querySelector("br")!;
+    const paragraph = { ...makeParagraph(container), nodes: [container.firstChild!], text: "First" };
+    const target = renderTranslation(paragraph, translationFragment("第一行"), {
+      mode: "dual", theme: "none", wrapperTag: "span", prefix: "block", wrapperSuffix,
+    });
+    const checkBreaks = () => {
+      expect(getComputedStyle(br).display).toBe("none");
+      const visible = [...container.querySelectorAll("br")].filter(
+        (node) => getComputedStyle(node).display !== "none",
+      );
+      expect(visible).toEqual(wrapperSuffix ? [target.nextSibling] : []);
+    };
+    checkBreaks();
+    setMode(document, "translation");
+    expect(getComputedStyle(br).display).not.toBe("none");
+    setMode(document, "dual");
+    checkBreaks();
+    removeAll(document);
+    expect(container.innerHTML).toBe(original);
+    expect(container.querySelector("br")).toBe(br);
+  });
+
+  it.each([
+    "<div>First<br><br>Second</div>",
+    "<div>First<!-- before --> <br><!-- between --> <br>Second</div>",
+    "<div>First<br> <!-- split --> <br>Second</div>",
+    "<div>First<br></div>",
+    '<div style="display:flex;flex-direction:column">First<br>Second</div>',
+  ])("keeps intentional or layout-managed breaks in %s", (html) => {
+    injectStyles(document, [css]);
+    document.body.innerHTML = html;
+    const container = document.body.firstElementChild!;
+    const breaks = [...container.querySelectorAll("br")];
+    renderTranslation(
+      { ...makeParagraph(container), nodes: [container.firstChild!], text: "First" },
+      translationFragment("第一行"),
+      { mode: "dual", theme: "none", wrapperTag: "span", prefix: "block" },
+    );
+    for (const br of breaks) expect(getComputedStyle(br).display).not.toBe("none");
+  });
+
+  it("leaves compact, flex, preformatted and PDF layouts in control of spacing", () => {
+    for (const html of [
+      "<button>Go</button>", "<a>Link</a>", '<div style="white-space:nowrap">Inbox</div>',
+      '<div style="display:flex;flex-direction:column"><span>Label</span></div>',
+      '<div style="display:flex;flex-direction:column">Caption</div>',
+      "<pre>Source</pre>",
+    ]) {
+      const target = renderSample(html, html.startsWith("<pre>"));
+      for (const theme of ["none", "paper", "blockquote", "dividingLine", "solidBorder", "dashedBorder"]) {
+        updateRenderedStyles(document, { theme, style: { gap: "2em" } });
+        const style = getComputedStyle(target);
+        expect(style.marginBlockStart, html).toBe("");
+        expect(style.marginBlock, html).toBe("");
+        expect(style.marginTop, html).toBe("");
+        if (target.dataset.imtInline) {
+          expect(style.display, theme).not.toBe("block");
+          expect(style.width, theme).not.toBe("fit-content");
+        }
+        if (html.startsWith("<pre>")) expect(style.whiteSpace).toBe("pre-wrap");
+      }
+      removeAll(document);
+    }
+    injectStyles(document, [css]);
+    document.body.innerHTML = '<div class="pdf-translation"><div class="pdf-translation-content imt-target"></div></div>';
+    expect(getComputedStyle(document.querySelector(".imt-target")!).marginBlockStart).toBe("");
+  });
+
+  it("updates, validates and clears the gap without losing unrelated inline styles", () => {
+    const target = renderSample();
+    const gap = () => target.style.getPropertyValue("--imt-target-gap");
+    target.style.opacity = "0.9";
+    applyTargetStyle(target, { gap: 6 });
+    expect(gap()).toBe("6px");
+    applyTargetStyle(target, { gap: "var(--unsafe)" });
+    expect(gap()).toBe("");
+    updateRenderedStyles(document, { theme: "paper", style: { gap: "0.8rem" } });
+    expect(gap()).toBe("0.8rem");
+    updateRenderedStyles(document, { theme: "marker", style: { gap: 0 } });
+    expect(gap()).toBe("0px");
+    updateRenderedStyles(document, { theme: "underline" });
+    expect(gap()).toBe("");
+    expect(target.style.opacity).toBe("0.9");
+  });
 });
 
 describe("renderTranslation", () => {
@@ -128,7 +333,7 @@ describe("renderTranslation", () => {
     expect(container.childNodes[1]).toBeInstanceOf(HTMLBRElement);
     expect(container.childNodes[2]).toBe(target);
     expect(target.outerHTML).toBe(
-      '<font class="imt-target notranslate imt-theme-underline" translate="no" data-imt="target">你好</font>',
+      '<font class="imt-target notranslate imt-theme-underline imt-block" translate="no" data-imt="target">你好</font>',
     );
     expect(container.textContent).toBe("Hello你好");
   });
@@ -1764,7 +1969,6 @@ describe("injectStyles", () => {
     expect(css).toContain(".imt-theme-marker > .imt-target-inner");
     expect(css).toContain(".imt-theme-highlight > .imt-target-inner");
     expect(css).toContain('.imt-target-inner[data-imt-multiline="true"]');
-    expect(css).toContain('.imt-theme-solidBorder:not([data-imt-inline="true"]):not(.pdf-translation)');
     expect(css).toContain("--imt-target-color");
     expect(css).toContain("--imt-target-font");
     expect(css).toContain("--imt-highlight-bg");

@@ -1,5 +1,6 @@
 import { isSameLang, normalizeLang } from "../../shared/lang";
 import type { LangCode, TranslationLanguagePair } from "../../shared/types";
+import { createVisibilityCheck } from "./visibility";
 
 type DetectableLanguage = Exclude<LangCode, "auto" | "zh-TW">;
 
@@ -361,7 +362,11 @@ const IGNORED_SAMPLE_TAGS = new Set([
 ]);
 const PAGE_SAMPLE_MIN_CHARS = 80;
 
-function extractVisibleText(root: Element | null, limit: number): string {
+function extractVisibleText(
+  root: Element | null,
+  limit: number,
+  visible = createVisibilityCheck("sample"),
+): string {
   if (!root || limit <= 0) return "";
   const chunks: string[] = [];
   let length = 0;
@@ -382,40 +387,12 @@ function extractVisibleText(root: Element | null, limit: number): string {
     const imtAttr = element.getAttribute("data-imt");
     if (
       IGNORED_SAMPLE_TAGS.has(element.tagName) ||
-      element.hasAttribute("hidden") ||
-      element.getAttribute("aria-hidden") === "true" ||
+      !visible(element) ||
       (imtAttr !== null && imtAttr !== "source") ||
       element.hasAttribute("data-byok") ||
       element.hasAttribute("data-byok-spinner")
     ) {
       return;
-    }
-    if (element instanceof HTMLElement) {
-      const inline = element.style;
-      if (
-        inline.display === "none" ||
-        inline.visibility === "hidden" ||
-        inline.visibility === "collapse" ||
-        inline.opacity === "0" ||
-        inline.contentVisibility === "hidden"
-      ) {
-        return;
-      }
-      try {
-        const computed = element.ownerDocument.defaultView?.getComputedStyle(element);
-        if (
-          computed &&
-          (computed.display === "none" ||
-            computed.visibility === "hidden" ||
-            computed.visibility === "collapse" ||
-            computed.opacity === "0" ||
-            computed.contentVisibility === "hidden")
-        ) {
-          return;
-        }
-      } catch {
-        // Detached jsdom nodes may not have a usable Window.
-      }
     }
     for (const child of element.childNodes) {
       visit(child);
@@ -427,60 +404,13 @@ function extractVisibleText(root: Element | null, limit: number): string {
   return chunks.join(" ").trim().slice(0, limit);
 }
 
-function isElementHiddenForSampling(element: Element): boolean {
-  if (
-    IGNORED_SAMPLE_TAGS.has(element.tagName) ||
-    element.hasAttribute("hidden") ||
-    element.getAttribute("aria-hidden") === "true"
-  ) {
-    return true;
-  }
-  if (element instanceof HTMLElement) {
-    const inline = element.style;
-    if (
-      inline.display === "none" ||
-      inline.visibility === "hidden" ||
-      inline.visibility === "collapse" ||
-      inline.opacity === "0" ||
-      inline.contentVisibility === "hidden"
-    ) {
-      return true;
-    }
-    try {
-      const computed =
-        element.ownerDocument.defaultView?.getComputedStyle(element);
-      if (
-        computed &&
-        (computed.display === "none" ||
-          computed.visibility === "hidden" ||
-          computed.visibility === "collapse" ||
-          computed.opacity === "0" ||
-          computed.contentVisibility === "hidden")
-      ) {
-        return true;
-      }
-    } catch {
-      // Detached jsdom nodes may not have a usable Window.
-    }
-  }
-  return false;
-}
-
-function isLandmarkOrAncestorHidden(landmark: Element): boolean {
-  let current: Element | null = landmark;
-  while (current && current !== landmark.ownerDocument.documentElement) {
-    if (isElementHiddenForSampling(current)) return true;
-    current = current.parentElement;
-  }
-  return false;
-}
-
 function extractPrimaryLandmarkSample(doc: Document, sampleLimit: number): string {
+  const visible = createVisibilityCheck("sample");
   const landmarks = doc.querySelectorAll("main, article, [role='main']");
   let bestShort = "";
   for (const landmark of Array.from(landmarks)) {
-    if (isLandmarkOrAncestorHidden(landmark)) continue;
-    const sample = extractVisibleText(landmark, sampleLimit);
+    if (landmark.closest("script, style, noscript, template, svg")) continue;
+    const sample = extractVisibleText(landmark, sampleLimit, visible);
     if (sample.length >= PAGE_SAMPLE_MIN_CHARS) return sample;
     if (sample.length > bestShort.length) bestShort = sample;
   }

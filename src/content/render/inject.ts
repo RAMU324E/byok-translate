@@ -1,4 +1,5 @@
 import { isEncodedStandaloneElement } from "../extract/placeholder";
+import { translationGapCss } from "../../shared/translation-gap";
 import type { Paragraph, Rule, TranslationMode } from "../../shared/types";
 
 import themeCss from "./themes.css?raw";
@@ -34,6 +35,7 @@ export interface TargetStyleOptions {
   fontSize?: string | number;
   color?: string;
   lineHeight?: string | number;
+  gap?: string | number;
 }
 
 export interface RenderOptions {
@@ -211,7 +213,6 @@ const INLINE_DEFAULT_TAGS = new Set([
 ]);
 
 const ORPHAN_IMT_VALUES = new Set(["br", "space", "target", "loading", "error"]);
-const INLINE_PAINT_THEMES = new Set(["marker", "highlight"]);
 
 const BLOCK_DESCENDANT_SELECTOR =
   "div,p,section,article,aside,header,footer,main,nav,ul,ol,li,dl,dt,dd,table,thead,tbody,tfoot,tr,td,th,blockquote,pre,figure,figcaption,fieldset,form,hr,br:not([data-imt]),button,label,h1,h2,h3,h4,h5,h6";
@@ -786,29 +787,6 @@ function isTableCellOrRowFlexItem(el: Element): boolean {
     isRowFlexOrMultiColGrid(parentStyle) &&
     hasNonImtElementSibling(parent, el)
   ) {
-    return true;
-  }
-  return false;
-}
-
-function isFlexOrGridWithElementSiblings(
-  container: Element,
-  targetParent: Node,
-  excludeNodes?: ReadonlySet<Node>,
-): boolean {
-  const hostEl =
-    targetParent.nodeType === Node.ELEMENT_NODE
-      ? (targetParent as Element)
-      : container;
-  const inlineDisplay = (hostEl as HTMLElement).style?.display;
-  const display = inlineDisplay || getSafeComputedStyle(hostEl)?.display;
-  if (!isFlexOrGridDisplay(display)) return false;
-
-  for (const child of targetParent.childNodes) {
-    if (child.nodeType !== Node.ELEMENT_NODE) continue;
-    if (excludeNodes?.has(child)) continue;
-    const el = child as Element;
-    if (el.hasAttribute("data-imt")) continue;
     return true;
   }
   return false;
@@ -1981,6 +1959,41 @@ function ensureInlineSpaceBeforeTarget(
   }
 }
 
+function ensureBlockPrefix(
+  state: RenderState,
+  parent: Node,
+  before: Node | null,
+): void {
+  if (state.lineBreak?.isConnected) return;
+  const br =
+    state.lineBreak ?? state.paragraph.container.ownerDocument.createElement("br");
+  br.dataset.imt = "br";
+  // Only dual results use the break as a layout marker. Errors and suffixes need real breaks.
+  br.hidden = state.target?.dataset.imt === "target";
+  parent.insertBefore(br, before);
+  state.lineBreak = br;
+  if (!state.injected.includes(br)) state.injected.push(br);
+}
+
+function nextContentSibling(node: Node): ChildNode | null {
+  for (let next = node.nextSibling; next; next = next.nextSibling) {
+    if (next.nodeType === Node.COMMENT_NODE) continue;
+    if (next.nodeType === Node.TEXT_NODE && !next.textContent?.trim()) continue;
+    return next;
+  }
+  return null;
+}
+
+/** Only absorb a single page break between two runs, never a double or final break. */
+function hasSingleSourceBreakAfter(target: HTMLElement): boolean {
+  const br = nextContentSibling(target);
+  if (!isElementNode(br) || br.tagName !== "BR" || br.hasAttribute("data-imt")) {
+    return false;
+  }
+  const after = nextContentSibling(br);
+  return after !== null && !(isElementNode(after) && after.tagName === "BR");
+}
+
 function attachTargetToDom(
   state: RenderState,
   mode: TranslationMode = "dual",
@@ -1996,17 +2009,7 @@ function attachTargetToDom(
   );
 
   if (state.useBlockPrefix && mode !== "translation") {
-    if (!state.lineBreak?.isConnected) {
-      const lineBreak =
-        state.lineBreak ??
-        state.paragraph.container.ownerDocument.createElement("br");
-      lineBreak.dataset.imt = "br";
-      anchor.parent.insertBefore(lineBreak, insertionRef);
-      state.lineBreak = lineBreak;
-      if (!state.injected.includes(lineBreak)) {
-        state.injected.push(lineBreak);
-      }
-    }
+    ensureBlockPrefix(state, anchor.parent, insertionRef);
   } else if (
     !state.useBlockPrefix &&
     mode === "dual" &&
@@ -2015,14 +2018,14 @@ function attachTargetToDom(
     ensureInlineSpaceBeforeTarget(state, anchor.parent, insertionRef);
   }
 
+  // Bare text also forms an anonymous flex/grid item next to the translation.
+  const flexHostEl = isElementNode(anchor.parent)
+    ? anchor.parent
+    : state.paragraph.container;
   if (
     target.dataset.imt === "target" &&
-    isFlexOrGridWithElementSiblings(state.paragraph.container, anchor.parent)
+    isFlexOrGridDisplay(getSafeComputedStyle(flexHostEl)?.display)
   ) {
-    const flexHostEl =
-      anchor.parent.nodeType === Node.ELEMENT_NODE
-        ? (anchor.parent as Element)
-        : state.paragraph.container;
     target.setAttribute("data-imt-flex-child", "true");
     if (hasPositiveFlexGridGap(flexHostEl)) {
       target.setAttribute("data-imt-flex-gap", "true");
@@ -2037,6 +2040,13 @@ function attachTargetToDom(
   if (!target.isConnected) {
     anchor.parent.insertBefore(target, insertionRef);
   }
+  // Mark our own node so removing it (including in-place swaps) restores the page's break.
+  target.toggleAttribute(
+    "data-imt-absorbs-br",
+    target.classList.contains("imt-block") &&
+      !target.dataset.imtFlexChild &&
+      hasSingleSourceBreakAfter(target),
+  );
   if (!state.injected.includes(target)) {
     state.injected.push(target);
   }
@@ -2267,16 +2277,8 @@ function applyMode(state: RenderState, mode: TranslationMode): void {
   }
 
   if (state.useBlockPrefix && state.target) {
-    if (!state.lineBreak?.isConnected && state.target.parentNode) {
-      const lineBreak =
-        state.lineBreak ??
-        state.paragraph.container.ownerDocument.createElement("br");
-      lineBreak.dataset.imt = "br";
-      state.target.parentNode.insertBefore(lineBreak, state.target);
-      state.lineBreak = lineBreak;
-      if (!state.injected.includes(lineBreak)) {
-        state.injected.push(lineBreak);
-      }
+    if (state.target.parentNode) {
+      ensureBlockPrefix(state, state.target.parentNode, state.target);
     }
   } else if (
     !state.useBlockPrefix &&
@@ -2387,11 +2389,11 @@ function createTarget(
 function findDirectInnerWrapper(target: HTMLElement): HTMLSpanElement | null {
   for (const child of target.children) {
     if (
-      child instanceof HTMLSpanElement &&
-      child.dataset.imt === "inner" &&
+      child.localName === "span" &&
+      child.getAttribute("data-imt") === "inner" &&
       child.classList.contains("imt-target-inner")
     ) {
-      return child;
+      return child as HTMLSpanElement;
     }
   }
   return null;
@@ -2402,22 +2404,20 @@ function findDirectInnerWrapper(target: HTMLElement): HTMLSpanElement | null {
  * so per-line `box-decoration-break: clone` still hugs each text line even when `.imt-target`
  * is blockified by `.imt-preformatted`, site CSS, or flex/grid parent containers.
  */
-function syncInlinePaintInner(target: HTMLElement, theme: string): void {
+export function syncInlinePaintInner(target: HTMLElement): void {
   const existing = findDirectInnerWrapper(target);
-  if (INLINE_PAINT_THEMES.has(theme)) {
+  if (
+    target.classList.contains("imt-theme-marker") ||
+    target.classList.contains("imt-theme-highlight")
+  ) {
     const inner = existing ?? target.ownerDocument.createElement("span");
     if (!existing || target.childNodes.length !== 1 || target.firstChild !== existing) {
       inner.className = "imt-target-inner";
       inner.dataset.imt = "inner";
-      const nodes = [...target.childNodes];
-      if (!existing) {
-        target.append(inner);
-      }
-      for (const node of nodes) {
-        if (node !== inner) {
-          inner.append(node);
-        }
-      }
+      // Editing can also leave text on either side of the original wrapper.
+      if (existing) existing.replaceWith(...existing.childNodes);
+      inner.append(...target.childNodes);
+      target.append(inner);
     }
     if (/\r|\n/.test(inner.textContent ?? "")) {
       inner.dataset.imtMultiline = "true";
@@ -2455,9 +2455,11 @@ export function applyTargetStyle(
     ["--imt-target-font-size", cssValue(options.fontSize, "px")],
     ["--imt-target-color", cssValue(options.color)],
     ["--imt-target-line-height", cssValue(options.lineHeight)],
+    ["--imt-target-gap", translationGapCss(options.gap)],
   ];
   for (const [property, value] of values) {
     if (value !== undefined) target.style.setProperty(property, value);
+    else target.style.removeProperty(property);
   }
 }
 
@@ -2667,7 +2669,7 @@ export function renderTranslation(
   if (textSuffix) {
     target.append(textSuffix);
   }
-  syncInlinePaintInner(target, options.theme);
+  syncInlinePaintInner(target);
   const adjustedStyle: TargetStyleOptions | undefined = options.style
     ? {
         ...options.style,
@@ -2684,6 +2686,8 @@ export function renderTranslation(
       !shouldUseCompactInline(paragraph, options));
 
   state.useBlockPrefix = useBlockPrefix;
+  // Frame geometry survives mode changes; only the dual prefix adds spacing.
+  if (useBlockPrefix) target.classList.add("imt-block");
   state.suffixBreak = suffixBreak;
   state.canInPlaceSwap = canInPlace;
   state.inPlaceTranslatedText = rawTranslated;
@@ -3053,12 +3057,6 @@ export function updateRenderedStyles(
   root: Document | ShadowRoot | Element,
   options: { theme: string; style?: TargetStyleOptions },
 ): void {
-  const managedProps = [
-    "--imt-target-font",
-    "--imt-target-font-size",
-    "--imt-target-color",
-    "--imt-target-line-height",
-  ];
   for (const state of states) {
     if (!stateBelongsToRoot(root, state)) continue;
     const target = state.target;
@@ -3070,10 +3068,7 @@ export function updateRenderedStyles(
       }
     }
     target.classList.add(nextThemeClass);
-    syncInlinePaintInner(target, options.theme);
-    for (const prop of managedProps) {
-      target.style.removeProperty(prop);
-    }
+    syncInlinePaintInner(target);
     const adjustedStyle: TargetStyleOptions | undefined = options.style
       ? {
           ...options.style,

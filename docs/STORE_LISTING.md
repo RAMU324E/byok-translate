@@ -64,7 +64,7 @@ KEY FEATURES
 - Translate main content (Alt+A) or the entire page (Alt+W) and switch instantly between bilingual and translation-only modes (Alt+T), with 14 adaptive translation themes (including Subtle underline) that look clean on both dark and light sites.
 - Smart whole-page filtering skips compact view/age chips and repetitive short UI buttons by default (with an Options toggle when full UI button translation is needed on unfamiliar sites).
 - Preserves code blocks, formulas, and page layouts with built-in site rules for technical documentation, forums, news sites, and academic papers (including one-click arXiv bilingual HTML/PDF reading).
-- Includes streaming text selection translation with Google dictionary lookup (phonetics, definitions, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel / Firefox Sidebar for quick text translation and writing assistance.
+- Includes streaming text selection translation with Google dictionary lookup (phonetics, definitions, bilingual examples, speech read-aloud), input box quick translation, and a native Side Panel for quick text translation and writing assistance.
 
 2. Local On-Device Detection, Offline 2× Super-Resolution & Multimodal Image Translation
 - Bundled ONNX Runtime Web (RT-DETR v4-s INT8 + 3 offline 2× super-resolution models, WebGPU/WASM) runs locally in your browser to detect speech bubbles, borderless text, and optionally upscale images independently from translation.

@@ -352,18 +352,29 @@ body {
 }
 
 .theme-preview-orig {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 13px;
   color: var(--ui-text-secondary);
   line-height: 1.55;
 }
 
 .theme-preview {
-  display: inline;
   margin: 0;
   font-size: 13.5px;
   color: var(--ui-text);
   line-height: 1.6;
+}
+
+#translation-gap-hint {
+  color: var(--ui-text-secondary);
+}
+
+#translation-gap[aria-invalid="true"] {
+  border-color: var(--ui-danger);
+}
+
+#translation-gap[aria-invalid="true"] ~ small {
+  color: var(--ui-danger);
 }
 
 /* Swatch & Preview Theme Variants */
@@ -459,26 +470,34 @@ body {
   border-radius: 4px;
 }
 
-.theme-preview.theme-paper,
-.theme-preview.theme-blockquote {
+.theme-preview > .theme-paper,
+.theme-preview > .theme-blockquote {
   display: block;
 }
 
-.theme-preview.theme-paper {
+.theme-preview > .theme-paper {
   padding: 4px 8px;
 }
 
-.theme-preview.theme-solidBorder,
-.theme-preview.theme-dashedBorder {
+.theme-preview > .theme-solidBorder,
+.theme-preview > .theme-dashedBorder {
   display: block;
   width: fit-content;
   max-width: 100%;
   padding: 4px 8px;
 }
 
-.theme-weakening,
+.theme-weakening {
+  opacity: 0.56;
+  transition: opacity 120ms ease;
+}
+
+.theme-weakening:hover {
+  opacity: 1;
+}
+
 .theme-grey {
-  color: var(--ui-muted);
+  opacity: 0.72;
 }
 
 .theme-italic {

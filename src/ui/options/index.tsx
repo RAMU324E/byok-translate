@@ -21,6 +21,7 @@ import {
   sendToBackground,
   type ServiceTestResult,
 } from "../../shared/messages";
+import { translationGapCss } from "../../shared/translation-gap";
 import type {
   JsonValue,
   LangCode,
@@ -593,6 +594,15 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
     String(config.translationLineHeight ?? ""),
     (value) => save(onPatch, { translationLineHeight: value || undefined }),
   );
+  const gapField = useDebouncedField(String(config.translationGap ?? ""), (value) => {
+    const gap = value.trim();
+    if (!gap || translationGapCss(gap)) {
+      save(onPatch, { translationGap: gap || undefined });
+    }
+  });
+  const gap = translationGapCss(gapField.value);
+  const invalidGap = !!gapField.value.trim() && !gap;
+  const previewGap = invalidGap ? translationGapCss(config.translationGap) : gap;
 
   const activeSvc = config.services[config.service];
   const patchActiveRate = (
@@ -868,19 +878,20 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
             Clean typography makes reading across languages calm and effortless.
           </p>
           <p
-            class={`theme-preview theme-${config.theme}`}
+            class="theme-preview"
             style={{
+              marginTop: previewGap ?? "0.45em",
               fontFamily: previewFont || "inherit",
               fontSize: config.translationFontSize
                 ? String(config.translationFontSize)
                 : undefined,
-              color: config.translationColor || undefined,
+              color: colorField.value || undefined,
               lineHeight: config.translationLineHeight
                 ? String(config.translationLineHeight)
                 : undefined,
             }}
           >
-            {t("basic.themePreview")}
+            <span class={`theme-${config.theme}`}>{t("basic.themePreview")}</span>
           </p>
         </div>
 
@@ -977,7 +988,7 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
         <details class="ui-disclosure">
           <summary>{t("basic.typographyDisclosure")}</summary>
           <div class="ui-disclosure-body">
-            <div class="form-grid three-columns">
+            <div class="form-grid two-columns">
               <Field
                 label={t("basic.translationFontSize")}
                 htmlFor="translation-font-size"
@@ -1021,6 +1032,28 @@ function BasicPanel({ config, onPatch }: PanelProps): preact.JSX.Element {
                   }
                   onBlur={lineHeightField.onBlur}
                 />
+              </Field>
+              <Field label={t("basic.translationGap")} htmlFor="translation-gap">
+                <input
+                  id="translation-gap"
+                  type="text"
+                  list="translation-gap-presets"
+                  placeholder="0.45em"
+                  aria-invalid={invalidGap}
+                  aria-describedby="translation-gap-hint"
+                  value={gapField.value}
+                  onFocus={gapField.onFocus}
+                  onInput={(e) => gapField.onInput(e.currentTarget.value)}
+                  onBlur={gapField.onBlur}
+                />
+                <datalist id="translation-gap-presets">
+                  {["0", "0.25em", "0.45em", "0.75em", "1em"].map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
+                <small id="translation-gap-hint">
+                  {t(invalidGap ? "basic.translationGapInvalid" : "basic.translationGapDesc")}
+                </small>
               </Field>
             </div>
           </div>

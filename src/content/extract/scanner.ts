@@ -8,12 +8,23 @@ import { getInPlaceOriginalValue } from "../render/inject";
 import { isBlockElement } from "./block-detect";
 import { encode } from "./placeholder";
 import { isPreLikeElement } from "./pre-like";
+import {
+  createVisibilityCheck,
+  shouldWatchHidden,
+  isVisible,
+  parentElementCrossingShadow,
+} from "./visibility";
+
+export { isVisible } from "./visibility";
 
 const DEFAULT_PLACEHOLDER_STYLE: PlaceholderStyle = { open: "{", close: "}" };
 
 export interface ExtractParagraphsOptions {
   placeholderStyle?: PlaceholderStyle;
-  shouldSkipSubtree?: (element: Element) => boolean;
+  shouldSkipSubtree?: (
+    element: Element,
+    onSkippedHidden?: (element: Element) => void,
+  ) => boolean;
   onSkippedHidden?: (element: Element) => void;
   onShadowRoot?: (shadowRoot: ShadowRoot, host: Element) => void;
   onAdoptableIframe?: (iframe: HTMLIFrameElement, doc: Document) => void;
@@ -53,9 +64,9 @@ const NO_TRANSLATE_PATTERNS: readonly RegExp[] = [
   // Single ASCII letter
   /^[a-zA-Z]$/,
   // Zero-width or whitespace-only text
-  /^[\s\u200B\u200C\u200D\u2060\uFEFF]+$/,
+  /^[\s\u200B-\u200D\u2060\uFEFF]+$/,
   // Multi-codepoint / ZWJ / flag / repeated emoji-only strings
-  /^[\p{Extended_Pictographic}\p{Emoji_Component}\u200D\uFE0E\uFE0F\s\p{P}]+$/u,
+  /^[\uFE0E-\uFE0F\p{Extended_Pictographic}\p{Emoji_Component}\u200D\s\p{P}]+$/u,
   // Strings containing no letters or ideographs (pure numbers, percentages, dates, timestamps, ratios, punctuation)
   /^[^\p{L}]+$/u,
   // Bullet or separator-only text (e.g. "•••", "·", "•")
@@ -82,13 +93,6 @@ function meetsMinWordCount(text: string, minWordCount?: number): boolean {
     .filter((token) => /\p{L}/u.test(token)).length;
   return wordCount >= minWordCount;
 }
-
-type CheckVisibilityElement = Element & {
-  checkVisibility?: (options?: {
-    checkOpacity?: boolean;
-    checkVisibilityCSS?: boolean;
-  }) => boolean;
-};
 
 function matchesAny(element: Element, selectors: readonly string[]): boolean {
   return selectors.some((selector) => {
@@ -149,13 +153,11 @@ function matchesExcludeSelectorRegex(
   let text: string | undefined;
   for (const [selector, patterns] of Object.entries(regexMap)) {
     if (!patterns?.length) continue;
-    let matched = false;
     try {
-      matched = element.matches(selector);
+      if (!element.matches(selector)) continue;
     } catch {
       continue;
     }
-    if (!matched) continue;
     if (text === undefined) {
       text = (element.textContent ?? "").trim();
     }
@@ -172,174 +174,13 @@ function hasTag(element: Element, tags: readonly string[]): boolean {
   return tags.some((tag) => tag.toUpperCase() === tagName);
 }
 
-function parentElementCrossingShadow(element: Element): Element | null {
-  if (element.parentElement) return element.parentElement;
-  const root = element.getRootNode();
-  if (root.nodeType === 11 && "host" in root) {
-    return (root as ShadowRoot).host;
-  }
-  return null;
-}
-
 function isContentEditableElement(element: Element): boolean {
   const value = element.getAttribute("contenteditable");
   return value !== null && value.toLowerCase() !== "false";
 }
 
-const ZERO_CLIP_RE =
-  /^rect\(\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*\)$/i;
-const HIDDEN_CLIP_PATH_RE =
-  /^inset\(\s*(?:50%|100%)(?:\s+(?:50%|100%)){0,3}\s*\)$/i;
-const SR_ONLY_CLASSES = [
-  "sr-only",
-  "visually-hidden",
-  "visuallyhidden",
-  "screen-reader-text",
-] as const;
-
-function isClippedOrOnePixelHidden(
-  style: CSSStyleDeclaration | undefined | null,
-): boolean {
-  if (!style) return false;
-  if (style.clip && ZERO_CLIP_RE.test(style.clip.trim())) {
-    return true;
-  }
-  if (style.clipPath && HIDDEN_CLIP_PATH_RE.test(style.clipPath.trim())) {
-    return true;
-  }
-  if (
-    style.width === "1px" &&
-    style.height === "1px" &&
-    (style.overflow === "hidden" || style.overflow === "clip")
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function isAriaHidden(element: Element): boolean {
-  return element.getAttribute("aria-hidden")?.toLowerCase() === "true";
-}
-
-function isSrOnlyOrClippedHidden(element: Element): boolean {
-  for (const cls of SR_ONLY_CLASSES) {
-    if (element.classList.contains(cls)) return true;
-  }
-  const inlineStyle = (element as HTMLElement).style;
-  if (isClippedOrOnePixelHidden(inlineStyle)) {
-    return true;
-  }
-  try {
-    const computed =
-      element.ownerDocument.defaultView?.getComputedStyle(element);
-    if (isClippedOrOnePixelHidden(computed)) {
-      return true;
-    }
-  } catch {
-    // Detached jsdom nodes may not have a usable Window.
-  }
-  return false;
-}
-
-function isAccessibilityOrVisuallyHidden(element: Element): boolean {
-  return isAriaHidden(element) || isSrOnlyOrClippedHidden(element);
-}
-
 function isDynamicSkippedElement(element: Element): boolean {
   return element.getAttribute("data-imt-dynamic-skip") === "true";
-}
-
-export function isVisible(element: Element): boolean {
-  if (element.classList.contains("imt-source-hidden")) {
-    const parent = parentElementCrossingShadow(element);
-    return parent ? isVisible(parent) : true;
-  }
-
-  // `<option>` inside a closed `<select>` reports `checkVisibility() === false`
-  // or `display: none` in browsers even when the `<select>` itself is visible.
-  if (element.tagName.toUpperCase() === "OPTION") {
-    if (element.hasAttribute("hidden") || isAccessibilityOrVisuallyHidden(element)) {
-      return false;
-    }
-    const select = element.closest("select");
-    if (select) {
-      return isVisible(select);
-    }
-  }
-
-  let isContents =
-    (element as HTMLElement).style?.display?.toLowerCase() === "contents";
-  if (!isContents) {
-    try {
-      isContents =
-        element.ownerDocument.defaultView
-          ?.getComputedStyle(element)
-          .display.toLowerCase() === "contents";
-    } catch {
-      // Detached jsdom nodes may not have a usable Window.
-    }
-  }
-
-  const checkVisibility = (element as CheckVisibilityElement).checkVisibility;
-  // Chromium returns false from checkVisibility() for `display: contents` wrappers
-  // even though their children render normally (e.g. BBC News / Tailwind grids).
-  if (!isContents && typeof checkVisibility === "function") {
-    try {
-      if (
-        !checkVisibility.call(element, {
-          checkOpacity: true,
-          checkVisibilityCSS: true,
-        })
-      ) {
-        return false;
-      }
-      let current: Element | null = element;
-      while (current) {
-        if (isAccessibilityOrVisuallyHidden(current)) return false;
-        current = parentElementCrossingShadow(current);
-      }
-      return true;
-    } catch {
-      // Older browsers and jsdom use the computed-style fallback below.
-    }
-  }
-
-  let current: Element | null = element;
-  while (current) {
-    if (current.hasAttribute("hidden")) return false;
-    if (isAccessibilityOrVisuallyHidden(current)) return false;
-
-    const inlineStyle = (current as HTMLElement).style;
-    if (
-      inlineStyle?.display === "none" ||
-      inlineStyle?.visibility === "hidden" ||
-      inlineStyle?.visibility === "collapse" ||
-      inlineStyle?.opacity === "0" ||
-      inlineStyle?.contentVisibility === "hidden"
-    ) {
-      return false;
-    }
-
-    try {
-      const style =
-        current.ownerDocument.defaultView?.getComputedStyle(current);
-      if (
-        style?.display === "none" ||
-        style?.visibility === "hidden" ||
-        style?.visibility === "collapse" ||
-        style?.opacity === "0" ||
-        style?.contentVisibility === "hidden"
-      ) {
-        return false;
-      }
-    } catch {
-      // A detached jsdom node may not have a usable Window.
-    }
-
-    current = parentElementCrossingShadow(current);
-  }
-
-  return true;
 }
 
 function shouldSkipPreLikeElement(
@@ -364,7 +205,7 @@ function shouldSkipPreLikeElement(
 
   // Virtualized feeds can mount tweet text before revealing it via CSS.
   if (isVisible(element)) return false;
-  if (!isSrOnlyOrClippedHidden(element)) onSkippedHidden?.(element);
+  if (onSkippedHidden && shouldWatchHidden(element)) onSkippedHidden(element);
   return true;
 }
 
@@ -394,28 +235,33 @@ function isExcludedWithoutVisibility(
   return false;
 }
 
+interface ScanMemo {
+  skipped: Map<Element, boolean>;
+  visible: (element: Element) => boolean;
+}
+
 function shouldSkipElement(
   element: Element,
   rule: Rule,
-  memo?: Map<Element, boolean>,
+  memo?: ScanMemo,
   onSkippedHidden?: (element: Element) => void,
 ): boolean {
-  const cached = memo?.get(element);
+  const cached = memo?.skipped.get(element);
   if (cached !== undefined) return cached;
 
-  const visible = isVisible(element);
+  const visible = (memo?.visible ?? isVisible)(element);
   let skip = !visible;
   if (!skip) {
     skip = isExcludedWithoutVisibility(element, rule);
   } else if (
     onSkippedHidden &&
-    !isSrOnlyOrClippedHidden(element) &&
+    shouldWatchHidden(element) &&
     !isExcludedWithoutVisibility(element, rule)
   ) {
     onSkippedHidden(element);
   }
 
-  memo?.set(element, skip);
+  memo?.skipped.set(element, skip);
   return skip;
 }
 
@@ -523,7 +369,7 @@ function tryGetAdoptableIframeDocument(
     return null;
   }
   if (!isVisible(element)) {
-    if (onSkippedHidden && !isAccessibilityOrVisuallyHidden(element)) {
+    if (onSkippedHidden && shouldWatchHidden(element)) {
       onSkippedHidden(element);
     }
     return null;
@@ -550,6 +396,32 @@ function isStayOriginal(element: Element, rule: Rule): boolean {
     matchesAny(element, rule.stayOriginalSelectors ?? []) ||
     element.classList.contains("texhtml")
   );
+}
+
+// Mutation and selector roots can start below an immutable placeholder.
+// During normal descent the outer node itself must still reach encode().
+function insideStayOriginal(element: Element | null, rule: Rule): boolean {
+  for (let current = element; current; current = parentElementCrossingShadow(current)) {
+    if (isStayOriginal(current, rule)) return true;
+  }
+  return false;
+}
+
+/** Chrome classification runs before normal exclusion and placeholder checks. */
+export function chromeHiddenReporter(
+  rule: Rule,
+  onSkippedHidden?: (element: Element) => void,
+) {
+  if (!onSkippedHidden) return undefined;
+  return (element: Element) => {
+    if (
+      shouldWatchHidden(element) &&
+      !isExcludedWithoutVisibility(element, rule) &&
+      !insideStayOriginal(element, rule)
+    ) {
+      onSkippedHidden(element);
+    }
+  };
 }
 
 // A short caption stacked above a standalone amount is a UI field, not a
@@ -672,7 +544,7 @@ function plainText(
   rule: Rule,
   options?: {
     includeStayOriginal?: boolean;
-    skipMemo?: Map<Element, boolean>;
+    skipMemo?: ScanMemo;
     shouldSkipSubtree?: (element: Element) => boolean;
   },
 ): string {
@@ -726,7 +598,7 @@ function elementPath(element: Element): string {
       parts.unshift("#shadow-root");
       current = (root as ShadowRoot).host;
     } else if (root.nodeType === 9) {
-      let frameEl: Element | null = null;
+      let frameEl: Element | null;
       try {
         frameEl = (root as Document).defaultView?.frameElement ?? null;
       } catch {
@@ -861,13 +733,20 @@ export function extractParagraphs(
   const idCounts = new Map<string, number>();
   const containerCounts = new Map<Element, number>();
   const blockDescendantMemo = new Map<Element, boolean>();
-  const skipMemo = new Map<Element, boolean>();
+  const skipMemo: ScanMemo = {
+    skipped: new Map(),
+    visible: createVisibilityCheck("scan"),
+  };
   const visitedDocs = new Set<Document>();
   const minimumLength = rule.paragraphMinTextCount ?? 2;
   const advancedRule = rule as AdvancedPageRule;
   const placeholderStyle = options.placeholderStyle ?? DEFAULT_PLACEHOLDER_STYLE;
-  const shouldSkipSubtree = options.shouldSkipSubtree;
   const onSkippedHidden = options.onSkippedHidden;
+  const reportHidden = chromeHiddenReporter(rule, onSkippedHidden);
+  const skipSubtree = options.shouldSkipSubtree;
+  const shouldSkipSubtree = skipSubtree
+    ? (el: Element) => skipSubtree(el, reportHidden)
+    : undefined;
   const onShadowRoot = options.onShadowRoot;
   const onAdoptableIframe = options.onAdoptableIframe;
 
@@ -937,12 +816,19 @@ export function extractParagraphs(
     if (matchesExcludeRegexps(sourceText, rule.excludeRegexps)) return;
     if (!meetsMinWordCount(sourceText, rule.paragraphMinWordCount)) return;
 
+    // Capture only elements the encoder accepts. A later DOM walk would
+    // also see omitted decorations and the internals of opaque placeholders.
+    let sources: Set<Element> | undefined;
     const encoded = encode(
       sourceNodes,
       placeholderStyle,
       (element) =>
         isStayOriginal(element, rule) || Boolean(shouldSkipSubtree?.(element)),
-      (element) => shouldSkipElement(element, rule, skipMemo),
+      (element) => {
+        if (shouldSkipElement(element, rule, skipMemo)) return true;
+        (sources ??= new Set()).add(element);
+        return false;
+      },
       { preserveFormattingWrappers: rule.enableRichTranslate !== false },
     );
     const text = encoded.text.trim();
@@ -952,13 +838,14 @@ export function extractParagraphs(
       id: paragraphId(container, text),
       container,
       nodes: sourceNodes,
+      ...(sources && { sourceElements: [...sources] }),
       text,
       placeholders: encoded.placeholders,
       ...(preferInPlace ? { preferInPlace } : {}),
     });
   };
 
-  const readPreLikeText = (rootEl: Element): string => {
+  const readPreLikeText = (rootEl: Element, sources: Element[]): string => {
     const read = (node: Node): string => {
       if (node.nodeType === 3) return node.nodeValue ?? "";
       if (node.nodeType !== 1 && node.nodeType !== 11) return "";
@@ -973,6 +860,7 @@ export function extractParagraphs(
       ) {
         return "";
       }
+      sources.push(el);
       if (el.tagName === "BR") return "\n";
       return Array.from(el.childNodes, read).join("");
     };
@@ -981,7 +869,8 @@ export function extractParagraphs(
 
   const emitPreLike = (element: Element): void => {
     if (shouldSkipPreLikeElement(element, rule, onSkippedHidden)) return;
-    const text = readPreLikeText(element);
+    const sourceElements: Element[] = [];
+    const text = readPreLikeText(element, sourceElements);
     const trimmed = text.trim();
     if (trimmed.length < minimumLength) return;
     if (isNonTranslatableText(trimmed)) return;
@@ -991,6 +880,7 @@ export function extractParagraphs(
       id: paragraphId(element, text),
       container: element,
       nodes: filterSourceNodes(element.childNodes),
+      sourceElements,
       text,
       placeholders: new Map(),
       preformatted: true,
@@ -1200,7 +1090,9 @@ export function extractParagraphs(
     onShadowRoot,
   );
   if (selectedRoots.length || (rule.selectors?.length ?? 0) > 0) {
-    for (const selectedRoot of selectedRoots) visitElement(selectedRoot);
+    for (const selectedRoot of selectedRoots) {
+      if (!insideStayOriginal(selectedRoot, rule)) visitElement(selectedRoot);
+    }
   } else if (root.nodeType === 9) {
     const doc = root as Document;
     if (rule.isTranslateTitle) {
@@ -1209,17 +1101,22 @@ export function extractParagraphs(
     }
     if (doc.body) visitElement(doc.body);
   } else if (root.nodeType === 1) {
-    visitElement(root as Element);
+    if (!insideStayOriginal(root as Element, rule)) visitElement(root as Element);
   } else if (root.nodeType === 11) {
     const fragment = root as DocumentFragment;
     const container =
       "host" in fragment ? (fragment as ShadowRoot).host : undefined;
     if (container) {
-      visitChildren(fragment, container);
+      if (!insideStayOriginal(container, rule)) visitChildren(fragment, container);
     } else {
       for (const child of Array.from(fragment.children)) visitElement(child);
     }
-  } else if (root.nodeType === 3 && root.parentElement) {
+  } else if (
+    root.nodeType === 3 &&
+    root.parentElement &&
+    !insideStayOriginal(root.parentElement, rule) &&
+    !shouldSkipElement(root.parentElement, rule, skipMemo, onSkippedHidden)
+  ) {
     addParagraph(root.parentElement, [root]);
   }
 

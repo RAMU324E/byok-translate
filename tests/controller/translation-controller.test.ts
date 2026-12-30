@@ -1691,6 +1691,458 @@ describe("TranslationController", () => {
     }
   });
 
+  it.each(["display:none", "zero box"])("reclassifies a hidden aside after reveal in main mode: %s", async (initial) => {
+    vi.useFakeTimers();
+    const text = "This is a substantial sidebar article with enough words to be translated when the reader expands it.";
+    document.body.innerHTML = `<aside aria-hidden="true"><p>${text}</p></aside>`;
+    const aside = document.querySelector("aside")!;
+    if (initial === "display:none") aside.style.display = "none";
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(portPosts).toHaveLength(0);
+      if (initial === "display:none") {
+        aside.style.display = "block";
+        aside.removeAttribute("aria-hidden");
+      } else {
+        aside.getBoundingClientRect = () => new DOMRect(0, 0, 600, 100);
+        aside.classList.add("expanded");
+      }
+      await vi.advanceTimersByTimeAsync(300);
+      expect(portPosts).toMatchObject([{ type: "translate", paragraphs: [{ text }] }]);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it.each(["aside drawer", "dialog", "nav", "drawer after hidden icons"])("watches and reclassifies a hidden %s in main mode", async (kind) => {
+    vi.useFakeTimers();
+    const text = "This drawer contains a substantial paragraph with enough detail to remain visible in the article translation.";
+    const tag = kind.includes("drawer") ? "div" : kind;
+    const drawer = `<${tag} id="drawer" aria-hidden="true" style="display:none"><p>${text}</p></${tag}>`;
+    const style = kind === "drawer after hidden icons" ? ' style="display:none"' : "";
+    document.body.innerHTML = `<span aria-hidden="true"${style}>→</span>`.repeat(220) +
+      (kind === "aside drawer" ? `<aside>Menu${drawer}</aside>` : drawer);
+    const target = document.getElementById("drawer")!;
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(portPosts).toHaveLength(0);
+      if (kind === "dialog") target.setAttribute("open", "");
+      target.style.display = "block";
+      target.removeAttribute("aria-hidden");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(portPosts).toMatchObject([{ type: "translate", paragraphs: [{ text }] }]);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  function controlViewport() {
+    const observed = new Set<Element>();
+    let intersect!: (element: Element) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: IntersectionObserverCallback) {
+        intersect = (target) => {
+          expect(observed.has(target)).toBe(true);
+          cb([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        };
+      }
+      observe(target: Element) { observed.add(target); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { observed.clear(); }
+    });
+    return (target: Element) => intersect(target);
+  }
+
+  it.each(["filter:blur(6px)", "display:none"])("defers a registered paragraph before viewport dispatch: %s", async (mask) => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    const secret = "This passage should remain private while it is obscured.";
+    const other = "The neighboring paragraph remains readable.";
+    document.body.innerHTML = `<main aria-hidden="true"><p>${secret}</p><p>${other}</p></main>`;
+    document.querySelector("main")!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 120);
+    const first = document.querySelector("p")!;
+    const second = first.nextElementSibling!;
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      first.style.cssText = mask;
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toHaveLength(0);
+      intersect(second);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        type: "translate", paragraphs: [{ text: other }], context: { summary: other },
+      }]);
+      first.style.cssText = "";
+      await vi.advanceTimersByTimeAsync(200);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts.at(-1)).toMatchObject({ type: "translate", paragraphs: [{ text: secret }] });
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])("defers a newly blurred inline source and excludes it from neighbor context (rich: %s)", async (rich) => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    const other = "The neighboring paragraph remains readable.";
+    document.body.innerHTML = `<article>
+      <p aria-hidden="true">Read <span><strong>secret text</strong><i aria-hidden="true">info</i></span> here.</p>
+      <p>${other}</p>
+    </article>`;
+    const first = document.querySelector("p")!;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const strong = first.querySelector("strong")!;
+    sendMessageImpl.fn = (message) =>
+      (message as { type: string }).type === "analyzePageContext"
+        ? { summary: "Summary quoting secret text.", terms: [{ k: "secret text", v: "秘密" }] }
+        : undefined;
+    const controller = new TranslationController(
+      { ...config(), service: "openai-compatible", aiContextEnhancement: rich },
+      { ...generalRule, isTranslateTitle: false, enableRichTranslate: rich },
+    );
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      strong.style.filter = "blur(6px)";
+      // The first paragraph is still registered when its neighbor requests context.
+      intersect(first.nextElementSibling!);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        type: "translate", paragraphs: [{ text: other }], context: { summary: other },
+      }]);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toHaveLength(1);
+      expect(JSON.stringify(portPosts)).not.toContain("secret");
+      strong.style.filter = "";
+      await vi.advanceTimersByTimeAsync(200);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts[1]).toMatchObject({
+        paragraphs: [{ text: expect.stringMatching(/^Read .*secret text.* here\.$/) }],
+      });
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("detects a blur inserted in a later paragraph while the first override is loading", async () => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = `<article>
+      <p>Readable neighbor.</p>
+      <p aria-hidden="true"><span>Secret passage</span></p>
+    </article>`;
+    const neighbor = document.querySelector("p")!;
+    const second = neighbor.nextElementSibling!;
+    second.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    let finishLookup!: () => void;
+    browserMock.storage.local.get.mockImplementationOnce(() =>
+      new Promise(resolve => { finishLookup = () => resolve({}); }),
+    );
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(browserMock.storage.local.get).toHaveBeenCalledWith(TRANSLATION_OVERRIDES_KEY);
+      second.querySelector("span")!.innerHTML =
+        '<strong style="filter:blur(6px)">Secret passage</strong>';
+      finishLookup();
+      await vi.advanceTimersByTimeAsync(200);
+
+      intersect(neighbor);
+      await vi.advanceTimersByTimeAsync(150);
+      intersect(second);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        paragraphs: [{ text: "Readable neighbor." }],
+        context: { summary: "Readable neighbor." },
+      }]);
+      expect(JSON.stringify(portPosts)).not.toContain("Secret passage");
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps readable prose when a tracked span gains a decorative icon before dispatch", async () => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = '<p aria-hidden="true">Read <span>the article</span> today.</p>';
+    const p = document.querySelector("p")!;
+    p.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      p.querySelector("span")!.insertAdjacentHTML(
+        "beforeend",
+        '<span class="material-icons" aria-hidden="true">info</span>',
+      );
+      intersect(p);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        type: "translate",
+        paragraphs: [{ text: "Read {1}the article{/1} today." }],
+      }]);
+      expect(JSON.stringify(portPosts)).not.toContain("info");
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("excludes a new blurred descendant of a still-connected span from dispatch and neighbor context", async () => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = `<article>
+      <p aria-hidden="true"><span>Secret passage</span></p>
+      <p>Readable neighbor.</p>
+    </article>`;
+    const first = document.querySelector("p")!;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const span = first.querySelector("span")!;
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      span.innerHTML = '<strong style="filter:blur(6px)">Secret passage</strong>';
+
+      // Sample context while the stale paragraph is still queued.
+      intersect(first.nextElementSibling!);
+      await vi.advanceTimersByTimeAsync(150);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        paragraphs: [{ text: "Readable neighbor." }],
+        context: { summary: "Readable neighbor." },
+      }]);
+      expect(JSON.stringify(portPosts)).not.toContain("Secret passage");
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("excludes replaced plain text inside a blurred wrapper from dispatch and neighbor context", async () => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = '<article><p aria-hidden="true">Secret passage</p><p>Readable neighbor.</p></article>';
+    const first = document.querySelector("p")!;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      first.innerHTML = '<strong style="filter:blur(6px)">Secret passage</strong>';
+      intersect(first.nextElementSibling!);
+      await vi.advanceTimersByTimeAsync(150);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{
+        paragraphs: [{ text: "Readable neighbor." }],
+        context: { summary: "Readable neighbor." },
+      }]);
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([false, true])("refreshes cloned inline sources before dispatch (mutation rescan: %s)", async (rescan) => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = "<p>Read <strong>the article</strong> now.</p>";
+    const p = document.querySelector("p")!;
+    const rule = { ...generalRule, isTranslateTitle: false, mutationExcludeSelectors: rescan ? [] : ["p"] };
+    const controller = new TranslationController(config(), rule);
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      const strong = p.querySelector("strong")!;
+      const clone = strong.cloneNode(true) as HTMLElement;
+      clone.className = "live";
+      strong.replaceWith(clone);
+      await vi.advanceTimersByTimeAsync(200);
+      intersect(p);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toMatchObject([{ paragraphs: [{ text: "Read {1}the article{/1} now." }] }]);
+      const request = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      portListeners[0]!({
+        type: "translateResult", requestId: request.requestId,
+        results: [{ id: request.paragraphs[0]!.id, text: "阅读{1}文章{/1}。" }], done: true,
+      });
+      expect(p.querySelector('[data-imt="target"] strong.live')?.textContent).toBe("文章");
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("omits response glossary terms while their source is obscured", async () => {
+    vi.useFakeTimers();
+    const intersect = controlViewport();
+    document.body.innerHTML = '<article><p aria-hidden="true">Study the hidden Quasar.</p><p>Another paragraph.</p><p>Final paragraph.</p></article>';
+    const first = document.querySelector("p")!;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const term = { k: "Quasar", v: "类星体" };
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      intersect(first);
+      await vi.advanceTimersByTimeAsync(150);
+      const request = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      portListeners[0]!({
+        type: "translateResult", requestId: request.requestId,
+        results: [{ id: request.paragraphs[0]!.id, text: "研究类星体。" }], newTerms: [term], done: true,
+      });
+      first.style.filter = "blur(6px)";
+      intersect(first.nextElementSibling!);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(JSON.stringify(portPosts[1])).not.toContain("Quasar");
+      first.style.filter = "";
+      intersect(document.querySelector("p:last-child")!);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts[2]).toMatchObject({ glossary: [term] });
+    } finally {
+      controller.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops preformatted line retries when their source is blurred and restarts after reveal", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<pre aria-hidden="true">first line\nsecond line</pre>';
+    const pre = document.querySelector("pre")!;
+    pre.getBoundingClientRect = () => new DOMRect(0, 0, 600, 72);
+    const rule = { ...generalRule, isTranslateTitle: false, isTransformPreTagNewLine: true, likePreSelectors: ["pre"] };
+    const controller = new TranslationController(config(), rule);
+    try {
+      controller.start("whole");
+      await vi.advanceTimersByTimeAsync(200);
+      const first = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      expect(first.paragraphs).toMatchObject([
+        { id: expect.stringMatching(/^text-/), text: "first line" },
+        { id: expect.stringMatching(/^text-/), text: "second line" },
+      ]);
+      disconnectListeners[0]!();
+      pre.style.filter = "blur(6px)";
+      await vi.advanceTimersByTimeAsync(300);
+      expect(portPosts).toHaveLength(1);
+      expect(controller.state().pending).toBe(0);
+      pre.style.filter = "";
+      await vi.advanceTimersByTimeAsync(300);
+      expect(portPosts[1]).toMatchObject({
+        type: "translate", requestId: expect.not.stringMatching(first.requestId),
+        paragraphs: [{ text: "first line" }, { text: "second line" }],
+      });
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("excludes a hidden offscreen paragraph from the context of a newly visible one", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "<article><p>Private source text.</p><p>Readable text.</p></article>";
+    const first = document.querySelector("p")!;
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(10);
+      first.hidden = true;
+      const translation = controller.translateText("Selected words", "en", "zh-CN");
+      await vi.advanceTimersByTimeAsync(10);
+      const request = portPosts[0] as { requestId: string; paragraphs: { id: string }[] };
+      portListeners[0]!({
+        type: "translateResult", requestId: request.requestId,
+        results: [{ id: request.paragraphs[0]!.id, text: "选词" }], done: true,
+      });
+      await translation;
+      expect(portPosts[0]).toMatchObject({ context: { summary: "Readable text." } });
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("revalidates pending prose and its cached AI context on reconnect", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "<article><p>Private source text.</p><p>Readable text.</p></article>";
+    sendMessageImpl.fn = (message) =>
+      (message as { type: string }).type === "analyzePageContext"
+        ? { summary: "Private source summary." }
+        : undefined;
+    const controller = new TranslationController(
+      { ...config(), service: "openai-compatible", aiContextEnhancement: true },
+      { ...generalRule, isTranslateTitle: false },
+    );
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(portPosts[0]).toMatchObject({ context: { summary: "Private source summary." } });
+      disconnectListeners[0]!();
+      document.querySelector("p")!.hidden = true;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(portPosts[1]).toMatchObject({
+        paragraphs: [{ text: "Readable text." }],
+        context: { summary: "Readable text." },
+      });
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("does not submit mutations inside MathJax under a rendered ARIA boundary", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `<main aria-hidden="true"><div class="MathJax"><span>Original formula text</span></div></main>`;
+    const main = document.querySelector("main")!;
+    main.getBoundingClientRect = () => new DOMRect(0, 0, 600, 120);
+    const controller = new TranslationController(config(), { ...generalRule, isTranslateTitle: false });
+    try {
+      controller.start("main");
+      await vi.advanceTimersByTimeAsync(200);
+      main.querySelector("span")!.textContent = "Updated formula text";
+      main.insertAdjacentHTML("beforeend", "<p>Updated visible prose.</p>");
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(portPosts).toMatchObject([{ type: "translate", paragraphs: [{ text: "Updated visible prose." }] }]);
+      expect(JSON.stringify(portPosts)).not.toContain("formula");
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("rescans a drawer when it gains a box without clearing aria-hidden", async () => {
+    vi.useFakeTimers();
+    const text = "This drawer becomes readable when it expands.";
+    document.body.innerHTML = `<div aria-hidden="true"><p>${text}</p></div>`;
+    const drawer = document.querySelector("div")!;
+    const controller = new TranslationController(config(), {
+      ...generalRule, isTranslateTitle: false,
+    });
+    try {
+      controller.start("whole");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(portPosts).toHaveLength(0);
+
+      drawer.getBoundingClientRect = () => new DOMRect(0, 0, 400, 80);
+      drawer.classList.add("expanded");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(portPosts).toMatchObject([{ type: "translate", paragraphs: [{ text }] }]);
+    } finally {
+      controller.destroy();
+    }
+  });
+
   it("rescans hidden elements when revealed, strips/restores <option> label, handles <body> swap, dynamic <title>, data-imt-mode, and retryAllFailed", async () => {
     vi.useFakeTimers();
     document.title = "Initial Page Title";

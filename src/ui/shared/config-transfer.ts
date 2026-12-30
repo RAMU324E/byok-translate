@@ -1,7 +1,9 @@
 import {
+  DEFAULT_CONFIG,
   DEFAULT_MANGA_CONFIG,
   DEFAULT_SERVICES,
   migrateConfig,
+  parseConfigPatch,
   reasoningEffortSchema,
 } from "../../shared/config";
 import type { KConfig } from "../../shared/k-types";
@@ -19,6 +21,8 @@ import { t } from "./i18n";
 
 export interface ImportedConfigResult {
   patch: Partial<Config>;
+  /** A provider snippet updates named profiles rather than replacing the registry. */
+  partialServices?: boolean;
   /** Partial fields extracted for v1 lossless merge without clobbering untouched v2 defaults. */
   v1MangaPatch?: Partial<MangaConfig>;
   v1SubtitlePatch?: Partial<Config["subtitle"]>;
@@ -127,55 +131,6 @@ function mergeServicePreservingCredentials(
   }
   return merged;
 }
-
-const RECOGNIZED_V2_KEYS = new Set<string>([
-  "targetLanguage",
-  "sourceLanguage",
-  "translationMode",
-  "theme",
-  "font",
-  "service",
-  "promptPreset",
-  "services",
-  "shortcuts",
-  "alwaysTranslateSites",
-  "neverTranslateSites",
-  "alwaysTranslateLangs",
-  "neverTranslateLangs",
-  "glossaries",
-  "userRules",
-  "uiLanguage",
-  "uiTheme",
-  "input",
-  "hover",
-  "selection",
-  "floatBall",
-  "subtitle",
-  "manga",
-  "pdf",
-  "sidePanel",
-  "aiWriting",
-  "translationModeUrlPattern",
-  "translationModeLanguagePattern",
-  "translationThemePatterns",
-  "translateMainOnly",
-  "translateWholePageControls",
-  "translateToPageEndImmediately",
-  "immediateTranslationConcurrency",
-  "translationMask",
-  "enableEditTranslation",
-  "hoverTranslateDirectly",
-  "videoSubtitlePreTranslation",
-  "mainFrameMinTextCount",
-  "contextWordLimit",
-  "translationFontSize",
-  "translationColor",
-  "translationLineHeight",
-  "globalCustomCss",
-  "remoteRules",
-  "searchEnhancement",
-  "cache",
-]);
 
 const VALID_SERVICE_KINDS = new Set<string>([
   "openai-compatible",
@@ -379,25 +334,10 @@ function mapV1ServiceIdAndKind(
   return undefined;
 }
 
-function isV2Payload(obj: Record<string, unknown>): boolean {
-  if (isRecord(obj.services)) {
-    const entries = Object.values(obj.services);
-    if (
-      entries.some(
-        (entry) => isRecord(entry) && typeof entry.kind === "string",
-      )
-    ) {
-      return true;
-    }
-  }
-  if (
-    typeof obj.version === "number" &&
-    !isV1Payload(obj) &&
-    Object.keys(obj).some((key) => RECOGNIZED_V2_KEYS.has(key))
-  ) {
-    return true;
-  }
-  return false;
+function hasV2Services(obj: Record<string, unknown>): boolean {
+  return isRecord(obj.services) && Object.values(obj.services).some(
+    (entry) => isRecord(entry) && typeof entry.kind === "string",
+  );
 }
 
 function isV1Payload(obj: Record<string, unknown>): boolean {
@@ -743,7 +683,7 @@ export function parseGlossaryFile(raw: string): GlossaryEntry[] {
   if (!cleaned) return [];
 
   let parsedJson: unknown;
-  let isJson = false;
+  let isJson: boolean;
   try {
     parsedJson = JSON.parse(cleaned);
     isJson = true;
@@ -901,14 +841,20 @@ export function mergeImportedConfig(
     };
   }
 
-  const mergedServices = patch.services
-    ? Object.fromEntries(
-        Object.entries(patch.services).map(([id, svc]) => [
-          id,
-          mergeServicePreservingCredentials(current.services[id], svc),
-        ]),
-      )
-    : undefined;
+  if (patch.services) {
+    const updates = Object.fromEntries(
+      Object.entries(patch.services).map(([id, svc]) => {
+        const existing = current.services[id];
+        const incoming = imported.partialServices && existing?.kind === svc.kind
+          ? { ...existing, ...svc }
+          : svc;
+        return [id, mergeServicePreservingCredentials(existing, incoming)];
+      }),
+    );
+    patch.services = imported.partialServices
+      ? { ...current.services, ...updates }
+      : updates;
+  }
 
   let mergedSubtitle = patch.subtitle;
   if (mergedSubtitle && current.subtitle) {
@@ -932,7 +878,6 @@ export function mergeImportedConfig(
 
   return {
     ...patch,
-    ...(mergedServices ? { services: mergedServices } : {}),
     ...(mergedSubtitle ? { subtitle: mergedSubtitle } : {}),
   };
 }
@@ -968,11 +913,15 @@ export function parseImportedConfig(raw: string): ImportedConfigResult {
     };
   }
 
-  if (isV2Payload(parsed)) {
+  // A version or a single recognized key does not make a settings snippet a backup.
+  if (Object.keys(DEFAULT_CONFIG).every((key) => Object.hasOwn(parsed, key))) {
     const migrated = migrateConfig(parsed);
     const { version: _version, ...rest } = migrated;
+    void _version;
     const patch: Partial<Config> = {
       ...rest,
+      // JSON omits undefined, so explicitly clear an existing override on restore.
+      translationGap: migrated.translationGap,
       services: stripOAuthFields(migrated.services),
     };
     const enabledCount = Object.values(migrated.services).filter(
@@ -996,21 +945,15 @@ export function parseImportedConfig(raw: string): ImportedConfigResult {
     };
   }
 
-  if (!isV1Payload(parsed)) {
-    const hasRecognizedKey = Object.keys(parsed).some((key) =>
-      RECOGNIZED_V2_KEYS.has(key),
-    );
-    if (!hasRecognizedKey) {
+  if (hasV2Services(parsed) || !isV1Payload(parsed)) {
+    const patch = parseConfigPatch(parsed);
+    if (!Object.keys(patch).length) {
       throw new Error(t("configTransfer.unrecognizedFormat"));
     }
-    // Attempt v2 schema validation for minimal partial v2 objects (e.g. targetLanguage / theme)
-    const migrated = migrateConfig(parsed);
-    const { version: _version, ...rest } = migrated;
+    if (patch.services) patch.services = stripOAuthFields(patch.services);
     return {
-      patch: {
-        ...rest,
-        services: stripOAuthFields(migrated.services),
-      },
+      patch,
+      partialServices: Boolean(patch.services),
       sourceFormat: "v2",
       summary: t("configTransfer.v2Summary"),
     };

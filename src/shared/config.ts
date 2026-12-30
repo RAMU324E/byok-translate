@@ -18,6 +18,7 @@ import {
   SUBTITLE_VERTICAL_MARGIN_MIN,
   type SubtitleConfig,
 } from "./subtitle-types";
+import { translationGapCss } from "./translation-gap";
 import type { Config, ConfigPatch, Rule, ServiceConfig } from "./types";
 
 /** Current persisted configuration format. */
@@ -504,6 +505,10 @@ const configObjectSchema = z.object({
   translationFontSize: z.union([z.string(), z.number()]).optional(),
   translationColor: z.string().optional(),
   translationLineHeight: z.union([z.string(), z.number()]).optional(),
+  translationGap: z
+    .union([z.string().trim(), z.number()])
+    .refine((value) => translationGapCss(value) !== undefined)
+    .optional(),
   globalCustomCss: z.string().default(""),
   remoteRules: z.array(remoteRuleSubscriptionSchema).default([]),
   searchEnhancement: searchEnhancementObjectSchema.default({ enabled: false }),
@@ -716,13 +721,36 @@ function recoverObjectFields(
 ): Record<string, unknown> {
   const recovered: Record<string, unknown> = {};
   for (const [key, fieldSchema] of Object.entries(shape)) {
-    if (!(key in raw)) continue;
+    if (!Object.hasOwn(raw, key)) continue;
     const res = fieldSchema.safeParse(raw[key]);
     if (res.success) {
       recovered[key] = res.data;
     }
   }
   return recovered;
+}
+
+/** Validate partial imports without materializing defaults for missing keys. */
+export function parseConfigPatch(raw: Record<string, unknown>): ConfigPatch {
+  const { services, ...fields } = raw;
+  const patch = recoverObjectFields(configObjectSchema.shape, fields);
+  delete patch.version;
+  if (isRecord(services)) {
+    const entries: [string, ServiceConfig][] = [];
+    for (const [id, value] of Object.entries(services)) {
+      if (!isRecord(value)) continue;
+      // A built-in can be toggled by id alone. Never fill in other provider defaults.
+      const result = serviceConfigSchema.safeParse({
+        kind: DEFAULT_SERVICES[id]?.kind,
+        ...value,
+      });
+      if (!result.success) continue;
+      if (!Object.hasOwn(value, "kind") && Object.keys(result.data).length === 1) continue;
+      entries.push([id, result.data]);
+    }
+    if (entries.length) patch.services = Object.fromEntries(entries);
+  }
+  return patch;
 }
 
 function recoverServiceEntry(raw: unknown): ServiceConfig | undefined {
